@@ -36,6 +36,9 @@ const safeName = (s) => String(s || "service").replace(/[\\/:*?"<>|]/g, "_").rep
 
 register({
   name: "export_service_package",
+  title: "예배 패키지(.lyra) 만들기",
+  access: "read",
+  remote: false,  // 원격 MCP에서는 다운로드 링크로 바뀐다(설계 3.7.5)
   description: "예배 하나를 .lyra 패키지(zip) 파일로 내보낸다. 배경 영상·이미지·음악을 파일 그대로 담아 " +
     "base64 JSON보다 작고 메모리를 쓰지 않는다. include_assets=false면 **첨부를 빼고 참조만** 담는다 " +
     "— 받는 쪽에 같은 파일이 이미 있을 때(매주 같은 배경 영상) 수백 MB가 수십 KB가 된다.",
@@ -78,8 +81,9 @@ register({
     const key = `exports/${name}`;
     const { size } = await storage.put(key, zipSync(files, { level: 0 }));   // 이미 압축된 미디어 → 재압축 안 함
     return {
-      // key = 저장소 키(HTTP가 스트리밍), path = 로컬 실제 경로(CLI 사용자용, 클라우드엔 없음)
-      key, path: storage.localPath?.(key) ?? null, filename: name, bytes: size,
+      // key = 저장소 키(HTTP가 스트리밍). 서버 절대경로는 넣지 않는다(설계 7.1 ⑧ — 클라우드에서는 링크가 된다).
+      // CLI는 이 키의 실제 경로를 path로 붙여 보여 준다(adapters/cli.js).
+      key, filename: name, bytes: size,
       slides: (payload.slides || []).length,
       assets: included.length, assets_total: refs.length, skipped,
       include_assets,
@@ -103,6 +107,8 @@ function readPackage(bytes) {
 
 register({
   name: "import_service_package",
+  title: "예배 패키지(.lyra) 파일 가져오기",
+  access: "local",
   description: "예배 패키지(.lyra) 또는 예배 JSON 파일을 읽어 새 예배로 가져온다. " +
     "첨부는 uploads에 같은 이름이 이미 있으면 재사용하고(디스크 절약), 패키지에 없으면 " +
     "무엇이 빠졌는지 알려주되 나머지는 정상 가져온다.",

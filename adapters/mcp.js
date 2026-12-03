@@ -7,16 +7,17 @@
 // Transport: stdio (Claude Desktop / local agents). HTTP/SSE transport can be
 // mounted onto the M6 HTTP server later for networked agents (AXIS).
 //
-// buildMcpServer()는 **전송·런타임과 무관**하다 — 지금 꽂힌 런타임(getRuntime)의 Registry 스키마로
-// 도구 목록을 만들고 registry.execute(같은 ctx 경로)로 부른다. 설치판은 아래 import.meta.main에서
-// 로컬 런타임 + stdio를 붙이고, 클라우드에서는 Worker가 자기 런타임을 꽂은 뒤 같은 서버 객체를
-// Streamable HTTP 전송에 붙이면 된다(그때 actor = 로그인 이메일).
+// buildMcpServer()는 **전송·런타임과 무관**하다 — 도구 목록·호출·결과 자르기는 SDK와 무관한
+// core/mcp-core.js(listTools/callTool)가 하고, 여기는 SDK 1.x 저수준 Server에 잇기만 한다.
+// 설치판은 아래 import.meta.main에서 로컬 런타임 + stdio를 붙인다. 클라우드(원격 MCP)는 SDK v2의
+// createMcpHandler에서 같은 listTools/callTool을 surface "remote"로 부르면 된다(설계 3.7.2).
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { loadTools, schemas, execute, get, makeCtx } from "../core/tools/registry.js";
-import { getRuntime } from "../core/runtime/index.js";
+import { loadTools, makeCtx } from "../core/tools/registry.js";
+import { localActor, toActor } from "../core/tools/access.js";
+import { listTools, callTool } from "../core/mcp-core.js";
 
 // 접속 시 에이전트에게 전달되는 안내(요지). 자세한 가이드는 docs/AGENTS.md, 도구 표는 docs/tools.md.
 const INSTRUCTIONS = `Lyra는 주일예배 PPT를 만드는 Tool-First 서비스입니다. 아래 도구로 예배 덱을 제작/편집/발표하세요.
@@ -35,38 +36,32 @@ add_bible_slides · add_hymn_slides · add_reading_slides · add_praise_slides(s
 
 관례: 모든 참조는 service_id/slide_id. set_slide_elements는 요소 배열 전체 교체(부분 아님) — 유지하려면 get_service로 읽어 합칠 것.
 builtin 템플릿은 삭제 불가(초기화만). "지능"(가사 파싱 등)은 호출자(LLM)가 담당 — 내부 파서 없음.
+예배가 크면 get_service 결과가 잘린다(10만 자) — get_service_outline으로 장 목록을 보고 get_slides로 필요한 장만 읽을 것.
 정확한 입력 스키마는 tools/list가 항상 최신. 읽기 도구(list/get/search_*)로 먼저 그라운딩하세요.`;
 
-// opts.actor = updated_by에 남길 이름(설치판 "mcp", 클라우드에선 로그인 사용자).
-export async function buildMcpServer({ actor = "mcp" } = {}) {
+// opts.actor = 누가 부르나(access.js의 actor 객체 또는 예전처럼 updated_by에 남길 이름 문자열).
+//   설치판 stdio = 설치판 actor(관리자, updated_by "mcp"). 클라우드는 로그인 사용자를 mcpActor()로 넘긴다.
+// opts.surface = "stdio"(설치판) | "remote"(클라우드) — 어떤 도구를 내놓을지(core/mcp-core.js).
+// 목록·호출·결과 자르기는 전부 mcp-core가 한다. 여기는 SDK에 잇는 일만.
+export async function buildMcpServer({ actor = localActor("mcp", "mcp"), surface = "stdio" } = {}) {
   await loadTools();
-  // 로컬 전용 도구(ffmpeg·LibreOffice 등)는 그 런타임에서 쓸 수 있을 때만 보여 준다.
-  const usable = (t) => !t.local || getRuntime().local;
   const server = new Server(
     { name: "lyra", version: "1.0.0" },
     { capabilities: { tools: {} }, instructions: INSTRUCTIONS }
   );
+  // 호출마다 actor를 새로 만든다 — 클라이언트 이름(clientInfo.name)은 initialize 뒤에야 안다.
+  const who = () => {
+    const a = toActor(actor);
+    return { ...a, via: "mcp", client: server.getClientVersion()?.name ?? a.client };
+  };
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: schemas().filter(usable).map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.input_schema,
-    })),
+    tools: listTools({ role: who().role, surface }),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const { name, arguments: args } = req.params;
-    if (!get(name) || !usable(get(name))) {
-      return { content: [{ type: "text", text: `unknown tool: ${name}` }], isError: true };
-    }
-    try {
-      const result = await execute(name, args ?? {}, makeCtx({ actor }));
-      return { content: [{ type: "text", text: JSON.stringify(result) }] };
-    } catch (e) {
-      const extra = e.code === "CONFLICT" ? ` ${JSON.stringify(e.conflict)}` : "";
-      return { content: [{ type: "text", text: `error: ${e.message}${extra}` }], isError: true };
-    }
+    return callTool(name, args, makeCtx({ actor: who() }), { surface });
   });
 
   return server;

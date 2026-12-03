@@ -13,13 +13,21 @@ Lyra는 **Tool-First**입니다: 모든 기능이 하나의 레지스트리에 �
 
 ### MCP (Claude Desktop / 로컬 에이전트)
 ```bash
-bun run mcp          # stdio MCP 서버. 모든 도구가 MCP tool로 노출됨
+bun run mcp          # stdio MCP 서버. 설치판에서 쓸 수 있는 도구가 모두 MCP tool로 노출됨
 ```
 `tools/list` 로 전체 도구+스키마를, `tools/call` 로 실행. 서버 접속 시 `instructions`에 이 가이드 요지가 담겨 옵니다.
+- `tools/list`는 **이름순**이고 도구마다 `title`(한국어 표시 이름)과 `annotations`(readOnlyHint·destructiveHint·idempotentHint)가 붙는다.
+  annotations는 힌트일 뿐이고, 실제 차단은 서버의 역할 검사가 한다.
+- 결과가 **10만 자**를 넘으면 앞부분만 오고 끝에 `[잘림]` 안내가 붙는다. 큰 예배는 `get_service` 대신
+  `get_service_outline`(장마다 한 줄) → `get_slides`(필요한 장만 원본)로 나눠 읽는다.
+- `whoami`로 지금 누구로 보이는지(역할·읽기 전용 여부)를 확인할 수 있다.
+- 주보로 그 주 예배를 만들 때는 `build_weekly_service(spec, base_service_id, dry_run: true)`로 먼저 계획을 보고
+  같은 인자로 `dry_run: false`. Base를 본떠 한 번에(한 트랜잭션) 만들고, 손대기 전 Base는 `get_service_snapshots`에 남는다.
+  광고 이미지는 `upload_media`로 먼저 올린 url을 넣는다.
 
 ### CLI (셸 / cron / 스크립트)
 ```bash
-bun run cli tools                       # 전체 도구 목록 (name · read · description)
+bun run cli tools                       # 전체 도구 목록 (name · title · access · read · description)
 bun run cli schema <이름>               # 특정 도구의 입력 JSON Schema (← 최신·권위)
 bun run cli call <이름> --json '{...}'  # 실행 (또는 --file f.json / stdin / -- key=value)
 ```
@@ -31,6 +39,16 @@ GET  /api/tools            # 전체 스키마
 ```
 
 > **항상 최신 스키마 확인**: `bun run cli schema <이름>` 또는 MCP `tools/list`. tools.md도 자동 생성이라 코드와 일치합니다.
+
+### 도구 분류(access)와 역할
+도구마다 `access`가 있다: `read`(읽기) · `add`(추가) · `change`(수정·삭제) · `admin`(관리: 예배·템플릿·찬양 삭제, 기본 템플릿 초기화) ·
+`local`(설치판 전용: 서버 경로·ffmpeg·LibreOffice·크롬·업데이트). 필요한 역할은 읽기=검토자, 추가·수정=자동화·편집자,
+관리·설치판 전용=관리자다. 설치판(편집기·CLI·stdio MCP)은 그 컴퓨터를 쥔 사람이라 **관리자**로 본다.
+클라우드 원격 MCP(준비 중)는 설치판 전용 도구·발표 조작·base64 도구를 내놓지 않고, MCP로는 관리 도구도 기본으로 숨긴다.
+
+### 읽기 전용 모드 (`LYRA_READONLY=1`)
+설치판을 `LYRA_READONLY=1`로 켜면 읽기 도구와 발표 넘기기(`present_*`)만 되고, 나머지는 `READONLY` 오류로 거절된다
+(HTTP 403, CLI 종료코드 2). 클라우드가 원본이 된 뒤 옛 설치판에 실수로 쓰지 않게 하는 스위치다.
 
 ---
 

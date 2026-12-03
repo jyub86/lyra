@@ -7,8 +7,9 @@ import { parseBibleRefs } from "../lib/bible-ref.js";
 
 register({
   name: "parse_bible_refs",
+  title: "성구 표기 해석",
+  access: "read",
   description: "자유 텍스트(예: '요 3:16-18, 롬 8:1')를 구조화된 성경 참조 배열로 파싱한다. 문맥(직전 책/장)을 추적해 '18', '16절' 같은 부분 참조도 해석. 슬라이드 생성 전 미리보기용.",
-  read: true,
   input_schema: {
     type: "object",
     properties: { text: { type: "string", description: "성경 참조 문자열" } },
@@ -19,8 +20,10 @@ register({
 
 register({
   name: "extract_bible_refs_from_pdf",
-  description: "PDF(서버 경로)에서 빨강으로 표기된 성구를 추출해 참조 배열로 반환한다(슬라이드 생성 없이 조회만). 주 본문(제목의 요6:1-15 등)을 문맥으로 절만 있는 참조도 해석. 브라우저 업로드는 POST /api/bible-refs/extract.",
+  title: "주보 PDF에서 성구 뽑기",
+  access: "local",
   read: true,
+  description: "PDF(서버 경로)에서 빨강으로 표기된 성구를 추출해 참조 배열로 반환한다(슬라이드 생성 없이 조회만). 주 본문(제목의 요6:1-15 등)을 문맥으로 절만 있는 참조도 해석. 브라우저 업로드는 POST /api/bible-refs/extract.",
   local: true,   // 서버 파일 경로를 읽는다 + pdf.js(Node 폴리필) — 로컬 전용
   input_schema: {
     type: "object",
@@ -63,6 +66,8 @@ export async function addBibleRefSlides({ service_id, text, refs, layout, positi
 
 register({
   name: "add_bible_ref_slides",
+  title: "성구 목록으로 슬라이드 추가",
+  access: "add",
   description: "성경 참조(자유 텍스트 text 또는 구조화된 refs)를 성경 본문 슬라이드로 예배 순서에 추가한다. 성경 템플릿 디자인·자동 분할 적용. 주보 PDF는 먼저 extract_bible_refs_from_pdf로 참조를 얻어 넘긴다.",
   input_schema: {
     type: "object",

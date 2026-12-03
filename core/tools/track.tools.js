@@ -32,14 +32,17 @@ const clampFade = (v) => (v == null ? 0.15 : Math.max(0, Math.min(10, Number(v))
 
 register({
   name: "list_tracks",
+  title: "사운드 트랙 목록",
+  access: "read",
   description: "예배의 사운드 트랙 목록을 반환한다. 각 트랙은 시작~끝 슬라이드 구간 동안 발표 화면에서 재생된다.",
-  read: true,
   input_schema: { type: "object", properties: { service_id: { type: "string" } }, required: ["service_id"] },
   handler: ({ service_id }, { db }) => ({ tracks: readTracks(db, service_id) }),
 });
 
 register({
   name: "add_track",
+  title: "사운드 트랙 추가",
+  access: "add",
   description: "예배에 사운드 트랙을 추가한다. url은 업로드된 오디오(/uploads/…)나 외부 주소. " +
     "start_slide_id부터 end_slide_id까지(생략 시 예배 끝까지) 발표 중 계속 재생된다.",
   input_schema: {
@@ -77,6 +80,8 @@ register({
 
 register({
   name: "update_track",
+  title: "사운드 트랙 고치기",
+  access: "change",
   description: "사운드 트랙을 수정한다(name/url/start_slide_id/end_slide_id/loop/volume). end_slide_id를 null로 주면 예배 끝까지.",
   input_schema: {
     type: "object",
@@ -105,6 +110,8 @@ register({
 
 register({
   name: "remove_track",
+  title: "사운드 트랙 삭제",
+  access: "change",
   description: "사운드 트랙을 목록에서 제거한다(업로드된 파일 자체는 남는다).",
   input_schema: {
     type: "object",

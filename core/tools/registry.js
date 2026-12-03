@@ -4,29 +4,47 @@
 // no hand-written routing, no UI-only logic.
 
 //
-// 도구는 바깥 세계를 ctx로만 만진다 — ctx = { db, storage, events, local, actor, origin }.
+// 도구는 바깥 세계를 ctx로만 만진다 — ctx = { db, storage, events, local, readonly, actor, origin }.
 // (core/runtime/index.js의 세 인터페이스. bun:sqlite·node:fs·EventEmitter를 직접 import하지 않는다)
 import { validate } from "../lib/validate.js";
 import { getRuntime } from "../runtime/index.js";
 import { seedBuiltins } from "../templates/builtins.js";
+import { ACCESS, requiredRole, roleAllows, toActor } from "./access.js";
 
 const tools = new Map();
 
-// def: { name, description, input_schema, handler, read?:boolean, local?:boolean }
-// handler signature: (args, ctx) => result   where ctx = { db, storage, events, local, actor, origin }
+// def: { name, title, description, access, input_schema, handler, read?, local?, live?, remote?, annotations? }
+// handler signature: (args, ctx) => result   where ctx = { db, storage, events, local, readonly, actor, origin }
+//
+// access (필수, access.js): read | add | change | admin | local — 필요 역할·MCP annotations·노출·읽기 전용
+//   모드(LYRA_READONLY) 허용 여부가 모두 여기서 나온다. 어댑터에 도구별 표를 따로 두지 않는다.
+// title (필수): 사람이 읽는 짧은 이름(MCP tools/list의 title).
+// read: access에서 정해진다(read → true, add/change/admin → false). local 도구만 직접 적는다
+//   (설치판 전용 도구도 읽기만 하는 것과 쓰는 것이 있다).
 // local: true = 네이티브 도우미(ffmpeg·LibreOffice·poppler·크롬)나 서버의 로컬 경로가 필요한 도구.
-//   runtime.local이 아닌 곳(클라우드)에서는 실행을 거절한다. 이런 도구는 네이티브 모듈을
-//   **핸들러 안에서** 동적으로 불러온다 — 모듈 최상단 import는 런타임 중립 모듈만.
+//   access "local"이면 자동으로 true. runtime.local이 아닌 곳(클라우드)에서는 실행을 거절한다.
+//   이런 도구는 네이티브 모듈을 **핸들러 안에서** 동적으로 불러온다 — 모듈 최상단 import는 런타임 중립 모듈만.
+// live: true = 발표 화면만 움직이고 데이터는 바꾸지 않는다(present_*). "changed"를 내지 않고,
+//   읽기 전용 모드에서도 허용한다 — 읽기 전용 설치판은 비상 발표 노드라 넘기기는 돼야 한다.
+// remote: false = 원격(클라우드) MCP에는 내놓지 않는다(설계 3.7.4의 "대체"·"비노출" 중 local이 아닌 것).
+//   발표 조작(예배 중 LLM이 화면을 넘기면 안 된다), base64 도구(업로드 링크로 바뀐다), 편집기 전용 프로토콜.
+// annotations: 드물게 자동값을 덮어쓸 때만(예: 인터넷에 나가는 openWorldHint).
 export function register(def) {
   if (!def?.name || typeof def.handler !== "function") {
     throw new Error("register: name and handler are required");
   }
+  if (!ACCESS.includes(def.access)) throw new Error(`register ${def.name}: access는 ${ACCESS.join("|")} 중 하나여야 합니다`);
+  if (!def.title) throw new Error(`register ${def.name}: title이 필요합니다`);
   if (tools.has(def.name)) throw new Error(`duplicate tool: ${def.name}`);
+  const read = def.access === "read" ? true : def.access === "local" ? !!def.read : false;
+  if (def.read != null && !!def.read !== read) throw new Error(`register ${def.name}: read가 access(${def.access})와 맞지 않습니다`);
   tools.set(def.name, {
-    read: false,
-    local: false,
+    live: false,
+    remote: true,
     input_schema: { type: "object", properties: {} },
     ...def,
+    read,
+    local: def.access === "local" || !!def.local,
   });
 }
 
@@ -38,30 +56,56 @@ export function get(name) {
   return tools.get(name);
 }
 
-// Adapter-facing: just the public surface (name/description/schema/read/local).
+// Adapter-facing: just the public surface.
 export function schemas() {
-  return list().map(({ name, description, input_schema, read, local }) => ({
-    name, description, input_schema, read, local,
+  return list().map(({ name, title, description, input_schema, access, read, local }) => ({
+    name, title, description, input_schema, access, read, local,
   }));
 }
 
 // 호출 한 번의 문맥. extra = { actor?, origin? }.
-//   actor  = 누가 썼나(slides/services.updated_by). 편집기 탭 "tab:<id>", CLI "cli", MCP "mcp".
+//   actor  = 누가 부르나(access.js). { kind, id, role, via, client } — 예전처럼 문자열("cli"·"tab:<id>")을
+//            줘도 설치판 actor로 맞춘다. updated_by에는 actorLabel(actor)가 남는다.
 //   origin = 변경을 일으킨 탭 id — "changed" 알림에 실어 그 탭이 자기 변경을 다시 불러오지 않게 한다.
+//   readonly = 읽기 전용 모드(런타임이 정한다 — 설치판은 LYRA_READONLY).
 export function makeCtx(extra = {}) {
   const rt = getRuntime();
-  return { db: rt.db, storage: rt.storage, events: rt.events, local: !!rt.local, actor: null, origin: null, ...extra };
+  const ctx = {
+    db: rt.db, storage: rt.storage, events: rt.events, local: !!rt.local, readonly: !!rt.readonly,
+    actor: null, origin: null, ...extra,
+  };
+  ctx.actor = toActor(ctx.actor, { local: ctx.local });
+  return ctx;
+}
+
+function fail(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+// 이 actor가 이 도구를 부를 수 있나 — 이유(오류 코드)를 돌려준다. 통과면 null.
+// 검사 순서: 설치판 전용 → 읽기 전용 모드 → 역할. mcp-core의 목록도 같은 함수로 거른다.
+export function refusal(tool, ctx) {
+  if (tool.local && !ctx.local) return fail("LOCAL_ONLY", `${tool.name}: 설치판(로컬)에서만 쓸 수 있는 도구입니다`);
+  if (ctx.readonly && !tool.read && !tool.live) {
+    return fail("READONLY", `${tool.name}: 읽기 전용 모드(LYRA_READONLY)라 쓰기 도구는 쓸 수 없습니다`);
+  }
+  const role = ctx.actor?.role ?? null;
+  if (!roleAllows(role, tool.access)) {
+    return fail("FORBIDDEN", `${tool.name}: 권한이 없습니다(역할 ${role ?? "없음"}, 필요 ${requiredRole(tool.access)} 이상)`);
+  }
+  return null;
 }
 
 // Validate input against the tool's schema (filling defaults), then run.
+// 역할 검사·읽기 전용 모드는 **여기서만** 한다(어댑터마다 따로 하지 않는다).
 export async function execute(name, args = {}, ctx = makeCtx()) {
   const tool = tools.get(name);
   if (!tool) throw new Error(`unknown tool: ${name}`);
-  if (tool.local && !ctx.local) {
-    const err = new Error(`${name}: 설치판(로컬)에서만 쓸 수 있는 도구입니다`);
-    err.code = "LOCAL_ONLY";
-    throw err;
-  }
+  ctx = { ...ctx, actor: toActor(ctx.actor, { local: !!ctx.local }) };
+  const no = refusal(tool, ctx);
+  if (no) throw no;
   const { valid, errors, value } = validate(tool.input_schema, args ?? {});
   if (!valid) {
     const err = new Error(`invalid input for ${name}: ${errors.join("; ")}`);
@@ -71,10 +115,10 @@ export async function execute(name, args = {}, ctx = makeCtx()) {
   }
   const result = await tool.handler(value, ctx);
   // Broadcast a content-change signal so presenter/other clients live-refresh.
-  // Skip read tools and present_* (which emit their own "present" state events).
+  // Skip read tools and live(present_*) tools (which emit their own "present" state events).
   // ctx.origin = 변경을 일으킨 클라이언트 id(HTTP 헤더 x-lyra-client). 그 탭은 이미
   // 자기 화면을 갱신했으므로 다시 불러오지 않도록 구분자로 실어보낸다.
-  if (!tool.read && !name.startsWith("present_")) ctx.events.publish("changed", { tool: name, origin: ctx?.origin ?? null });
+  if (!tool.read && !tool.live) ctx.events.publish("changed", { tool: name, origin: ctx?.origin ?? null });
   return result;
 }
 
@@ -101,6 +145,10 @@ export async function loadTools() {
     import("./template.tools.js"),
     import("./song.tools.js"),
     import("./package.tools.js"),
+    import("./outline.tools.js"),
+    import("./whoami.tools.js"),
+    import("./snapshot.tools.js"),
+    import("./weekly.tools.js"),     // 주보 조립 — service·template·snapshot 도구 모듈을 쓴다
   ]);
   if (rt.local) {
     // 문자열 그대로 import해야 bun build --compile이 실행파일에 담는다(변수 경로는 빠진다).

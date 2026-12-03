@@ -5,16 +5,15 @@
 //
 // 이 파일은 **설치판(Bun) 서버의** HTTP 어댑터다. 멀티파트 특례 중 가져오기·내보내기 일부는
 // 네이티브 도우미(LibreOffice·poppler·크롬)를 부르므로 로컬 전용이다(아래 표시).
-import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
 import { loadTools, schemas, get, execute, makeCtx } from "../core/tools/registry.js";
+import { localActor } from "../core/tools/access.js";
 import { saveUpload } from "../core/lib/uploads.js";
 import { fileToSlides } from "../core/lib/pdf-import.js";
 import { extractRefsFromPdf } from "../core/lib/pdf-refs.js";
 import { insertSlides } from "../core/tools/slide.tools.js";
 
 // 도구 오류 → HTTP 상태. CONFLICT(낡은 base_rev)는 409로, 편집기가 다시 불러오고 안내한다.
-const STATUS = { INVALID_INPUT: 400, CONFLICT: 409, LOCAL_ONLY: 501 };
+const STATUS = { INVALID_INPUT: 400, FORBIDDEN: 403, READONLY: 403, CONFLICT: 409, LOCAL_ONLY: 501 };
 function errorJson(e, fallback = 500) {
   return json({ error: e.message, code: e.code, errors: e.errors, conflict: e.conflict }, STATUS[e.code] || fallback);
 }
@@ -56,8 +55,11 @@ export async function handleApi(req, url) {
   // 같은 값이 updated_by(actor)가 된다 — 아직 사용자 계정이 없어서 "어느 탭이 고쳤나"가 최선이다.
   // (클라우드에서는 Access 이메일이 actor가 된다)
   const origin = req.headers.get("x-lyra-client") || null;
-  const actor = origin ? `tab:${origin}` : "http";
+  const actor = localActor(origin ? `tab:${origin}` : "http", "http");
   const ctx = () => makeCtx({ origin, actor });
+  // 아래 멀티파트 특례 중 쓰기는 execute()를 거치지 않는 곳이 있다 — 읽기 전용 모드를 여기서도 지킨다.
+  const readonlyRefusal = () => (ctx().readonly
+    ? json({ error: "읽기 전용 모드(LYRA_READONLY)라 쓸 수 없습니다", code: "READONLY" }, 403) : null);
 
   if (url.pathname === "/api/tools" && req.method === "GET") {
     return json(schemas());
@@ -65,6 +67,7 @@ export async function handleApi(req, url) {
 
   // Thin UI convenience: multipart file upload (avoids base64 through JSON).
   if (url.pathname === "/api/upload" && req.method === "POST") {
+    const ro = readonlyRefusal(); if (ro) return ro;
     const form = await req.formData().catch(() => null);
     const file = form?.get("file");
     if (!file || typeof file === "string") return json({ error: "no file" }, 400);
@@ -74,6 +77,7 @@ export async function handleApi(req, url) {
   // Import existing slides: PDF (per page) or image → image-element slides.
   // 로컬 전용: LibreOffice·poppler·cwebp로 페이지를 이미지로 굽는다.
   if (url.pathname === "/api/import" && req.method === "POST") {
+    const ro = readonlyRefusal(); if (ro) return ro;
     const form = await req.formData().catch(() => null);
     const file = form?.get("file");
     const serviceId = url.searchParams.get("service_id") || form?.get("service_id");
@@ -99,6 +103,7 @@ export async function handleApi(req, url) {
   // 예배 순서 가져오기(멀티파트). 큰 JSON(이미지 base64 포함, 수백 MB)을 클라이언트가
   // 파싱/재직렬화하지 않고 파일 그대로 전송 → 서버가 한 번만 파싱해 import_service 호출.
   if (url.pathname === "/api/import-service" && req.method === "POST") {
+    const ro = readonlyRefusal(); if (ro) return ro;
     const form = await req.formData().catch(() => null);
     const file = form?.get("file");
     const title = form?.get("title") || undefined;
@@ -131,12 +136,17 @@ export async function handleApi(req, url) {
   if (url.pathname === "/api/export/images" && req.method === "POST") {
     const body = await req.json().catch(() => ({}));
     try {
-      const res = await execute("export_slide_images", body, ctx());
+      const c = ctx();
+      const res = await execute("export_slide_images", body, c);
       const { zipSync } = await import("fflate");
       const files = {};
-      for (const f of res.files) files[f] = new Uint8Array(readFileSync(join(res.dir, f)));
+      for (const f of res.files) {
+        const obj = await c.storage.get(`${res.key}${f}`);
+        if (!obj) return json({ error: `내보낸 파일을 찾지 못했습니다: ${f}` }, 500);
+        files[f] = await obj.bytes();
+      }
       const zip = zipSync(files, { level: 0 });   // 이미 압축된 WebP/PNG → 재압축 안 함(빠름)
-      const name = basename(res.dir) + ".zip";
+      const name = res.key.replace(/\/+$/, "").split("/").pop() + ".zip";
       return new Response(zip, {
         headers: {
           "content-type": "application/zip",

@@ -2,6 +2,8 @@
 // slide row (de)serialization. Position strategy is a simple dense integer
 // sequence (0,1,2,...) rewritten on reorder — fine for local single-writer use.
 
+import { actorLabel } from "./access.js";
+
 export function nowIso() {
   return new Date().toISOString();
 }
@@ -58,7 +60,8 @@ export function serviceIdForSlide(db, slideId) {
 // rev는 같은 UPDATE 문 안에서 올린다(트리거를 쓰면 행 쓰기가 두 번 일어난다 — DO 과금 단위).
 
 export const REV_SET = "rev = rev + 1, updated_at = ?, updated_by = ?";
-export const revStamp = (actor) => [nowIso(), actor ?? null];
+// actor는 ctx.actor(객체)든 예전 문자열이든 받는다 — updated_by에는 actorLabel로 글자만 남긴다.
+export const revStamp = (actor) => [nowIso(), actorLabel(actor)];
 
 // 낡은 버전으로 쓰려 할 때 던지는 오류. HTTP는 409, CLI는 종료코드 3.
 export function conflictError(entity, id, baseRev, cur, extra = {}) {

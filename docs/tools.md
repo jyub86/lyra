@@ -4,7 +4,7 @@
 > 개념 모델·연결 방법·워크플로우는 [AGENTS.md](./AGENTS.md) 참고.
 > 런타임에서 최신 스키마 확인: CLI `bun run cli schema <이름>`, MCP `tools/list`.
 
-총 **93개** 도구.
+총 **95개** 도구.
 
 ## 읽기 · 콘텐츠 검색 (LLM 그라운딩)
 
@@ -602,9 +602,9 @@ _(입력 없음)_
 
 _(입력 없음)_
 
-### `check_environment` — 외부 도구 설치 점검  _(설치판 전용 · 읽기 전용)_
+### `check_environment` — 설치 상태 점검(외부 도구·콘텐츠)  _(설치판 전용 · 읽기 전용)_
 
-실행 환경 점검 — 필수 모듈(pdfjs-dist·fflate) 설치 여부와 선택 외부 프로그램(LibreOffice·poppler·cwebp) 탐지 결과를 반환한다. 다른 PC로 옮긴 뒤 기능이 안 될 때 원인 확인용.
+실행 환경 점검 — 필수 모듈(pdfjs-dist·fflate)·선택 외부 프로그램(LibreOffice·poppler·cwebp·ffmpeg) 탐지 결과 + 콘텐츠(성경·찬송가·교독문) 등록 상태를 반환한다. 다른 PC로 옮긴 뒤 기능이 안 될 때 원인 확인용.
 
 _(입력 없음)_
 
@@ -615,6 +615,12 @@ _(입력 없음)_
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `force` | boolean |  | `false` | 캐시를 무시하고 지금 다시 확인 |
+
+### `content_status` — 콘텐츠 등록 상태 보기  _(읽기)_
+
+성경·찬송가·교독문·찬양 가사가 DB에 등록돼 있는지, 원본(data/source/*.json)이 있는지, 등록에 실패했다면 그 이유를 반환한다.
+
+_(입력 없음)_
 
 ### `copy_slide_style` — 슬라이드 서식 복사  _(수정·삭제)_
 
@@ -797,6 +803,15 @@ _(입력 없음)_
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `url` | string | ✔ |  | /uploads/… URL 또는 서버 파일 절대경로 |
+
+### `register_content` — 콘텐츠 지금 등록(성경·찬송가·교독문)  _(관리)_
+
+data/source/ 의 원본 파일을 지금 DB에 등록한다. 이미 등록된 것은 건너뛴다(force=true면 다시 읽는다). 실패하면 이유를 함께 반환한다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `files` | array[string] |  |  | bible.json / hymns.json / readings.json / songs.json 중 일부만 (비우면 전부) |
+| `force` | boolean |  | `false` | 이미 등록돼 있어도 원본을 다시 읽어 덮어쓴다 |
 
 ### `remove_background` — 저장한 배경 삭제  _(수정·삭제)_
 

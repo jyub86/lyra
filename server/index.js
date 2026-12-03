@@ -183,8 +183,14 @@ try { (await import("../core/tools/update.tools.js")).cleanupOldBinary(); } catc
 // (배포판엔 저작권 자료가 없으므로 "파일 넣고 다시 켜면 된다"가 성립해야 한다)
 try {
   const { autoSeed } = await import("../core/db/seed/index.js");
-  const added = autoSeed();
-  for (const [file, r] of Object.entries(added)) console.log(`  · 콘텐츠 등록: ${file} ${JSON.stringify(r)}`);
+  // 결과를 **항목마다** 찍는다. 예전엔 성공만 찍어서, 파일을 안 넣었을 때와 읽다가
+  // 실패했을 때가 똑같이 "아무 말 없음"이 됐다 — 사용자는 왜 안 되는지 알 길이 없다.
+  for (const r of autoSeed()) {
+    if (r.imported) console.log(`  · 콘텐츠 등록: ${r.label} (${r.file}) ${JSON.stringify(r.imported)}`);
+    else if (r.state === "failed") console.error(`  ⚠️  ${r.label} 등록 실패 (${r.file}): ${r.error}`);
+    else if (r.state === "no-table") console.error(`  ⚠️  ${r.label}: ${r.error}`);
+    else if (r.state === "no-file" && !r.optional) console.log(`  · ${r.label} 없음 — data/source/${r.file} 를 넣고 다시 켜세요`);
+  }
 } catch (e) {
   console.error("  ⚠️  콘텐츠 자동 등록 실패:", e.message);
 }

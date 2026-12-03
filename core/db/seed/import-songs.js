@@ -163,9 +163,9 @@ export function cleanSongPages(pages, rawTitle) {
 
 export function importSongs(db, data) {
   const songs = Array.isArray(data) ? data : (data.songs || []);
-  const insS = db.prepare("INSERT OR REPLACE INTO songs (title,source,pages,conf) VALUES (?,?,?,?)");
-  const insP = db.prepare("INSERT OR IGNORE INTO song_pages (song_id,page_no,text) VALUES (?,?,?)");
-  const insF = db.prepare("INSERT INTO songs_fts (title,text,song_id) VALUES (?,?,?)");
+  const insS = db.query("INSERT OR REPLACE INTO songs (title,source,pages,conf) VALUES (?,?,?,?)");
+  const insP = db.query("INSERT OR IGNORE INTO song_pages (song_id,page_no,text) VALUES (?,?,?)");
+  const insF = db.query("INSERT INTO songs_fts (title,text,song_id) VALUES (?,?,?)");
 
   let pageCount = 0, lineCount = 0;
   const tx = db.transaction(() => {

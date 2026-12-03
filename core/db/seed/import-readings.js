@@ -3,9 +3,9 @@
 //   segments:[ { order, role:"leader|congregation|unison", role_ko, text } ], body } ]
 
 export function importReadings(db, data) {
-  const insR = db.prepare("INSERT OR REPLACE INTO responsive_readings (number,title) VALUES (?,?)");
-  const insS = db.prepare("INSERT OR IGNORE INTO reading_segments (reading_number,position,role,text) VALUES (?,?,?,?)");
-  const insF = db.prepare("INSERT INTO readings_fts (text,reading_number) VALUES (?,?)");
+  const insR = db.query("INSERT OR REPLACE INTO responsive_readings (number,title) VALUES (?,?)");
+  const insS = db.query("INSERT OR IGNORE INTO reading_segments (reading_number,position,role,text) VALUES (?,?,?,?)");
+  const insF = db.query("INSERT INTO readings_fts (text,reading_number) VALUES (?,?)");
 
   let segCount = 0;
   const tx = db.transaction(() => {

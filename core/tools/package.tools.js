@@ -15,23 +15,20 @@
 // 파일명을 그대로 두는 이유: 가져올 때 uploads에 같은 이름이 있으면 **그 파일을 재사용**한다.
 // 저장명이 ULID라 이름이 같으면 같은 파일이다 → 같은 배경 영상을 쓰는 예배를 여러 개
 // 가져와도 디스크에 한 번만 저장되고, url 재매핑도 필요 없다.
+//
+// 파일은 저장소 어댑터(ctx.storage)로만 읽고 쓴다 — 첨부는 "uploads/…", 결과물은 "exports/…".
+// (클라우드에서는 메모리 한도 때문에 zipSync 대신 스트리밍 zip이 필요하다 — 설계 1.3-7)
 import { register, execute } from "./registry.js";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, normalize } from "node:path";
-import { createHash } from "node:crypto";
 import { zipSync, unzipSync, strFromU8, strToU8 } from "fflate";
-import { DATA_DIR } from "../lib/paths.js";
+import { assetKey } from "../lib/uploads.js";
 
-const UPLOAD_DIR = join(DATA_DIR, "uploads");
-const OUT_DIR = join(DATA_DIR, "exports");
 const SHARE_FORMAT = "worship-service/v2";
+const baseName = (u) => String(u || "").split("/").pop();
 
-const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
-
-// "/uploads/…" → 실제 경로. 경로 이탈 차단.
-function assetPath(url) {
-  const full = normalize(join(DATA_DIR, String(url || "")));
-  return full.startsWith(DATA_DIR) ? full : null;
+// WebCrypto — Bun·Workers 공통(node:crypto에 기대지 않는다).
+async function sha256(buf) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+  return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 // 파일명에 쓸 수 없는 문자를 정리(예배 제목이 그대로 파일명이 된다).
@@ -55,16 +52,18 @@ register({
     const payload = await execute("export_service", { service_id, assets: false }, ctx);
     const refs = payload.asset_refs || [];
 
+    const { storage } = ctx;
     const files = {};
     const included = [];
     const skipped = [];
     for (const r of refs) {
-      const p = assetPath(r.url);
-      if (!p || !existsSync(p)) { skipped.push({ url: r.url, reason: "파일 없음" }); continue; }
-      const buf = new Uint8Array(readFileSync(p));
-      r.sha256 = sha256(buf);
+      const key = assetKey(r.url);
+      const obj = key ? await storage.get(key) : null;
+      if (!obj) { skipped.push({ url: r.url, reason: "파일 없음" }); continue; }
+      const buf = await obj.bytes();
+      r.sha256 = await sha256(buf);
       r.bytes = buf.length;
-      if (include_assets) { files[`assets/${basename(r.url)}`] = buf; included.push(r.url); }
+      if (include_assets) { files[`assets/${baseName(r.url)}`] = buf; included.push(r.url); }
     }
     // asset_refs는 항상 남긴다 — 첨부를 뺐어도 받는 쪽이 "무엇이 필요한지" 알 수 있어야 한다.
     payload.assets = [];
@@ -72,15 +71,15 @@ register({
     payload.package = { include_assets, created_at: new Date().toISOString() };
     files["service.json"] = strToU8(JSON.stringify(payload, null, 2));
 
-    mkdirSync(OUT_DIR, { recursive: true });
     // 첨부 포함/제외를 이름으로 구분한다 — 같은 이름이면 한쪽이 다른 쪽을 덮어써서
     // "첨부가 든 줄 알았는데 참조뿐"인 파일을 건네게 된다(실제로 그렇게 당했다).
     const suffix = include_assets ? "" : "_참조만";
     const name = `${payload.date || "service"}_${safeName(payload.worship_part)}_${safeName(payload.title)}${suffix}.lyra`;
-    const out = join(OUT_DIR, name);
-    writeFileSync(out, zipSync(files, { level: 0 }));   // 이미 압축된 미디어 → 재압축 안 함
+    const key = `exports/${name}`;
+    const { size } = await storage.put(key, zipSync(files, { level: 0 }));   // 이미 압축된 미디어 → 재압축 안 함
     return {
-      path: out, filename: name, bytes: statSync(out).size,
+      // key = 저장소 키(HTTP가 스트리밍), path = 로컬 실제 경로(CLI 사용자용, 클라우드엔 없음)
+      key, path: storage.localPath?.(key) ?? null, filename: name, bytes: size,
       slides: (payload.slides || []).length,
       assets: included.length, assets_total: refs.length, skipped,
       include_assets,
@@ -107,6 +106,7 @@ register({
   description: "예배 패키지(.lyra) 또는 예배 JSON 파일을 읽어 새 예배로 가져온다. " +
     "첨부는 uploads에 같은 이름이 이미 있으면 재사용하고(디스크 절약), 패키지에 없으면 " +
     "무엇이 빠졌는지 알려주되 나머지는 정상 가져온다.",
+  local: true,   // 서버의 임의 파일 경로를 읽는다(브라우저는 POST /api/import-service로 바이트를 보낸다)
   input_schema: {
     type: "object",
     properties: {
@@ -116,6 +116,7 @@ register({
     required: ["path"],
   },
   handler: async ({ path, title }, ctx) => {
+    const { existsSync, readFileSync } = await import("node:fs");
     if (!existsSync(path)) throw new Error(`파일이 없습니다: ${path}`);
     return importPackageBytes(new Uint8Array(readFileSync(path)), title, ctx);
   },
@@ -129,16 +130,16 @@ export async function importPackageBytes(bytes, title, ctx) {
   }
 
   // 첨부 복원: ① uploads에 같은 이름이 있으면 재사용 ② 패키지에 있으면 꺼내 쓰기 ③ 없으면 기록
-  mkdirSync(UPLOAD_DIR, { recursive: true });
+  const { storage } = ctx;
   const restored = [], reused = [], missing = [];
   for (const r of payload.asset_refs || []) {
-    const name = basename(String(r.url || ""));
-    if (!name) continue;
-    const dest = join(UPLOAD_DIR, name);
-    if (existsSync(dest)) { reused.push(r.url); continue; }
+    const name = baseName(r.url);
+    if (!name || name === "." || name === "..") continue;
+    const dest = `uploads/${name}`;
+    if (await storage.head(dest)) { reused.push(r.url); continue; }
     const data = entries[`assets/${name}`];
     if (!data) { missing.push(r.url); continue; }
-    writeFileSync(dest, data);
+    await storage.put(dest, data);
     restored.push(r.url);
   }
 

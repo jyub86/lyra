@@ -1,13 +1,18 @@
 // 진입점 — adapters 조립 + 정적 파일 서빙 (design §3, §13).
 // Bun.serve owns one port for static files, the HTTP tool API, and the
 // presenter WebSocket. Tools themselves live in the registry; this only wires.
-import { normalize } from "node:path";
+// 런타임(bun:sqlite + data/ 폴더 + 이벤트 버스)을 **가장 먼저** 꽂는다 — 아래 모듈들이 쓴다.
+import { initLocalRuntime } from "../core/runtime/local.js";
 import { existsSync, readSync, statSync } from "node:fs";
 import { handleApi } from "../adapters/http.js";
-import { websocket } from "../adapters/ws.js";
+import { websocket, wireWebSocketEvents } from "../adapters/ws.js";
 import { closeDb } from "../core/db/index.js";
 import { ASSETS } from "../core/assets.generated.js";
-import { DATA_DIR, dataPath, COMPILED } from "../core/lib/paths.js";
+import { DATA_DIR, COMPILED } from "../core/lib/paths.js";
+import { assetKey } from "../core/lib/uploads.js";
+
+const runtime = initLocalRuntime();
+wireWebSocketEvents(runtime.events);
 
 const PORT = Number(process.env.PORT || 4321);
 
@@ -18,50 +23,78 @@ const INDEX_OF = {
   "/export": "/export/index.html", "/export/": "/export/index.html",
 };
 
-// URL → 디스크 경로.
+// URL → 앱 자산의 디스크 경로.
 // 앱 자산(편집기·발표·테마·폰트)은 ASSETS 표에서 찾는다. 개발 모드에선 디스크의 실제
 // 경로가, 단일 실행파일에선 바이너리에 심긴 경로가 나온다 — 서버 코드는 한 갈래로 유지.
-// 사용자 데이터(uploads·render-cache)만 실제 데이터 폴더에서 읽는다.
+// 사용자 데이터(uploads·render-cache)는 여기가 아니라 **저장소 어댑터**로 내려준다(serveStored).
 function resolveStatic(pathname) {
-  const url = INDEX_OF[pathname] || pathname;
-
-  const asset = ASSETS.get(url);
-  if (asset) return asset;
-
-  // 사용자가 올린 파일·렌더 캐시 (데이터 폴더, 경로 이탈 방지)
-  if (url.startsWith("/uploads/") || url.startsWith("/render-cache/")) {
-    const full = normalize(dataPath(url));
-    return full.startsWith(DATA_DIR) ? full : null;
-  }
-  return null;
+  return ASSETS.get(INDEX_OF[pathname] || pathname) || null;
 }
 
-// Serve a file with HTTP Range support — required for <video> playback in Chrome
-// (the media element requests `Range: bytes=…` and expects 206 Partial Content).
+// "bytes=…" → 저장소 range({offset,length}|{suffix}). 형식이 이상하면 null(전체를 준다).
+// 범위가 파일 밖이면 { invalid: true } → 416.
+function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header || "").trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) {   // bytes=-N (마지막 N바이트)
+    const n = Math.min(parseInt(m[2], 10), size);
+    return n > 0 ? { suffix: n } : { invalid: true };
+  }
+  const start = parseInt(m[1], 10);
+  let end = m[2] ? parseInt(m[2], 10) : size - 1;
+  if (end >= size) end = size - 1;
+  if (start >= size || start > end) return { invalid: true };
+  return { offset: start, length: end - start + 1 };
+}
+
+// Serve a stored file (uploads·render-cache) with HTTP Range support — required for <video>
+// playback in Chrome (the media element requests `Range: bytes=…` and expects 206 Partial Content).
+// 업로드 파일은 이름이 ULID라 **내용이 바뀌지 않는다** → 오래 캐시해도 안전하다. 발표 화면이
+// 한 번 받아 둔 이미지는 서버가 잠깐 꺼져도 브라우저 캐시에서 그대로 나온다.
+async function serveStored(key, req) {
+  const head = await runtime.storage.head(key);
+  if (!head) return null;
+  const headers = {
+    "Content-Type": head.contentType,
+    "Accept-Ranges": "bytes",
+    ...(key.startsWith("uploads/") ? { "Cache-Control": "private, max-age=31536000, immutable" } : {}),
+  };
+  const range = parseRange(req.headers.get("range"), head.size);
+  if (range?.invalid) {
+    return new Response("range not satisfiable", { status: 416, headers: { "Content-Range": `bytes */${head.size}` } });
+  }
+  if (range) {
+    const obj = await runtime.storage.get(key, { range });
+    const { offset, length } = obj.range;
+    return new Response(obj.body, {
+      status: 206,
+      headers: { ...headers, "Content-Range": `bytes ${offset}-${offset + length - 1}/${head.size}`, "Content-Length": String(length) },
+    });
+  }
+  const obj = await runtime.storage.get(key);
+  return new Response(obj.body, { headers: { ...headers, "Content-Length": String(head.size) } });
+}
+
+// 앱 자산(편집기·발표·테마·폰트·nosleep.mp4) — 바이너리에 심긴 파일. 로컬 전용 경로라 Bun.file을
+// 그대로 쓴다(클라우드에서는 Static Assets가 맡는다). Range도 그대로 지원한다.
 function serveFile(path, req) {
   const f = Bun.file(path);
-  const size = f.size;
-  const range = req.headers.get("range");
+  const range = parseRange(req.headers.get("range"), f.size);
+  if (range?.invalid) {
+    return new Response("range not satisfiable", { status: 416, headers: { "Content-Range": `bytes */${f.size}` } });
+  }
   if (range) {
-    const m = /bytes=(\d*)-(\d*)/.exec(range);
-    if (m) {
-      let start = m[1] ? parseInt(m[1], 10) : 0;
-      let end = m[2] ? parseInt(m[2], 10) : size - 1;
-      if (Number.isNaN(start)) start = 0;
-      if (Number.isNaN(end) || end >= size) end = size - 1;
-      if (start > end || start >= size) {
-        return new Response("range not satisfiable", { status: 416, headers: { "Content-Range": `bytes */${size}` } });
-      }
-      return new Response(f.slice(start, end + 1), {
-        status: 206,
-        headers: {
-          "Content-Type": f.type || "application/octet-stream",
-          "Content-Range": `bytes ${start}-${end}/${size}`,
-          "Accept-Ranges": "bytes",
-          "Content-Length": String(end - start + 1),
-        },
-      });
-    }
+    const start = range.suffix != null ? f.size - range.suffix : range.offset;
+    const length = range.suffix != null ? range.suffix : range.length;
+    return new Response(f.slice(start, start + length), {
+      status: 206,
+      headers: {
+        "Content-Type": f.type || "application/octet-stream",
+        "Content-Range": `bytes ${start}-${start + length - 1}/${f.size}`,
+        "Accept-Ranges": "bytes",
+        "Content-Length": String(length),
+      },
+    });
   }
   return new Response(f, { headers: { "Accept-Ranges": "bytes" } });
 }
@@ -115,6 +148,13 @@ const server = serveOnFreePort({
 
     const api = await handleApi(req, url);
     if (api) return api;
+
+    // 사용자 데이터(올린 파일·렌더 캐시) → 저장소 어댑터. 경로 이탈은 assetKey가 막는다.
+    const key = assetKey(url.pathname);
+    if (key) {
+      const res = await serveStored(key, req).catch(() => null);
+      return res || new Response("not found", { status: 404 });
+    }
 
     const file = resolveStatic(url.pathname);
     if (file && existsSync(file) && statSync(file).isFile()) {

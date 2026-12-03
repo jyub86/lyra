@@ -5,7 +5,7 @@
 // end_slide_id 가 없으면 예배 끝까지. 슬라이드 id로 잡아두므로 순서를 바꿔도 따라간다.
 import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
-import { nowIso } from "./_helpers.js";
+import { writeServiceRow } from "./_helpers.js";
 
 export function readTracks(db, serviceId) {
   const s = db.query("SELECT tracks FROM services WHERE id = ?").get(serviceId);
@@ -13,9 +13,9 @@ export function readTracks(db, serviceId) {
   try { return JSON.parse(s.tracks || "[]"); } catch { return []; }
 }
 
-function writeTracks(db, serviceId, tracks) {
-  db.query("UPDATE services SET tracks = ?, updated_at = ? WHERE id = ?")
-    .run(JSON.stringify(tracks), nowIso(), serviceId);
+// 트랙은 예배 정보의 일부 → services.rev를 올린다.
+function writeTracks(db, serviceId, tracks, actor = null) {
+  writeServiceRow(db, serviceId, { tracks: JSON.stringify(tracks) }, { actor });
 }
 
 // 슬라이드가 이 예배에 속하는지 확인(없는 id를 붙여 구간이 사라지는 것 방지).
@@ -56,7 +56,7 @@ register({
     },
     required: ["service_id", "url"],
   },
-  handler: ({ service_id, url, name, start_slide_id, end_slide_id, loop, volume, fade_in }, { db }) => {
+  handler: ({ service_id, url, name, start_slide_id, end_slide_id, loop, volume, fade_in }, { db, actor }) => {
     const tracks = readTracks(db, service_id);
     const first = db.query("SELECT id FROM slides WHERE service_id = ? ORDER BY position LIMIT 1").get(service_id);
     const track = {
@@ -70,7 +70,7 @@ register({
       fade_in: clampFade(fade_in),
     };
     tracks.push(track);
-    writeTracks(db, service_id, tracks);
+    writeTracks(db, service_id, tracks, actor);
     return { track_id: track.id, track };
   },
 });
@@ -87,7 +87,7 @@ register({
     },
     required: ["service_id", "track_id", "fields"],
   },
-  handler: ({ service_id, track_id, fields }, { db }) => {
+  handler: ({ service_id, track_id, fields }, { db, actor }) => {
     const tracks = readTracks(db, service_id);
     const t = tracks.find((x) => x.id === track_id);
     if (!t) throw new Error(`unknown track: ${track_id}`);
@@ -98,7 +98,7 @@ register({
     if (fields.loop !== undefined) t.loop = !!fields.loop;
     if (fields.volume !== undefined) t.volume = clampVol(fields.volume);
     if (fields.fade_in !== undefined) t.fade_in = clampFade(fields.fade_in);
-    writeTracks(db, service_id, tracks);
+    writeTracks(db, service_id, tracks, actor);
     return { ok: true, track: t };
   },
 });
@@ -111,11 +111,11 @@ register({
     properties: { service_id: { type: "string" }, track_id: { type: "string" } },
     required: ["service_id", "track_id"],
   },
-  handler: ({ service_id, track_id }, { db }) => {
+  handler: ({ service_id, track_id }, { db, actor }) => {
     const tracks = readTracks(db, service_id);
     const next = tracks.filter((t) => t.id !== track_id);
     if (next.length === tracks.length) throw new Error(`unknown track: ${track_id}`);
-    writeTracks(db, service_id, next);
+    writeTracks(db, service_id, next, actor);
     return { ok: true };
   },
 });

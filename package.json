@@ -14,7 +14,9 @@
     "seed": "bun run core/db/seed/index.js",
     "db:reset": "bun run core/db/index.js --reset",
     "build": "bun run scripts/build.js",
-    "assets": "bun run scripts/gen-assets.js"
+    "assets": "bun run scripts/gen-assets.js",
+    "test": "bun run scripts/gen-assets.js && bun test",
+    "test:cli": "bun run scripts/gen-assets.js && bun run tests/cli-regression.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

@@ -64,7 +64,7 @@ export function seedBuiltins(db, getTool) {
   const defs = {};
   for (const g of GENERATORS) defs[g.id] = { name: g.name, params_schema: paramsFromTool(getTool(g.tool)?.input_schema), spec: { background: null, elements: g.elements } };
   for (const s of STATICS) defs[s.id] = { name: s.name, params_schema: s.params_schema, spec: { background: null, elements: s.elements } };
-  const ins = db.prepare("INSERT OR IGNORE INTO templates (id,name,description,kind,produces,params_schema,spec) VALUES (?,?,?,?,?,?,?)");
+  const ins = db.query("INSERT OR IGNORE INTO templates (id,name,description,kind,produces,params_schema,spec) VALUES (?,?,?,?,?,?,?)");
   for (const id of ORDER) {
     const t = defs[id];
     ins.run(id, t.name, "기본 슬라이드 종류", "builtin", "slides", JSON.stringify(t.params_schema), JSON.stringify(t.spec));

@@ -2,15 +2,14 @@
 // A Service is one worship order (flat slide list) and the unit that is shared.
 import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
-import { nowIso, parseSlide } from "./_helpers.js";
-import { readFileSync, existsSync, statSync } from "node:fs";
-import { join, basename, normalize } from "node:path";
-import { saveUpload } from "../lib/uploads.js";
-import { DATA_DIR } from "../lib/paths.js";
+import { nowIso, parseSlide, writeServiceRow } from "./_helpers.js";
+
+// 예배 정보 쓰기의 기준 버전(services.rev). 주면 그 버전일 때만 고친다(아니면 CONFLICT).
+const BASE_REV = { type: "integer", description: "내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함" };
+import { saveUpload, assetKey } from "../lib/uploads.js";
 
 const SHARE_FORMAT = "worship-service/v2";
-// 서버가 서빙하는 첨부 경로들(모두 data/ 하위). 내보내기 번들 대상.
-const ASSET_PREFIXES = ["/uploads/", "/render-cache/"];
+const baseName = (u) => String(u || "").split("/").pop();
 
 function slidesOf(db, serviceId) {
   return db.query("SELECT * FROM slides WHERE service_id = ? ORDER BY position").all(serviceId).map(parseSlide);
@@ -30,13 +29,9 @@ function toNfc(v) {
   return v;
 }
 
+// 서버가 서빙하는 첨부(/uploads/…, /render-cache/… — 저장소에 있는 파일)인가. 내보내기 번들 대상.
 function isAssetUrl(u) {
-  return typeof u === "string" && ASSET_PREFIXES.some((p) => u.startsWith(p));
-}
-// url(/uploads/… 또는 /render-cache/…) → 실제 파일 경로. 경로 이탈(..)은 차단.
-function assetFilePath(url) {
-  const full = normalize(join(DATA_DIR, url));
-  return full.startsWith(DATA_DIR) ? full : null;
+  return typeof u === "string" && assetKey(u) != null;
 }
 
 // 첨부 파일을 참조하는 곳: 요소 image/video url + 배경(image/video) url + 사운드 트랙 url.
@@ -134,13 +129,13 @@ register({
     },
     required: ["title", "date", "worship_part"],
   },
-  handler: ({ title, date, worship_part, theme_id }, { db }) => {
+  handler: ({ title, date, worship_part, theme_id }, { db, actor }) => {
     const id = ulid();
     const ts = nowIso();
     db.query(
-      `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, title, date, worship_part, theme_id, ts, ts);
+      `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, title, date, worship_part, theme_id, ts, ts, actor);
     return { service_id: id };
   },
 });
@@ -150,17 +145,15 @@ register({
   description: "예배 순서의 필드(title/date/worship_part/theme_id)를 수정한다.",
   input_schema: {
     type: "object",
-    properties: { service_id: { type: "string" }, fields: { type: "object" } },
+    properties: { service_id: { type: "string" }, fields: { type: "object" }, base_rev: BASE_REV },
     required: ["service_id", "fields"],
   },
-  handler: ({ service_id, fields }, { db }) => {
+  handler: ({ service_id, fields, base_rev }, { db, actor }) => {
     const allowed = ["title", "date", "worship_part", "theme_id", "transition"];
     const keys = Object.keys(fields).filter((k) => allowed.includes(k));
     if (keys.length === 0) throw new Error("no updatable fields provided");
-    const set = keys.map((k) => `${k} = ?`).join(", ");
-    db.query(`UPDATE services SET ${set}, updated_at = ? WHERE id = ?`)
-      .run(...keys.map((k) => fields[k]), nowIso(), service_id);
-    return { ok: true };
+    const cols = Object.fromEntries(keys.map((k) => [k, fields[k]]));
+    return { ok: true, rev: writeServiceRowOrIgnore(db, service_id, cols, base_rev, actor) };
   },
 });
 
@@ -173,16 +166,16 @@ register({
       service_id: { type: "string" },
       theme_id: { type: "string" },
       overrides: { description: "{ background?, accent? } 객체 — 생략 시 유지, null이면 초기화" },
+      base_rev: BASE_REV,
     },
     required: ["service_id"],
   },
-  handler: ({ service_id, theme_id, overrides }, { db }) => {
-    const sets = [], vals = [];
-    if (theme_id !== undefined) { sets.push("theme_id = ?"); vals.push(theme_id); }
-    if (overrides !== undefined) { sets.push("theme_overrides = ?"); vals.push(overrides == null ? null : JSON.stringify(overrides)); }
-    if (!sets.length) throw new Error("theme_id 또는 overrides 필요");
-    db.query(`UPDATE services SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).run(...vals, nowIso(), service_id);
-    return { ok: true };
+  handler: ({ service_id, theme_id, overrides, base_rev }, { db, actor }) => {
+    const cols = {};
+    if (theme_id !== undefined) cols.theme_id = theme_id;
+    if (overrides !== undefined) cols.theme_overrides = overrides == null ? null : JSON.stringify(overrides);
+    if (!Object.keys(cols).length) throw new Error("theme_id 또는 overrides 필요");
+    return { ok: true, rev: writeServiceRowOrIgnore(db, service_id, cols, base_rev, actor) };
   },
 });
 
@@ -191,26 +184,35 @@ register({
   description: "발표 전환 효과를 설정한다: none(없음) | fade | slide.",
   input_schema: {
     type: "object",
-    properties: { service_id: { type: "string" }, transition: { type: "string", enum: ["none", "fade", "slide"] } },
+    properties: {
+      service_id: { type: "string" },
+      transition: { type: "string", enum: ["none", "fade", "slide"] },
+      base_rev: BASE_REV,
+    },
     required: ["service_id", "transition"],
   },
-  handler: ({ service_id, transition }, { db }) => {
-    db.query("UPDATE services SET transition = ?, updated_at = ? WHERE id = ?").run(transition, nowIso(), service_id);
-    return { ok: true };
+  handler: ({ service_id, transition, base_rev }, { db, actor }) => {
+    return { ok: true, rev: writeServiceRowOrIgnore(db, service_id, { transition }, base_rev, actor) };
   },
 });
 
+// 예전 도구들은 없는 예배를 조용히 무시했다(UPDATE 0행) — base_rev 없이 부르면 그 동작을 지킨다.
+function writeServiceRowOrIgnore(db, id, cols, baseRev, actor) {
+  if (baseRev == null && !db.query("SELECT id FROM services WHERE id = ?").get(id)) return null;
+  return writeServiceRow(db, id, cols, { baseRev, actor }).rev;
+}
+
 // Shared insert path for duplicate/import: write a service row + its slides.
 // meta.tracks 는 portable 형태(구간이 슬라이드 순번) — 새 슬라이드 id로 옮겨 저장한다.
-function writeService(db, meta, slides) {
+function writeService(db, meta, slides, actor = null) {
   const id = ulid();
   const ts = nowIso();
   const newSlideIds = [];
   const tx = db.transaction(() => {
     db.query(
-      `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, meta.title, meta.date, meta.worship_part, meta.theme_id || "dark-blue", ts, ts);
+      `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, meta.title, meta.date, meta.worship_part, meta.theme_id || "dark-blue", ts, ts, actor);
     if (meta.theme_overrides != null) {
       // import은 객체, duplicate는 DB 문자열을 넘긴다 — 둘 다 이중 인코딩 없이 저장.
       const ov = typeof meta.theme_overrides === "string" ? meta.theme_overrides : JSON.stringify(meta.theme_overrides);
@@ -218,8 +220,8 @@ function writeService(db, meta, slides) {
     }
     if (meta.transition != null) db.query("UPDATE services SET transition = ? WHERE id = ?").run(meta.transition, id);
     const insert = db.query(
-      `INSERT INTO slides (id, service_id, position, background, elements, transition, hidden)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO slides (id, service_id, position, background, elements, transition, hidden, updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     slides.forEach((s, i) => {
       const sid = ulid();
@@ -229,7 +231,8 @@ function writeService(db, meta, slides) {
         s.background ? JSON.stringify(s.background) : null,
         JSON.stringify(s.elements ?? []),
         s.transition ?? "fade",
-        s.hidden ? 1 : 0
+        s.hidden ? 1 : 0,
+        ts, actor
       );
     });
     const tracks = tracksFromPortable(meta.tracks, newSlideIds);
@@ -250,12 +253,12 @@ register({
     },
     required: ["service_id"],
   },
-  handler: ({ service_id, title }, { db }) => {
+  handler: ({ service_id, title }, { db, actor }) => {
     const src = db.query("SELECT * FROM services WHERE id = ?").get(service_id);
     if (!src) throw new Error(`unknown service: ${service_id}`);
     const slides = slidesOf(db, service_id);
     const meta = { ...src, title: title || `${src.title} (사본)`, tracks: tracksToPortable(parseTracks(src.tracks), slides) };
-    const newId = writeService(db, meta, slides);
+    const newId = writeService(db, meta, slides, actor);
     return { service_id: newId };
   },
 });
@@ -289,7 +292,7 @@ register({
     },
     required: ["service_id"],
   },
-  handler: ({ service_id, assets = true }, { db }) => {
+  handler: async ({ service_id, assets = true }, { db, storage }) => {
     const s = db.query("SELECT * FROM services WHERE id = ?").get(service_id);
     if (!s) throw new Error(`unknown service: ${service_id}`);
     const full = slidesOf(db, service_id);
@@ -299,16 +302,17 @@ register({
     const tracks = tracksToPortable(parseTracks(s.tracks), full);
     // 참조된 첨부 파일 목록 — assets=false 여도 항상 알려준다. 배경 영상은 수십~수백 MB가
     // 되기도 해서(base64는 1.33배로 커진다) 넣을지 말지 부르는 쪽이 판단할 수 있어야 한다.
-    const refs = collectAssetUrls(slides, tracks).map((url) => {
-      const p = assetFilePath(url);
-      return { url, bytes: p && existsSync(p) ? statSync(p).size : null };
-    });
+    const refs = [];
+    for (const url of collectAssetUrls(slides, tracks)) {
+      const head = await storage.head(assetKey(url));
+      refs.push({ url, bytes: head ? head.size : null });
+    }
     // base64로 번들 (다른 머신에서도 이미지·영상·음악 유지). 같은 파일은 한 번만.
     const bundled = [];
     if (assets) {
       for (const { url } of refs) {
-        const p = assetFilePath(url);
-        if (p && existsSync(p)) bundled.push({ url, data_base64: readFileSync(p).toString("base64") });
+        const obj = await storage.get(assetKey(url));
+        if (obj) bundled.push({ url, data_base64: Buffer.from(await obj.arrayBuffer()).toString("base64") });
       }
     }
     return toNfc({
@@ -332,7 +336,7 @@ register({
     },
     required: ["payload"],
   },
-  handler: async ({ payload, title }, { db }) => {
+  handler: async ({ payload, title }, { db, storage, actor }) => {
     if (!payload || payload.format !== SHARE_FORMAT) {
       throw new Error(`unsupported format: ${payload?.format} (expected ${SHARE_FORMAT})`);
     }
@@ -340,7 +344,7 @@ register({
     const map = {};
     for (const a of payload.assets || []) {
       if (!a?.url || !a?.data_base64) continue;
-      const { url } = await saveUpload(basename(a.url), Buffer.from(a.data_base64, "base64"));
+      const { url } = await saveUpload(storage, baseName(a.url), Buffer.from(a.data_base64, "base64"));
       map[a.url] = url;
     }
     const slidesIn = Array.isArray(payload.slides) ? payload.slides : [];
@@ -354,7 +358,7 @@ register({
       transition: payload.transition || null,
       tracks: remapTracks(payload.tracks, map),
     };
-    const id = writeService(db, meta, slides);
+    const id = writeService(db, meta, slides, actor);
     return { service_id: id };
   },
 });

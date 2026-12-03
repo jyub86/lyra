@@ -8,6 +8,7 @@ import { findChrome } from "../lib/chrome.js";
 import { ffmpegAvailable } from "../lib/ffmpeg.js";
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "list_network_addresses",
   description: "이 서버 머신의 LAN IPv4 주소 목록을 반환한다. 같은 네트워크의 다른 기기에서 접속 주소를 만들 때 쓴다.",
   read: true,
@@ -26,6 +27,7 @@ register({
 // 옮겨 간 PC(특히 윈도우)에서 "왜 이 기능만 안 되지"를 한 번에 확인하기 위한 점검표.
 // 설치가 덜 된 항목과 그때 못 쓰는 기능을 같이 알려준다.
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "check_environment",
   description: "실행 환경 점검 — 필수 모듈(pdfjs-dist·fflate) 설치 여부와 선택 외부 프로그램(LibreOffice·poppler·cwebp) 탐지 결과를 반환한다. 다른 PC로 옮긴 뒤 기능이 안 될 때 원인 확인용.",
   read: true,

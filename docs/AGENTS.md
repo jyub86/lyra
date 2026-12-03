@@ -156,6 +156,11 @@ get_presentation_state()               # 현재 위치/상태
 - 콘텐츠 도구는 `apply_template("builtin-*")` 로 위임되고 **긴 본문/가사는 자동 분할**됩니다. `layout`(성경) ·
   `lines_per_slide`(찬송/찬양) · `segments_per_slide`(교독문) 로 분할 밀도 조절.
 - `set_slide_elements` 는 **요소 배열 전체를 교체**합니다(부분 패치 아님). 기존 요소를 유지하려면 `get_service` 로 읽어 합치세요.
+- **버전 번호(`rev`)로 남의 변경을 덮어쓰지 않기**: `get_service`의 각 슬라이드와 예배에 `rev`가 있습니다.
+  쓰기 도구에 `base_rev`(읽었을 때의 rev)를 주면 그 사이 다른 곳(편집기·다른 에이전트)이 고쳤을 때
+  `CONFLICT`로 거절됩니다(HTTP 409, CLI 종료코드 3, MCP `isError`). 거절되면 **다시 읽고** 합쳐서 재시도하세요.
+  `base_rev`를 생략하면 예전처럼 검사 없이 씁니다. 여러 장 배경은 `base_revs: {slide_id: rev}`,
+  순서 바꾸기는 `strict: true`(슬라이드 집합이 바뀌었으면 거절).
 - **builtin 템플릿은 삭제 불가**(초기화만). custom만 `delete_template`.
 - 색은 `#hex`, 폰트는 family 문자열(`list_fonts` 로 사용 가능한 것 확인).
 - `export_service` 는 참조 이미지(assets, base64)와 `theme_overrides`·전환까지 포함 → 다른 머신에서도 재현.

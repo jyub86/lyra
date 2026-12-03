@@ -8,7 +8,8 @@
 //   worship call <name> --json '{...}'  # 실행 (또는 --file f.json / stdin)
 //   worship call <name> -- key=value …  # 간단 인자 (문자열/숫자/JSON 자동 파싱)
 
-import { loadTools, list, get, execute } from "../core/tools/registry.js";
+import "../core/runtime/local.js";   // 설치판 런타임(bun:sqlite + data/ + 이벤트 버스)을 먼저 꽂는다
+import { loadTools, list, get, execute, makeCtx } from "../core/tools/registry.js";
 
 function print(obj) {
   process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
@@ -90,10 +91,11 @@ async function main() {
     }
 
     try {
-      const result = await execute(name, input);
+      const result = await execute(name, input, makeCtx({ actor: "cli" }));
       print(result);
     } catch (e) {
-      fail(e.message, 2);
+      // 충돌(낡은 base_rev)은 지금 버전을 함께 알려 준다 — 스크립트가 다시 읽고 재시도할 수 있게.
+      fail(e.code === "CONFLICT" ? `${e.message} ${JSON.stringify(e.conflict)}` : e.message, e.code === "CONFLICT" ? 3 : 2);
     }
     return;
   }

@@ -1,11 +1,25 @@
 // 편집 UI 컨트롤러. 예배(순서) > 슬라이드 평면 구조. 모든 동작은 Tool 호출.
-import { callTool, loadServiceTheme, uploadFile, BUILTIN_THEMES, CLIENT_ID } from "/shared/api.js";
+import { callTool as rawCallTool, loadServiceTheme, uploadFile, BUILTIN_THEMES, CLIENT_ID, onConflict, wsUrl } from "/shared/api.js";
+import { createHistory } from "./history.js";
 import { renderSlideWithLayers, renderElements } from "/shared/layer-renderer.js";
 // core/lib/element-match.js 를 그대로 받는다(서버가 이 경로로 내려준다) — 서식 복사와
 // 일괄 수정이 반드시 같은 규칙으로 요소를 짝지어야 한다.
 import { matchKeys, keyLabel } from "/shared/element-match.js";
 
 const $ = (id) => document.getElementById(id);
+
+// 실행 취소 기록 — 이 탭(tab:<CLIENT_ID>)이 바꾼 슬라이드만, rev로 지킨다(history.js).
+// 서버는 이 탭이 쓴 행에 updated_by = "tab:<CLIENT_ID>"를 남긴다(HTTP 어댑터의 actor).
+const undoLog = createHistory(`tab:${CLIENT_ID}`);
+// 모든 도구 호출은 여기를 지난다 — 지우기·순서 바꾸기는 서버 기록으로 누가 했는지 알 수 없어
+// 실행 취소 기록에 미리 알려 둔다.
+function callTool(name, args) {
+  undoLog.noteCall(name, args);
+  return rawCallTool(name, args);
+}
+// 슬라이드 id → 지금 편집기가 들고 있는 rev(낡은 버전으로 덮어쓰지 않도록 base_rev로 보낸다).
+const revOf = (id) => slides().find((s) => s.id === id)?.rev;
+const revsOf = (ids) => Object.fromEntries(ids.map((id) => [id, revOf(id)]).filter(([, r]) => r != null));
 
 const state = {
   services: [],
@@ -121,7 +135,7 @@ async function goToPresenting() {
   revealSlide(id);
 }
 function connectPresentWs() {
-  const ws = new WebSocket(`ws://${location.host}/ws?role=editor`);
+  const ws = new WebSocket(wsUrl("/ws?role=editor"));
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     // 다른 사람/다른 기기(또는 CLI·MCP)가 내용을 바꿈 → 새로고침 없이 반영.
@@ -158,16 +172,23 @@ async function applyRemoteChange() {
   if (!remotePending || !state.serviceId) return;
   if (localEditBusy()) { remoteTimer = setTimeout(applyRemoteChange, 600); return; }  // 손 뗄 때까지 미룸
   remotePending = false;
+  if (await reloadLatest()) toast("다른 곳의 변경을 반영했습니다");
+}
+
+// 서버의 최신 내용으로 다시 그린다(남의 변경 반영·충돌 뒤·실행 취소 뒤). 내 실행 취소 기록은
+// 지우지 않고 **기준만 옮긴다** — 남의 변경은 기록되지 않고, 내 기록은 rev가 지켜 준다
+// (남이 그 뒤에 고친 슬라이드는 되돌리기를 서버가 거절한다).
+async function reloadLatest() {
   const scroller = document.querySelector("aside.col.order");
   const scrollTop = scroller?.scrollTop ?? 0;
   const beforeCount = els().length;
   let svc;
   try {
-    svc = await callTool("get_service", { service_id: state.serviceId });
+    svc = await rawCallTool("get_service", { service_id: state.serviceId });
   } catch {
     await loadServices();   // 이 예배가 지워졌을 수 있다 → 목록부터 다시
     toast("예배 목록이 바뀌어 다시 불러왔습니다");
-    return;
+    return false;
   }
   state.service = svc;
   state.theme = await loadServiceTheme(svc);
@@ -179,13 +200,47 @@ async function applyRemoteChange() {
   if (state.selected && !state.selectedSet.size) state.selectedSet.add(state.selected);
   // 요소 개수가 달라졌으면 인덱스로 잡아둔 요소 선택은 엉뚱한 걸 가리키게 된다 → 해제.
   if (els().length !== beforeCount) { state.editEl = null; state.editElSet = new Set(); }
-  // 남의 변경을 내 실행취소 스택에 얹으면 ⌘Z가 그 사람 작업까지 되돌린다(예배 전체 교체).
-  // 그래서 여기서 기준점을 다시 잡는다 — 이 시점 이후의 내 변경만 되돌릴 수 있다.
-  resetHistory();
+  undoLog.rebase(slides());
+  updateUndoButtons();
   render();
   if (scroller) scroller.scrollTop = scrollTop;
-  toast("다른 곳의 변경을 반영했습니다");
+  return true;
 }
+
+// ===== 충돌 안내 =====
+// 낡은 버전으로 쓰려다 서버가 거절함(409) → 최신 내용을 다시 불러오고 몇 초 보이는 안내를 띄운다.
+// (토스트는 1.4초라 놓치기 쉽다 — 내 변경이 저장되지 않았다는 건 분명히 알려야 한다)
+let noticeT = null;
+function notice(text) {
+  let n = document.getElementById("notice");
+  if (!n) {
+    n = document.createElement("div");
+    n.id = "notice";
+    n.className = "notice";
+    n.setAttribute("role", "alert");
+    const msgEl = document.createElement("span");
+    const close = document.createElement("button");
+    close.type = "button"; close.textContent = "✕"; close.title = "닫기";
+    close.onclick = () => n.classList.remove("show");
+    n.append(msgEl, close);
+    document.body.appendChild(n);
+  }
+  n.firstChild.textContent = text;
+  n.classList.add("show");
+  clearTimeout(noticeT);
+  noticeT = setTimeout(() => n.classList.remove("show"), 6000);
+}
+let conflictReloading = null;
+function handleConflict(err) {
+  notice(err.tool === "restore_slides"
+    ? "↩︎ 되돌릴 수 없습니다 — 그 사이 다른 곳에서 이 슬라이드를 고쳤어요. 최신 내용을 불러왔습니다."
+    : "⚠️ 다른 곳에서 먼저 고쳐서 방금 변경은 저장하지 않았습니다. 최신 내용을 불러왔어요.");
+  // 같은 순간 여러 건이 거절돼도 한 번만 다시 불러온다.
+  conflictReloading ??= reloadLatest().finally(() => { conflictReloading = null; });
+}
+onConflict(handleConflict);
+// 충돌은 위에서 이미 안내했다 — 각 호출부가 따로 잡지 않은 거절이 콘솔 오류로 남지 않게.
+window.addEventListener("unhandledrejection", (e) => { if (e.reason?.handled) e.preventDefault(); });
 
 function slideLabel(s) {
   for (const e of s.elements || []) {
@@ -263,7 +318,8 @@ function wireDrag(el) {
     const newIds = groupOrderFor(el.dataset.id);
     dragId = null;
     if (!newIds) return;
-    await callTool("reorder_slides", { service_id: state.serviceId, ordered_slide_ids: newIds });
+    // strict: 그 사이 누가 장을 더하거나 지웠으면 낡은 목록으로 순서를 덮어쓰지 않는다(CONFLICT).
+    await callTool("reorder_slides", { service_id: state.serviceId, ordered_slide_ids: newIds, strict: true });
     await refresh();
   });
 }
@@ -304,7 +360,7 @@ async function moveSlide(id, delta) {
   const j = i + delta;
   if (i < 0 || j < 0 || j >= ids.length) return;
   ids.splice(j, 0, ids.splice(i, 1)[0]);
-  await callTool("reorder_slides", { service_id: state.serviceId, ordered_slide_ids: ids });
+  await callTool("reorder_slides", { service_id: state.serviceId, ordered_slide_ids: ids, strict: true });
   await refresh();
   revealSlide(id);
 }
@@ -358,7 +414,8 @@ async function selectService(id) {
   state.theme = await loadServiceTheme(state.service);
   syncThemeControls();
   setSingleSelection(slides()[0]?.id || null);
-  resetHistory();          // 새 예배 → 실행취소 기록 초기화(현재 상태를 기준으로)
+  undoLog.reset(slides());   // 새 예배 → 실행취소 기록 초기화(현재 상태를 기준으로)
+  updateUndoButtons();
   render();
   // 발표 화면 동기화: 현재 편집 중인 예배를 발표 대상으로(다르면 첫 슬라이드로, 같으면 유지).
   // 새 세션을 열면 발표 화면 재오픈·새로고침도 이 예배를 따라온다.
@@ -366,53 +423,35 @@ async function selectService(id) {
 }
 
 // ===== 실행취소 / 다시실행 (⌘/Ctrl+Z · ⌘/Ctrl+Shift+Z) =====
-// 슬라이드 전체 스냅샷을 선형 스택으로 기록. 각 커밋 후 refresh()에서 자동 기록.
-let history = [], histIdx = -1, suppressHistory = false;
-function snapshotSlides() {
-  return slides().map((s) => ({
-    id: s.id,
-    elements: structuredClone(s.elements || []),
-    background: s.background ? structuredClone(s.background) : null,
-    transition: s.transition || "fade",
-    hidden: s.hidden ? 1 : 0,
-  }));
-}
-function recordState() {
-  if (suppressHistory || !state.service) return;
-  const snap = snapshotSlides();
-  if (histIdx >= 0 && JSON.stringify(snap) === JSON.stringify(history[histIdx])) return; // 변화 없음
-  history = history.slice(0, histIdx + 1);   // redo 가지 잘라내기
-  history.push(snap);
-  if (history.length > 60) history.shift();
-  histIdx = history.length - 1;
-  updateUndoButtons();
-}
-function resetHistory() { history = []; histIdx = -1; suppressHistory = false; recordState(); }
+// **이 편집기가 바꾼 슬라이드만** 되돌린다(history.js). 예전처럼 예배 전체를 덮어쓰지 않는다.
+// 되돌릴 슬라이드를 그 뒤 다른 곳에서 고쳤으면 서버(restore_slides)가 거절한다 → 안내만 하고
+// 아무것도 바꾸지 않는다(남의 작업을 지우지 않는다).
 function updateUndoButtons() {
   const u = $("undo-btn"), r = $("redo-btn");
-  if (u) u.disabled = histIdx <= 0;
-  if (r) r.disabled = histIdx >= history.length - 1;
+  if (u) u.disabled = !undoLog.canUndo();
+  if (r) r.disabled = !undoLog.canRedo();
 }
-async function restoreSnapshot(snap) {
-  suppressHistory = true;
+let undoBusy = false;
+async function undoRedo(dir) {
+  if (undoBusy) return;
+  const plan = dir < 0 ? undoLog.undoPlan() : undoLog.redoPlan();
+  if (!plan) { toast(dir < 0 ? "더 되돌릴 게 없어요" : "다시 실행할 게 없어요"); return; }
+  undoBusy = true;
   try {
-    await callTool("set_service_slides", { service_id: state.serviceId, slides: snap });
-    await refresh();
-  } finally { suppressHistory = false; }
-  updateUndoButtons();
+    const r = await rawCallTool("restore_slides", { service_id: state.serviceId, ...plan });
+    if (dir < 0) undoLog.undone(r.revs); else undoLog.redone(r.revs);
+    await reloadLatest();
+    toast(dir < 0 ? "실행 취소" : "다시 실행");
+  } catch (e) {
+    if (e.code === "CONFLICT") { if (dir < 0) undoLog.dropUndo(); else undoLog.dropRedo(); }   // 안내·다시 불러오기는 handleConflict
+    else toast((dir < 0 ? "실행 취소" : "다시 실행") + " 실패: " + e.message);
+  } finally {
+    undoBusy = false;
+    updateUndoButtons();
+  }
 }
-async function undo() {
-  if (histIdx <= 0) { toast("더 되돌릴 게 없어요"); return; }
-  histIdx--;
-  await restoreSnapshot(history[histIdx]);
-  toast("실행 취소");
-}
-async function redo() {
-  if (histIdx >= history.length - 1) { toast("다시 실행할 게 없어요"); return; }
-  histIdx++;
-  await restoreSnapshot(history[histIdx]);
-  toast("다시 실행");
-}
+const undo = () => undoRedo(-1);
+const redo = () => undoRedo(1);
 
 // reflect the service's theme/color/transition into the topbar controls
 function syncThemeControls() {
@@ -431,7 +470,8 @@ async function refresh() {
   state.selectedSet = new Set([...state.selectedSet].filter((id) => exist.has(id)));
   if (!exist.has(state.selected)) state.selected = slides()[0]?.id || null;
   if (state.selected && state.selectedSet.size === 0) state.selectedSet.add(state.selected);
-  recordState();   // 커밋된 변경을 실행취소 스택에 기록(복원 중이면 무시)
+  undoLog.observe(slides());   // 내 동작으로 바뀐 슬라이드를 실행취소 기록에(남의 변경은 빠진다)
+  updateUndoButtons();
   render();
 }
 
@@ -448,26 +488,28 @@ function initThemeSelect() {
     const o = document.createElement("option");
     o.value = t.id; o.textContent = t.name; sel.appendChild(o);
   }
+  // 예배 정보 쓰기는 지금 들고 있는 예배 rev를 base_rev로 보낸다(다른 곳에서 먼저 바꿨으면 CONFLICT).
   sel.onchange = async () => {
-    await callTool("set_service_theme", { service_id: state.serviceId, theme_id: sel.value });
+    await callTool("set_service_theme", { service_id: state.serviceId, theme_id: sel.value, base_rev: state.service?.rev });
     await reloadTheme();
   };
   // custom colors: background (테마 기본 배경) + accent (메인)
   const setOverride = async (patch) => {
     const cur = state.service?.theme_overrides || {};
-    await callTool("set_service_theme", { service_id: state.serviceId, overrides: { ...cur, ...patch } });
+    await callTool("set_service_theme", { service_id: state.serviceId, overrides: { ...cur, ...patch }, base_rev: state.service?.rev });
     await reloadTheme();
   };
   $("bg-color").onchange = (e) => setOverride({ background: { type: "color", value: e.target.value } });
   $("accent-color").onchange = (e) => setOverride({ accent: e.target.value });
   $("font-select").onchange = (e) => setOverride({ font: e.target.value || undefined });
   $("theme-reset").onclick = async () => {
-    await callTool("set_service_theme", { service_id: state.serviceId, overrides: null });
+    await callTool("set_service_theme", { service_id: state.serviceId, overrides: null, base_rev: state.service?.rev });
     await reloadTheme();
   };
   $("transition-select").onchange = async (e) => {
-    await callTool("set_service_transition", { service_id: state.serviceId, transition: e.target.value });
+    const r = await callTool("set_service_transition", { service_id: state.serviceId, transition: e.target.value, base_rev: state.service?.rev });
     state.service.transition = e.target.value;
+    if (r?.rev != null) state.service.rev = r.rev;   // 다시 읽지 않으므로 rev를 직접 맞춘다(다음 쓰기가 자기 자신과 충돌하지 않게)
     try { await callTool("present_reload"); } catch {}
   };
 }
@@ -989,13 +1031,23 @@ function startResize(e, i, pos) {
 // fields = 이번에 바뀐 필드 이름들. 일괄 편집이 켜져 있으면 **그 필드만** 다른 장의
 // 같은 요소에 전파한다. 요소를 통째로 복사하면 안 된다 — 가사처럼 장마다 내용이 다른
 // 요소까지 같은 글로 덮어써 버린다.
-async function commitEls(fields = null) {
-  if (state.editingTemplate) { repaintEls(); return; } // draft: local only
+//
+// 저장은 **한 줄로 세운다**(elWrites). 끌기·입력이 빨라 저장 요청이 겹치면 두 번째가 첫 번째와 같은
+// base_rev를 들고 가서 자기 자신과 충돌한다. 줄을 세우면 두 번째는 첫 번째가 받은 새 rev를 쓴다.
+// base_rev = 이 슬라이드 객체가 마지막으로 서버와 맞았던 버전 → 그 사이 남이 고쳤으면 CONFLICT.
+let elWrites = Promise.resolve();
+function commitEls(fields = null) {
+  if (state.editingTemplate) { repaintEls(); return Promise.resolve(); } // draft: local only
   const slide = selectedSlide();
-  if (!slide) return;
-  await callTool("set_slide_elements", { slide_id: slide.id, elements: slide.elements || [] });
-  if (fields?.length) await propagateEl(fields);
-  await refresh();
+  if (!slide) return Promise.resolve();
+  const job = elWrites.then(async () => {
+    const r = await callTool("set_slide_elements", { slide_id: slide.id, elements: slide.elements || [], base_rev: slide.rev });
+    if (r?.rev != null) slide.rev = r.rev;
+    if (fields?.length) await propagateEl(fields);
+    await refresh();
+  });
+  elWrites = job.catch(() => {});   // 거절(충돌)돼도 다음 저장은 계속 간다
+  return job.catch((e) => { if (!e.handled) toast("저장 실패: " + e.message); });
 }
 
 // 지금 고른 요소의 짝짓기 키 (없으면 null)
@@ -2341,7 +2393,7 @@ async function saveInspector() {
     } else {
       // 여러 장을 선택해 뒀으면 그 전체에 같은 배경(= 가사 여러 장에 같은 배경 영상).
       const ids = bgTargetIds();
-      await callTool("set_slide_background", { slide_ids: ids, background: bg });
+      await callTool("set_slide_background", { slide_ids: ids, background: bg, base_revs: revsOf(ids) });
       await refresh();
       msg("insp-msg", ids.length > 1 ? `${ids.length}장에 배경 적용됨` : "배경 적용됨");
       return;
@@ -2422,14 +2474,14 @@ function bgTargetIds() {
 // 배경을 여러 슬라이드에 한 번에 적용(배경 고르기 모달·라이브러리에서 사용).
 async function applyBackgroundTo(ids, bg) {
   if (!ids.length) { toast("슬라이드를 먼저 선택하세요"); return; }
-  await callTool("set_slide_background", { slide_ids: ids, background: bg });
+  await callTool("set_slide_background", { slide_ids: ids, background: bg, base_revs: revsOf(ids) });
   await refresh();
   toast(ids.length > 1 ? `${ids.length}장에 배경 적용됨` : "배경 적용됨");
 }
 
 // ---------- mutations ----------
 async function removeSlide(id) {
-  await callTool("remove_slide", { slide_id: id });
+  await callTool("remove_slide", { slide_id: id, base_rev: revOf(id) });
   state.selectedSet.delete(id);
   if (state.selected === id) state.selected = null;
   await refresh();
@@ -2439,7 +2491,7 @@ async function toggleHidden(id) {
   const targetIds = state.selectedSet.has(id) && state.selectedSet.size > 1 ? [...state.selectedSet] : [id];
   const cur = slides().find((s) => s.id === id);
   const next = !cur?.hidden;
-  for (const sid of targetIds) await callTool("set_slide_hidden", { slide_id: sid, hidden: next });
+  for (const sid of targetIds) await callTool("set_slide_hidden", { slide_id: sid, hidden: next, base_rev: revOf(sid) });
   await refresh();
   toast(next ? `${targetIds.length}개 숨김(발표에서 건너뜀)` : `${targetIds.length}개 다시 보임`);
 }
@@ -2447,7 +2499,7 @@ async function deleteSelected() {
   const ids = [...state.selectedSet];
   if (!ids.length) return;
   if (ids.length > 1 && !confirm(`${ids.length}개 슬라이드를 삭제할까요?`)) return;
-  for (const id of ids) await callTool("remove_slide", { slide_id: id });
+  for (const id of ids) await callTool("remove_slide", { slide_id: id, base_rev: revOf(id) });
   state.selectedSet.clear(); state.selected = null; state.anchor = null;
   await refresh();
 }
@@ -2466,7 +2518,7 @@ async function editService() {
   const title = prompt("예배 제목", s.title); if (title == null) return;
   const date = prompt("날짜 (YYYY-MM-DD)", s.date); if (date == null) return;
   const worship_part = prompt("예배부 (1부/2부/연합 등)", s.worship_part); if (worship_part == null) return;
-  await callTool("update_service", { service_id: state.serviceId, fields: { title, date, worship_part } });
+  await callTool("update_service", { service_id: state.serviceId, fields: { title, date, worship_part }, base_rev: state.service?.rev });
   await loadServices(state.serviceId);
   toast("예배 정보 수정됨");
 }

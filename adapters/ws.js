@@ -1,13 +1,15 @@
 // WebSocket 어댑터 (발표 동기화) — design §13.
-// Bridges the present_* tools (which emit on the bus) to presenter clients.
+// Bridges the present_* tools (which publish on the event bus) to presenter clients.
 // Tools stay transport-agnostic; this is the only place that knows about sockets.
-import { bus } from "../core/lib/bus.js";
+import { EPOCH } from "../core/tools/present.tools.js";
 
 const TOPIC = "present";
 const clients = new Set();
 // live = 발표 화면(presenter)이 하나라도 연결돼 있는지. 편집기는 이 값으로 "발표중"
 // 표시를 켜고 끈다. 발표 화면을 닫으면 live=false로 브로드캐스트된다.
-let lastState = { action: "init", index: 0, blackout: false, service_id: null, live: false };
+// seq/epoch = 발표 상태 순서 번호(present.tools.js 참고). 새 연결은 지금 값을 받아
+// 서버가 재시작됐는지(epoch가 다른지) 알 수 있다.
+let lastState = { action: "init", index: 0, blackout: false, service_id: null, live: false, seq: 0, epoch: EPOCH };
 let presenters = 0;
 let darkTimer = null;   // 발표 화면 새로고침(잠깐 끊김)에 깜박이지 않도록 유예 타이머
 
@@ -51,12 +53,17 @@ export const websocket = {
   },
 };
 
-// Bus → sockets. present_* tools emit the full current state here.
-bus.on(TOPIC, (state) => {
-  lastState = { ...lastState, ...state, live: presenters > 0 };
-  broadcast({ type: "present", ...lastState });
-});
+// 이벤트 버스 → 소켓. 서버가 시작할 때 한 번 부른다(런타임의 events를 넘긴다).
+export function wireWebSocketEvents(events) {
+  // present_* tools publish the full current state here.
+  events.subscribe(TOPIC, (state) => {
+    const { origin, nonce, ...rest } = state || {};
+    lastState = { ...lastState, ...rest, live: presenters > 0 };
+    // origin·nonce는 이번 명령에만 붙는다(새로 붙는 연결의 따라잡기 메시지에는 넣지 않는다).
+    broadcast({ type: "present", ...lastState, origin: origin ?? null, nonce: nonce ?? null });
+  });
 
-// Any content mutation (edit from any client/CLI/MCP) → tell clients to refresh.
-// origin = 변경을 만든 탭의 id. 편집기는 자기 origin이면 무시하고 남의 변경만 반영한다.
-bus.on("changed", (info) => broadcast({ type: "changed", tool: info?.tool, origin: info?.origin ?? null }));
+  // Any content mutation (edit from any client/CLI/MCP) → tell clients to refresh.
+  // origin = 변경을 만든 탭의 id. 편집기는 자기 origin이면 무시하고 남의 변경만 반영한다.
+  events.subscribe("changed", (info) => broadcast({ type: "changed", tool: info?.tool, origin: info?.origin ?? null }));
+}

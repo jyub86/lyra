@@ -4,7 +4,7 @@
 > 개념 모델·연결 방법·워크플로우는 [AGENTS.md](./AGENTS.md) 참고.
 > 런타임에서 최신 스키마 확인: CLI `bun run cli schema <이름>`, MCP `tools/list`.
 
-총 **60개** 도구.
+총 **88개** 도구.
 
 ## 읽기 · 콘텐츠 검색 (LLM 그라운딩)
 
@@ -103,6 +103,7 @@ _(입력 없음)_
 |---|---|---|---|---|
 | `service_id` | string | ✔ |  |  |
 | `fields` | object | ✔ |  |  |
+| `base_rev` | integer |  |  | 내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함 |
 
 ### `duplicate_service`  _(쓰기)_
 
@@ -130,6 +131,7 @@ _(입력 없음)_
 | `service_id` | string | ✔ |  |  |
 | `theme_id` | string |  |  |  |
 | `overrides` | undefined |  |  | { background?, accent? } 객체 — 생략 시 유지, null이면 초기화 |
+| `base_rev` | integer |  |  | 내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함 |
 
 ### `set_service_transition`  _(쓰기)_
 
@@ -139,6 +141,7 @@ _(입력 없음)_
 |---|---|---|---|---|
 | `service_id` | string | ✔ |  |  |
 | `transition` | string (none\|fade\|slide) | ✔ |  |  |
+| `base_rev` | integer |  |  | 내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함 |
 
 ### `export_service`  _(읽기 전용)_
 
@@ -168,36 +171,41 @@ _(입력 없음)_
 |---|---|---|---|---|
 | `service_id` | string | ✔ |  |  |
 | `elements` | array |  |  | 요소 배열 (text/shape/image/bible/hymn/reading) |
-| `background` | object |  |  |  |
+| `background` | object |  |  | null이면 테마 기본 배경 |
 | `transition` | string |  | `"fade"` |  |
 | `position` | integer |  |  |  |
 
 ### `update_slide`  _(쓰기)_
 
-슬라이드 필드를 수정한다. fields에 elements/background/transition 일부.
+슬라이드 필드를 수정한다. fields에 elements/background/transition/hidden 일부. base_rev를 주면 그 버전일 때만 고친다(아니면 CONFLICT).
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `slide_id` | string | ✔ |  |  |
 | `fields` | object | ✔ |  |  |
+| `base_rev` | integer |  |  | 내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함 |
 
 ### `set_slide_elements`  _(쓰기)_
 
-슬라이드의 요소 배열 전체를 설정한다.
+슬라이드의 요소 배열 전체를 설정한다. base_rev를 주면 그 버전일 때만 쓴다(다른 곳에서 먼저 고쳤으면 CONFLICT — 남의 변경을 통째로 덮어쓰지 않게).
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `slide_id` | string | ✔ |  |  |
 | `elements` | array | ✔ |  |  |
+| `base_rev` | integer |  |  | 내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함 |
 
 ### `set_slide_background`  _(쓰기)_
 
-슬라이드 배경을 설정한다. null이면 테마 기본.
+슬라이드 배경을 설정한다. null이면 테마 기본. slide_ids로 여러 장에 같은 배경을 한 번에 적용할 수 있다(가사 슬라이드 여러 장에 같은 배경 영상을 까는 용도). 발표 화면은 연속된 슬라이드의 배경 영상/GIF가 같으면 되감지 않고 이어서 재생한다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
-| `slide_id` | string | ✔ |  |  |
-| `background` | object |  |  |  |
+| `slide_id` | string |  |  | 대상 슬라이드 하나 |
+| `slide_ids` | array[string] |  |  | 여러 슬라이드에 같은 배경 적용 |
+| `background` | object |  |  | 배경 객체(color/gradient/image/video). 생략·null이면 테마 기본 |
+| `base_rev` | integer |  |  | 내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함 |
+| `base_revs` | object |  |  | 여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT |
 
 ### `set_slide_hidden`  _(쓰기)_
 
@@ -207,27 +215,40 @@ _(입력 없음)_
 |---|---|---|---|---|
 | `slide_id` | string | ✔ |  |  |
 | `hidden` | boolean | ✔ |  |  |
+| `base_rev` | integer |  |  | 내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함 |
 
 ### `reorder_slides`  _(쓰기)_
 
-예배 순서 내 슬라이드 순서를 명시한 ID 배열대로 재배열한다.
+예배 순서 내 슬라이드 순서를 명시한 ID 배열대로 재배열한다. strict=true면 배열이 지금 이 예배의 슬라이드 전체와 정확히 같은 집합일 때만 바꾼다(그 사이 누가 장을 더하거나 지웠으면 CONFLICT).
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `service_id` | string | ✔ |  |  |
 | `ordered_slide_ids` | array[string] | ✔ |  |  |
+| `strict` | boolean |  | `false` | 지금 슬라이드 집합과 다르면 CONFLICT(편집기가 쓴다) |
 
 ### `remove_slide`  _(쓰기)_
 
-슬라이드를 삭제하고 뒤 슬라이드들의 순서를 메운다.
+슬라이드를 삭제하고 뒤 슬라이드들의 순서를 메운다. base_rev를 주면 그 버전일 때만 지운다(그 사이 남이 고친 슬라이드를 모르고 지우지 않게).
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `slide_id` | string | ✔ |  |  |
+| `base_rev` | integer |  |  | 내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함 |
+
+### `restore_slides`  _(쓰기)_
+
+실행 취소/다시 실행용 — **이 편집기가 바꾼 슬라이드만** 되돌린다(예배 전체를 덮어쓰지 않는다). ops = [{op:'update', slide_id, base_rev, slide:{elements,background,transition,hidden}} | {op:'delete', slide_id, base_rev} | {op:'insert', slide:{id,elements,background,transition,hidden}, position, prev_rev}], order = {expect:[지금 순서 id…], ids:[바꿀 순서 id…]}(순서만 바꾼 작업을 되돌릴 때). base_rev는 그 편집기가 남긴 버전 — 하나라도 지금과 다르면(남이 그 뒤에 고쳤으면) **아무것도 바꾸지 않고** CONFLICT.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  |  |
+| `ops` | array[object] | ✔ |  |  |
+| `order` | object |  |  | { expect: [ids], ids: [ids] } |
 
 ### `set_service_slides`  _(쓰기)_
 
-예배의 슬라이드 전체를 주어진 배열로 교체한다(id·순서·hidden 보존). 실행취소/다시실행 스냅샷 복원에 쓴다.
+예배의 슬라이드 전체를 주어진 배열로 교체한다(id·순서·hidden 보존). ⚠️ 그 사이 다른 곳에서 바꾼 것까지 통째로 덮어쓴다 — 편집기 실행 취소는 더 이상 이걸 쓰지 않는다(restore_slides 참고). 남아 있던 id는 rev를 이어 올린다(낡은 base_rev가 우연히 맞지 않게).
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
@@ -295,7 +316,7 @@ _(입력 없음)_
 
 ### `list_templates`  _(읽기 전용)_
 
-모든 템플릿(기본 슬라이드 종류 + 커스텀 디자인)을 반환한다. 기본 종류가 먼저.
+모든 템플릿(기본 슬라이드 종류 + 커스텀 디자인)을 반환한다. 기본 종류가 먼저. spec(배경·요소 배치)까지 함께 주므로 어떤 서식으로 만들어지는지 미리 알 수 있다.
 
 _(입력 없음)_
 
@@ -309,17 +330,18 @@ _(입력 없음)_
 
 ### `save_template`  _(쓰기)_
 
-슬라이드 디자인(background + elements)을 새 커스텀 디자인 템플릿으로 저장한다.
+슬라이드 디자인(background + elements)을 새 커스텀 디자인 템플릿으로 저장한다. 가사·성경 등 내용을 채우는 요소(bind/콘텐츠 요소)가 있으면 입력칸(params_schema)을 자동으로 만들고 지난 내용은 비운다 → 다음엔 가사만 넣으면 같은 디자인으로 여러 장이 생성된다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `name` | string | ✔ |  |  |
 | `slide` | object | ✔ |  | { background?, elements } |
 | `description` | string |  | `""` |  |
+| `keep_content` | boolean |  | `false` | true면 내용까지 그대로 굳혀서 저장(입력칸 없음) |
 
 ### `apply_template`  _(쓰기)_
 
-템플릿에서 슬라이드를 예배 순서에 추가한다. 기본 종류는 params(책·장·절, 제목 등)로 내용을 채우고 긴 내용은 자동 분할된다.
+템플릿에서 슬라이드를 예배 순서에 추가한다. 기본 종류는 params(책·장·절, 가사 등)로 내용을 채우고 긴 내용은 자동 분할된다. style을 주면 이번에 추가하는 본문 요소의 서식(글꼴·크기·색·정렬·위치)만 덮어쓴다 — 템플릿은 그대로 두고 곡마다 다르게 하고 싶을 때 쓴다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
@@ -327,6 +349,7 @@ _(입력 없음)_
 | `service_id` | string | ✔ |  |  |
 | `params` | object |  |  |  |
 | `position` | integer |  |  |  |
+| `style` | object |  |  | 본문 요소 서식 덮어쓰기: { font?, size?, color?, align?, valign?, weight?, line_height?, x?, y?, w?, h?, opacity? } |
 
 ### `update_template`  _(쓰기)_
 
@@ -376,11 +399,12 @@ PPT(.pptx/.ppt/.odp)·PDF·이미지 파일(서버 경로)을 페이지별 이�
 
 ### `set_video_background`  _(쓰기)_
 
-슬라이드 배경을 영상으로 설정한다(자동재생·음소거·반복 기본). 영상 위에 content 텍스트가 올라간다.
+슬라이드 배경을 영상으로 설정한다(자동재생·음소거·반복 기본). 영상 위에 content 텍스트가 올라간다. slide_ids로 여러 장에 같은 영상을 한 번에 깔 수 있고, 연속된 슬라이드가 같은 영상이면 발표 중 되감지 않고 이어서 재생된다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
-| `slide_id` | string | ✔ |  |  |
+| `slide_id` | string |  |  |  |
+| `slide_ids` | array[string] |  |  | 여러 슬라이드에 같은 영상 배경 적용 |
 | `url` | string | ✔ |  | 영상 URL (예: /uploads/xxx.mp4) |
 | `loop` | boolean |  | `true` |  |
 | `muted` | boolean |  | `true` |  |
@@ -432,18 +456,20 @@ _(입력 없음)_
 
 ### `get_presentation_state`  _(읽기 전용)_
 
-현재 발표 상태(서비스/슬라이드 인덱스/블랙아웃)를 반환한다.
+현재 발표 상태(서비스/슬라이드 인덱스/블랙아웃 + seq·epoch)를 반환한다.
 
 _(입력 없음)_
 
 ### `present_goto`  _(쓰기)_
 
-발표 화면을 특정 슬라이드로 이동한다. page_index는 서비스 전체 슬라이드의 0-base 순번.
+발표 화면을 특정 슬라이드로 이동한다. page_index는 서비스 전체 슬라이드의 0-base 순번. blackout을 주면 그 상태로 맞추고(생략 시 해제), 발표 화면이 서버 재시작 뒤 자기 위치를 되돌려줄 때 쓴다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `page_index` | integer | ✔ |  | 전체 슬라이드 기준 0-base 인덱스 |
 | `service_id` | string |  |  | 발표할 서비스(생략 시 현재 유지) |
+| `blackout` | boolean |  |  | 블랙아웃 상태(생략 시 해제) |
+| `nonce` | integer |  |  | 보낸 쪽 요청 번호(에코에 그대로 실린다) |
 
 ### `present_blackout`  _(쓰기)_
 
@@ -452,6 +478,7 @@ _(입력 없음)_
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `on` | boolean | ✔ | `true` |  |
+| `nonce` | integer |  |  | 보낸 쪽 요청 번호(에코에 그대로 실린다) |
 
 ### `present_reload`  _(쓰기)_
 
@@ -477,47 +504,45 @@ _(입력 없음)_
 |---|---|---|---|---|
 | `service_id` | string | ✔ |  |  |
 
-### `list_tracks`  _(읽기 전용)_
+### `search_song`  _(읽기 전용)_
 
-예배의 사운드 트랙 목록을 반환한다. 각 트랙은 시작~끝 슬라이드 구간 동안 발표 화면에서 재생된다.
+찬양 가사 검색(제목·가사 본문). 여러 단어는 AND. 일치하는 곡 id·제목·장수를 반환한다. conf는 OCR 신뢰도(낮으면 가사에 오탈자가 있을 수 있다).
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `query` | string | ✔ |  |  |
+| `limit` | integer |  | `20` |  |
+
+### `get_song`  _(읽기 전용)_
+
+찬양 곡 id로 제목과 장별 가사(lyrics = 원본 PPT의 슬라이드 나눔 그대로)를 반환한다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `song_id` | integer | ✔ |  |  |
+
+### `list_songs`  _(읽기 전용)_
+
+추출된 찬양 곡 목록(제목순). 전체 목록을 훑어볼 때 쓴다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `limit` | integer |  | `500` |  |
+| `offset` | integer |  | `0` |  |
+
+### `add_song_slides`  _(쓰기)_
+
+추출해 둔 찬양 가사(song_id)를 예배 순서에 가사 슬라이드로 추가한다. 기본은 원본 PPT의 장 나눔을 그대로 재현하고, keep_pages=false면 lines_per_slide로 다시 나눈다. template_id로 디자인(내가 만든 가사 템플릿 등)을 고를 수 있고 style로 이번만 서식을 덮어쓸 수 있다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `service_id` | string | ✔ |  |  |
-
-### `add_track`  _(쓰기)_
-
-예배에 사운드 트랙을 추가한다. url은 업로드된 오디오(/uploads/…)나 외부 주소. start_slide_id부터 end_slide_id까지(생략 시 예배 끝까지) 발표 중 계속 재생된다.
-
-| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
-|---|---|---|---|---|
-| `service_id` | string | ✔ |  |  |
-| `url` | string | ✔ |  | 오디오 URL (예: /uploads/xxx.mp3) |
-| `name` | string |  |  | 표시 이름(생략 시 파일명) |
-| `start_slide_id` | string |  |  | 재생 시작 슬라이드(생략 시 첫 슬라이드) |
-| `end_slide_id` | string |  |  | 재생 끝 슬라이드(생략 시 예배 끝까지) |
-| `loop` | boolean |  | `true` |  |
-| `volume` | number |  | `0.8` | 0~1 |
-| `fade_in` | number |  | `0.15` | 시작 페이드 시간(초). 0.15=바로 들림, 크게 주면 서서히 커진다 |
-
-### `update_track`  _(쓰기)_
-
-사운드 트랙을 수정한다(name/url/start_slide_id/end_slide_id/loop/volume). end_slide_id를 null로 주면 예배 끝까지.
-
-| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
-|---|---|---|---|---|
-| `service_id` | string | ✔ |  |  |
-| `track_id` | string | ✔ |  |  |
-| `fields` | object | ✔ |  | { name?, url?, start_slide_id?, end_slide_id?, loop?, volume?, fade_in? } |
-
-### `remove_track`  _(쓰기)_
-
-사운드 트랙을 목록에서 제거한다(업로드된 파일 자체는 남는다).
-
-| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
-|---|---|---|---|---|
-| `service_id` | string | ✔ |  |  |
-| `track_id` | string | ✔ |  |  |
+| `song_id` | integer | ✔ |  | search_song / list_songs 로 찾은 곡 id |
+| `template_id` | string |  | `"builtin-praise"` | 가사 디자인 템플릿 |
+| `keep_pages` | boolean |  | `true` | 원본 PPT의 장 나눔 유지 |
+| `lines_per_slide` | integer |  | `2` | keep_pages=false일 때 한 장에 담을 줄 수 |
+| `position` | integer |  |  |  |
+| `style` | object |  |  | 본문 서식 덮어쓰기 (apply_template의 style과 동일) |
 
 ### `parse_bible_refs`  _(읽기 전용)_
 
@@ -546,6 +571,250 @@ PDF(서버 경로)에서 빨강으로 표기된 성구를 추출해 참조 배�
 | `refs` | array[object] |  |  | 구조화된 참조 배열(parse_bible_refs 결과). 있으면 text 대신 사용. |
 | `layout` | string (auto\|one-per-verse\|all-in-one) |  | `"auto"` |  |
 | `position` | integer |  |  | 삽입 시작 위치(생략 시 맨 끝) |
+
+### `save_song`  _(쓰기)_
+
+찬양 가사를 저장한다. song_id를 주면 수정, 없으면 새 곡 추가. lyrics는 '빈 줄 = 장 구분' 텍스트(찬양 가사 복사와 같은 형식). DB와 원본 파일(data/source/songs.json)을 함께 갱신하므로 재적재해도 편집이 유지된다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `song_id` | integer |  |  | 수정할 곡 id (없으면 새 곡) |
+| `title` | string | ✔ |  |  |
+| `lyrics` | string | ✔ |  | 가사. 빈 줄로 장을 나눈다 |
+
+### `delete_song`  _(쓰기)_
+
+찬양 가사를 목록에서 삭제한다(DB + 원본 파일). 원본 PPT 파일은 건드리지 않는다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `song_id` | integer | ✔ |  |  |
+
+### `get_song_text`  _(읽기 전용)_
+
+찬양 가사를 '빈 줄 = 장 구분' 텍스트로 반환한다(편집·복사용).
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `song_id` | integer | ✔ |  |  |
+
+### `list_tracks`  _(읽기 전용)_
+
+예배의 사운드 트랙 목록을 반환한다. 각 트랙은 시작~끝 슬라이드 구간 동안 발표 화면에서 재생된다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  |  |
+
+### `add_track`  _(쓰기)_
+
+예배에 사운드 트랙을 추가한다. url은 업로드된 오디오(/uploads/…)나 외부 주소. start_slide_id부터 end_slide_id까지(생략 시 예배 끝까지) 발표 중 계속 재생된다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  |  |
+| `url` | string | ✔ |  | 오디오 URL (예: /uploads/xxx.mp3) |
+| `name` | string |  |  | 표시 이름(생략 시 파일명) |
+| `start_slide_id` | string |  |  | 재생 시작 슬라이드(생략 시 첫 슬라이드) |
+| `end_slide_id` | string |  |  | 재생 끝 슬라이드(생략·null이면 예배 끝까지) |
+| `loop` | boolean |  | `true` |  |
+| `volume` | number |  | `0.8` | 0~1 |
+| `fade_in` | number |  | `0.15` | 시작 페이드 시간(초). 0.15=바로 들림, 크게 주면 서서히 커진다 |
+
+### `update_track`  _(쓰기)_
+
+사운드 트랙을 수정한다(name/url/start_slide_id/end_slide_id/loop/volume). end_slide_id를 null로 주면 예배 끝까지.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  |  |
+| `track_id` | string | ✔ |  |  |
+| `fields` | object | ✔ |  | { name?, url?, start_slide_id?, end_slide_id?, loop?, volume?, fade_in? } |
+
+### `remove_track`  _(쓰기)_
+
+사운드 트랙을 목록에서 제거한다(업로드된 파일 자체는 남는다).
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  |  |
+| `track_id` | string | ✔ |  |  |
+
+### `export_service_package`  _(쓰기)_
+
+예배 하나를 .lyra 패키지(zip) 파일로 내보낸다. 배경 영상·이미지·음악을 파일 그대로 담아 base64 JSON보다 작고 메모리를 쓰지 않는다. include_assets=false면 **첨부를 빼고 참조만** 담는다 — 받는 쪽에 같은 파일이 이미 있을 때(매주 같은 배경 영상) 수백 MB가 수십 KB가 된다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  |  |
+| `include_assets` | boolean |  | `true` | false면 첨부 파일을 빼고 참조만 담는다 |
+
+### `import_service_package`  _(쓰기)_
+
+예배 패키지(.lyra) 또는 예배 JSON 파일을 읽어 새 예배로 가져온다. 첨부는 uploads에 같은 이름이 이미 있으면 재사용하고(디스크 절약), 패키지에 없으면 무엇이 빠졌는지 알려주되 나머지는 정상 가져온다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `path` | string | ✔ |  | 서버의 .lyra 또는 .json 파일 경로 |
+| `title` | string |  |  | 가져올 제목(생략 시 패키지 제목) |
+
+### `list_element_keys`  _(쓰기)_
+
+여러 슬라이드에 걸쳐 있는 '같은 역할의 요소'를 훑어 목록으로 돌려준다. 각 항목의 key를 update_elements·remove_elements에 그대로 넘기면 그 요소만 한 번에 고칠 수 있다. 어떤 요소가 몇 장에 있는지 먼저 확인할 때 쓴다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string |  |  | 예배 전체를 훑는다 |
+| `slide_ids` | array[string] |  |  | 이 슬라이드들만(생략=예배 전체) |
+
+### `update_elements`  _(쓰기)_
+
+여러 슬라이드에서 같은 역할의 요소를 찾아 한 번에 고친다(key는 list_element_keys로 확인). patch에 준 필드만 덮어쓰고 나머지는 그대로 둔다 — 위치(x,y,w,h)·색(color,fill,stroke)·글꼴·크기·이미지 url 등 요소의 아무 필드나 된다. 값이 null이면 그 필드를 지운다. 주의: text를 patch하면 장마다 다르던 글(가사 등)이 모두 같은 글로 덮인다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `slide_ids` | array[string] |  |  | 대상 슬라이드(생략 시 service_id 전체) |
+| `service_id` | string |  |  | 예배 전체를 대상으로 |
+| `key` | string | ✔ |  | list_element_keys가 준 key (예: bind:title, type:shape:1) |
+| `patch` | object | ✔ |  | 덮어쓸 필드들 (예: {"fill":"#123456","y":0.62}) |
+
+### `remove_elements`  _(쓰기)_
+
+여러 슬라이드에서 같은 역할의 요소를 한 번에 지운다(key는 list_element_keys로 확인). 짝이 없는 슬라이드는 건드리지 않는다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `slide_ids` | array[string] |  |  |  |
+| `service_id` | string |  |  |  |
+| `key` | string | ✔ |  | 지울 요소의 key |
+
+### `add_element_to_slides`  _(쓰기)_
+
+같은 요소(로고 이미지·문구 등)를 여러 슬라이드에 한 번에 추가한다. element는 add_slide의 요소와 같은 모양 {type,x,y,w,h,...}. 같은 것이 이미 있는 슬라이드는 건너뛴다(bind 이름 / 같은 종류+url / 같은 종류+글자로 판정) → 두 번 돌려도 겹치지 않는다. skip_existing=false면 그래도 추가한다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `slide_ids` | array[string] |  |  |  |
+| `service_id` | string |  |  |  |
+| `element` | object | ✔ |  | 추가할 요소 (예: {"type":"image","url":"/uploads/logo.png","x":0.86,"y":0.04,"w":0.1,"h":0.1}) |
+| `skip_existing` | boolean |  | `true` | 같은 역할의 요소가 이미 있으면 건너뛴다 |
+
+### `make_loop_video`  _(쓰기)_
+
+영상을 매끄럽게 반복되는(루프용) 영상으로 변환해 새 파일로 저장하고 url을 반환한다. mode=crossfade(기본, 끝과 시작을 디졸브로 겹침 · 물·구름 같은 배경에 자연스러움) 또는 pingpong(정방향+역방향 · 이음새 완전 일치, 길이 2배). 출력은 H.264 무음이라 어느 PC에서도 재생된다. ffmpeg이 필요하다(없으면 설치 안내).
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `url` | string | ✔ |  | 업로드된 영상 URL (예: /uploads/xxx.mp4) 또는 서버의 파일 절대경로 |
+| `mode` | string (crossfade\|pingpong) |  | `"crossfade"` |  |
+| `seconds` | number |  | `1.5` | crossfade일 때 겹칠 시간(초). 영상 길이의 1/3로 제한됨 |
+
+### `get_video_poster`  _(읽기 전용)_
+
+영상의 대표 프레임을 정지 이미지로 뽑아 url을 반환한다(기본=중간 지점, seconds로 지정 가능). 이미지로 내보낼 때 배경 영상을 그리는 데 쓴다. 결과는 캐시된다. ffmpeg이 필요하다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `url` | string | ✔ |  | /uploads/… URL 또는 서버 파일 절대경로 |
+| `seconds` | number |  |  | 뽑을 지점(초). 생략하면 영상 중간 |
+
+### `probe_video`  _(읽기 전용)_
+
+영상 파일의 길이·해상도·코덱을 반환한다(루프 변환·코덱 호환 확인용). ffmpeg(ffprobe)이 필요하다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `url` | string | ✔ |  | /uploads/… URL 또는 서버 파일 절대경로 |
+
+### `list_backgrounds`  _(읽기 전용)_
+
+저장해 둔 배경 목록을 반환한다(가사 뒤에 까는 루프 영상 등 자주 쓰는 배경).
+
+_(입력 없음)_
+
+### `save_background`  _(쓰기)_
+
+배경을 이름 붙여 라이브러리에 저장한다. 같은 이름이 있으면 덮어쓴다. 여기 저장한 배경은 편집기 배경 고르기에서 여러 슬라이드에 한 번에 적용할 수 있다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `name` | string | ✔ |  | 표시 이름 (예: 잔잔한 물결 루프) |
+| `background` | object | ✔ |  | 배경 객체(video/image/color/gradient) |
+
+### `remove_background`  _(쓰기)_
+
+배경 라이브러리에서 항목을 제거한다(업로드된 영상 파일 자체는 남는다).
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `background_id` | string | ✔ |  |  |
+
+### `upgrade_template_params`  _(쓰기)_
+
+커스텀 템플릿에 입력칸(params_schema)을 만들어 준다. 저장 당시의 내용(지난주 가사 등)은 지워지고 디자인은 그대로 남는다 → 이후엔 가사만 넣으면 같은 디자인으로 여러 장이 생성된다. bind/콘텐츠 요소가 없으면 만들 게 없다고 알려준다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `template_id` | string | ✔ |  |  |
+
+### `copy_slide_style`  _(쓰기)_
+
+한 슬라이드의 서식(글꼴·크기·색·정렬·위치)을 다른 슬라이드들의 같은 역할 요소에 복사한다. 내용은 그대로 두고 서식만 바뀐다 — 가사 한 장을 원하는 대로 꾸민 뒤 나머지 장에 퍼뜨릴 때 쓴다. 요소는 bind(가사 등)·콘텐츠 종류·등장순서로 짝지어진다. include_background=true면 배경도 함께 복사.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `source_slide_id` | string | ✔ |  | 서식을 가져올 슬라이드 |
+| `target_slide_ids` | array[string] | ✔ |  | 서식을 입힐 슬라이드들 |
+| `include_background` | boolean |  | `false` |  |
+| `fields` | array[string] |  |  | 복사할 서식 필드(생략 시 전부): font, size, color, align, valign, weight, line_height, x, y, w, h, opacity |
+
+### `check_update`  _(읽기 전용)_
+
+새 버전이 나왔는지 GitHub Releases에서 확인한다(내려받지는 않는다). 개발 모드(소스 실행)에서는 확인하지 않는다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `force` | boolean |  | `false` | 캐시를 무시하고 지금 다시 확인 |
+
+### `apply_update`  _(쓰기)_
+
+새 버전을 내려받아 실행파일을 교체한다. 받은 파일은 릴리스의 checksums.txt와 SHA256을 대조해 검증하며, 대조할 수 없으면 중단한다. 교체 후에는 Lyra를 다시 시작해야 한다. 예배·업로드 자료(data 폴더)는 건드리지 않는다.
+
+_(입력 없음)_
+
+### `get_version`  _(읽기 전용)_
+
+지금 실행 중인 Lyra의 버전과 실행 방식(배포판/개발 모드)을 반환한다.
+
+_(입력 없음)_
+
+### `export_slide_images`  _(쓰기)_
+
+예배의 슬라이드를 이미지 파일(WebP 우선, cwebp 없으면 PNG)로 내보낸다. slide_ids를 주면 그 슬라이드들만. 결과는 data/exports/<이름>/001.webp … 로 저장되고 파일 목록을 반환한다. 렌더는 헤드리스 크롬이 담당(설치 필요).
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  | 대상 예배 ID |
+| `slide_ids` | array[string] |  |  | 이 슬라이드들만 내보내기(생략=전장) |
+| `include_hidden` | boolean |  | `false` | 발표에서 숨긴 슬라이드도 포함 |
+| `format` | string (webp\|png) |  | `"webp"` | webp=용량 작음(cwebp 필요), png=항상 가능 |
+
+### `export_review_pdf`  _(쓰기)_
+
+예배의 슬라이드를 PDF 한 파일로 내보낸다(준비 중 자료를 공유·리뷰받을 때). 각 장 오른쪽 아래에 번호가 찍혀 리뷰어가 '12번 오타'처럼 지목할 수 있다. 휴대폰·PC 어디서나 별도 앱 없이 열린다. 이미지 내보내기와 달리 poppler가 필요 없고 크롬만 있으면 된다. data/exports/<이름>.pdf 로 저장된다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  | 대상 예배 ID |
+| `slide_ids` | array[string] |  |  | 이 슬라이드들만 내보내기(생략=전장) |
+| `include_hidden` | boolean |  | `false` | 발표에서 숨긴 슬라이드도 포함 |
+| `numbers` | boolean |  | `true` | 각 장에 슬라이드 번호 표시(리뷰어가 지목할 수단) |
+
+### `check_environment`  _(읽기 전용)_
+
+실행 환경 점검 — 필수 모듈(pdfjs-dist·fflate) 설치 여부와 선택 외부 프로그램(LibreOffice·poppler·cwebp) 탐지 결과를 반환한다. 다른 PC로 옮긴 뒤 기능이 안 될 때 원인 확인용.
+
+_(입력 없음)_
 
 ### `list_library_files`  _(읽기 전용)_
 

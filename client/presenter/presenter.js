@@ -1,7 +1,12 @@
 // 발표 화면. WebSocket으로 편집/도구의 present_* 명령을 따라가고, 로컬 키보드로도
-// 조작(도구를 호출해 모두 동기화). 렌더링은 편집과 동일한 layer-renderer 사용.
+// 조작한다. 렌더링은 편집과 동일한 layer-renderer 사용.
 // 슬라이드 전환은 service.transition(none|fade|slide)을 따른다.
-import { callTool, loadServiceTheme } from "/shared/api.js";
+//
+// ★ 키보드는 **로컬 우선**: 키를 누르면 화면을 먼저 넘기고, 그다음 서버에 알린다(present_goto).
+//   서버가 느리거나 꺼져 있어도(예배 중 와이파이 끊김·서버 종료) 넘기기는 멈추지 않는다.
+//   서버가 되돌려 보내는 에코는 seq(상태 순서 번호)·origin(보낸 탭)으로 걸러 **두 번 움직이지 않는다**.
+//   휴대폰 리모컨(같은 와이파이의 편집기)은 예전처럼 서버를 거쳐 이 화면을 움직인다.
+import { callTool, loadServiceTheme, wsUrl, CLIENT_ID } from "/shared/api.js";
 import { renderSlideWithLayers, bgKey, isLiveBackground, waitVideoReady } from "/shared/layer-renderer.js";
 
 const deck = document.getElementById("deck");
@@ -29,6 +34,38 @@ async function loadService(serviceId) {
   }
   state.service = svc;
   state.theme = await loadServiceTheme(state.service);
+  warmUp(svc);
+}
+
+// ---- 미리 받아 두기 ----
+// 넘기기가 로컬 우선이 되면서 서버가 잠깐 꺼져도(예배 중) 화면은 계속 넘어간다. 그때 **아직 안 본
+// 슬라이드의 이미지**가 비지 않도록, 예배를 불러오면 이미지를 미리 받아 둔다. /uploads는 이름이
+// 바뀌지 않는 파일이라 서버가 오래 캐시하라고 알려 준다 → 브라우저 캐시에서 그대로 나온다.
+// 글꼴도 그 예배가 쓰는 것만 미리 불러 둔다. 영상은 받지 않는다(크고, 재생 중인 배경은 이미 받고 있다).
+// (오프라인 발표 준비 — OPFS 저장·검증 — 는 3단계에서 따로 한다)
+const warmed = new Set();
+function warmUp(service) {
+  const urls = new Set(), fonts = new Set();
+  if (service?.theme_overrides?.font) fonts.add(service.theme_overrides.font);
+  for (const s of service?.slides || []) {
+    if (s.background?.type === "image" && s.background.url) urls.add(s.background.url);
+    for (const e of s.elements || []) {
+      if (e.type === "image" && e.url) urls.add(e.url);
+      if (e.font) fonts.add(e.font);
+    }
+  }
+  const list = [...urls].filter((u) => !warmed.has(u));
+  let i = 0;
+  const next = () => {                       // 4개씩 차례로(로컬 서버·와이파이를 한꺼번에 막지 않게)
+    const u = list[i++];
+    if (!u) return;
+    warmed.add(u);
+    const img = new Image();
+    img.onload = img.onerror = next;
+    img.src = u;
+  };
+  for (let k = 0; k < 4; k++) next();
+  for (const f of fonts) document.fonts?.load(`32px '${f}'`, "가A1").catch(() => {});
 }
 
 // ---- 여러 슬라이드에 걸친 배경 영상/GIF ----
@@ -89,7 +126,11 @@ async function makeStageDecoded(slide, onLiveBg) {
 // Replace the deck contents (no animation). 새 슬라이드 이미지를 디코드한 뒤 한 번에
 // 교체 → 이전 슬라이드가 그때까지 남아 있어 깜박임이 없다.
 let renderSeq = 0;
+// 이동 순번 — 디코드를 기다리는 사이 더 최신 이동(키를 빠르게 연타)이 시작되면 옛 이동은 그리지 않는다.
+// (예전엔 넘기기가 서버 왕복으로 자연히 늦춰졌지만, 로컬 우선이면 키 반복이 그대로 들어온다)
+let navSeq = 0;
 async function renderNow() {
+  navSeq++;                                      // 진행 중이던 전환은 취소(이게 최신 위치를 그린다)
   const slides = flatSlides();
   state.index = clamp(state.index, 0, Math.max(0, slides.length - 1));
   black.hidden = !state.blackout;
@@ -124,11 +165,14 @@ async function transitionTo(newIndex) {
   if (transition === "none" || !state.stage) { renderNow(); return; }
 
   // 배경이 이전 슬라이드와 같은 영상/GIF면 그 배경은 건드리지 않는다 → 글씨만 바뀐다.
+  const my = ++navSeq;
   const key = liveKey(slide);
   const reuse = !!key && key === state.bgKey && !!state.bgLayer?.isConnected;
-  const outgoing = state.stage;
   const incoming = await makeStageDecoded(slide, reuse);   // 이미지 디코드 후 애니메이션 시작(깜박임 방지)
-  if (state.stage !== outgoing) return;             // 그 사이 다른 렌더/전환이 시작됨 → 취소
+  if (my !== navSeq) return;                        // 그 사이 더 최신 이동/렌더가 시작됨 → 그쪽이 그린다
+  // 디코드하는 동안 바닥 배경이 바뀌었으면(드묾) 투명 스테이지가 어긋난다 → 그냥 새로 그린다.
+  if (reuse !== (!!key && key === state.bgKey && !!state.bgLayer?.isConnected)) { renderNow(); return; }
+  const outgoing = state.stage;                     // 기다린 뒤에 잡는다 — 연타 중이면 직전 전환의 결과가 나간다
   state.stage = incoming;
 
   incoming.style.transition = "none";
@@ -280,30 +324,95 @@ function onContentChanged() {
   }, 150);
 }
 
+// ---- 서버와 맞추기 (로컬 우선) ----
+// seq   = 서버 발표 상태의 순서 번호. 이미 본 것 이하는 버린다(늦게 도착한 에코).
+// epoch = 서버가 켜질 때마다 바뀐다. 바뀌면 서버가 재시작된 것 → 서버는 발표 위치를 잊었으므로
+//         이 화면의 위치를 되돌려 준다(그래야 휴대폰 리모컨·편집기 "발표중" 표시가 다시 맞는다).
+const sync = { epoch: null, seq: 0, inflight: 0, held: null, nonce: 0 };
+
+// 내 명령을 서버에 알린다. 화면은 이미 넘어갔으므로 실패해도(서버 꺼짐) 아무것도 되돌리지 않는다.
+function tellServer(tool, args) {
+  sync.inflight++;
+  return callTool(tool, { ...args, nonce: ++sync.nonce })
+    .then((r) => noteSeq(r))
+    .catch(() => {})                       // 오프라인: 다시 연결되면 위치를 되돌려 준다(아래 onPresent)
+    .finally(() => {
+      sync.inflight--;
+      // 내 명령이 가는 동안 남(휴대폰 리모컨 등)의 명령이 왔으면 지금 판단한다:
+      // 내 명령보다 나중에 처리된 것(seq가 더 큼)만 따른다.
+      if (!sync.inflight && sync.held) {
+        const h = sync.held; sync.held = null;
+        if (h.epoch === sync.epoch && h.seq > sync.seq) { sync.seq = h.seq; applyPresent(h); }
+      }
+    });
+}
+function noteSeq(st) {
+  if (!st || typeof st.seq !== "number") return;
+  if (st.epoch && st.epoch !== sync.epoch) { sync.epoch = st.epoch; sync.seq = 0; }
+  if (st.seq > sync.seq) sync.seq = st.seq;
+}
+
+// 이 화면을 먼저 움직이고 서버에 알린다.
+function moveLocal(i) {
+  if (!flatSlides().length) return;
+  if (i !== state.index || state.blackout) {
+    state.blackout = false;                // present_goto는 블랙아웃을 푼다(서버와 같은 규칙)
+    if (i !== state.index) transitionTo(i); else black.hidden = true;
+  }
+  tellServer("present_goto", { service_id: state.service?.id, page_index: i });
+}
+
+// 서버가 알려 준 발표 상태를 화면에 반영한다(남이 보낸 명령).
+async function applyPresent(msg) {
+  let reloaded = false;
+  if (msg.service_id && msg.service_id !== state.service?.id) { await loadService(msg.service_id); reloaded = true; }
+  else if (msg.action === "reload") { await loadService(state.service?.id); reloaded = true; }
+  if (typeof msg.blackout === "boolean") state.blackout = msg.blackout;
+  const idxChanged = typeof msg.index === "number" && msg.index !== state.index;
+  if (idxChanged && !reloaded) transitionTo(msg.index);
+  else if (reloaded) { if (typeof msg.index === "number") state.index = msg.index; renderNow(); }
+  else black.hidden = !state.blackout;     // 위치는 그대로 — 다시 그리지 않는다(전환 중 깜박임 방지)
+}
+
+function onPresent(msg) {
+  if (msg.epoch && msg.epoch !== sync.epoch) {
+    const restarted = sync.epoch != null;
+    sync.epoch = msg.epoch;
+    sync.seq = typeof msg.seq === "number" ? msg.seq : 0;
+    sync.held = null;
+    if (restarted && state.service) {
+      // 서버가 다시 켜졌다 → 서버는 위치를 잊었다. 이 화면이 원본이므로 위치를 되돌려 준다.
+      tellServer("present_goto", { service_id: state.service.id, page_index: state.index, blackout: state.blackout });
+      return;
+    }
+    if (!restarted) return;                // 첫 연결의 따라잡기 메시지 — init에서 이미 맞췄다
+  }
+  if (typeof msg.seq === "number") {
+    if (msg.seq <= sync.seq) return;       // 이미 반영한 상태(또는 늦게 온 에코) → 두 번 움직이지 않는다
+    if (msg.origin === CLIENT_ID) { sync.seq = msg.seq; return; }   // 내 명령의 에코 — 화면은 이미 넘어갔다
+    if (sync.inflight) { sync.held = msg; return; }                 // 내 명령이 가는 중 — 끝나고 판단
+    sync.seq = msg.seq;
+  }
+  applyPresent(msg);
+}
+
 function connectWs() {
-  const ws = new WebSocket(`ws://${location.host}/ws?role=presenter`);
-  ws.onmessage = async (ev) => {
-    const msg = JSON.parse(ev.data);
+  const ws = new WebSocket(wsUrl("/ws?role=presenter"));
+  ws.onmessage = (ev) => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "changed") { onContentChanged(); return; } // live edit reflection
-    if (msg.type !== "present") return;
-    let reloaded = false;
-    if (msg.service_id && msg.service_id !== state.service?.id) { await loadService(msg.service_id); reloaded = true; }
-    else if (msg.action === "reload") { await loadService(state.service?.id); reloaded = true; }
-    if (typeof msg.blackout === "boolean") state.blackout = msg.blackout;
-    const idxChanged = typeof msg.index === "number" && msg.index !== state.index;
-    if (idxChanged && !reloaded) transitionTo(msg.index);
-    else { if (typeof msg.index === "number") state.index = msg.index; renderNow(); }
+    if (msg.type === "present") onPresent(msg);
   };
   ws.onclose = () => setTimeout(connectWs, 1000); // auto-reconnect
 }
 
-// ---- local keyboard (drives tools so editor stays in sync) ----
+// ---- local keyboard (로컬 우선 — 먼저 넘기고 서버에 알린다) ----
 function go(delta) {
   const slides = flatSlides();
   let i = state.index + delta;
   while (i >= 0 && i < slides.length && slides[i]?.hidden) i += delta;   // 숨긴 슬라이드 건너뛰기
   if (i < 0 || i >= slides.length) return;                              // 그 방향에 보이는 슬라이드 없음
-  if (i !== state.index) callTool("present_goto", { service_id: state.service?.id, page_index: i }).catch(() => {});
+  if (i !== state.index) moveLocal(i);
 }
 // ---- 슬라이드 번호 입력 → 점프 (별도 UI 없이: 숫자 타이핑 후 Enter, PowerPoint식) ----
 let gotoBuf = "", gotoTimer = null;
@@ -318,7 +427,7 @@ function commitGoto() {
   clearGoto();
   if (!Number.isFinite(n)) return;
   const i = clamp(n - 1, 0, Math.max(0, flatSlides().length - 1));   // 1-based 번호 → index
-  callTool("present_goto", { service_id: state.service?.id, page_index: i }).catch(() => {});
+  moveLocal(i);
 }
 
 document.addEventListener("keydown", (e) => {
@@ -330,7 +439,12 @@ document.addEventListener("keydown", (e) => {
   // 이동/제어
   if (["ArrowRight", "PageDown", " "].includes(e.key)) { e.preventDefault(); clearGoto(); go(1); }
   else if (["ArrowLeft", "PageUp"].includes(e.key)) { e.preventDefault(); clearGoto(); go(-1); }
-  else if (e.key.toLowerCase() === "b") { callTool("present_blackout", { on: !state.blackout }).catch(() => {}); }
+  else if (e.key.toLowerCase() === "b") {
+    // 블랙아웃도 로컬 우선
+    state.blackout = !state.blackout;
+    black.hidden = !state.blackout;
+    tellServer("present_blackout", { on: state.blackout });
+  }
   else if (e.key.toLowerCase() === "f") { document.documentElement.requestFullscreen?.(); }
 });
 
@@ -381,6 +495,7 @@ for (const ev of ["keydown", "pointerdown"]) {
 
 async function init() {
   const ps = await callTool("get_presentation_state").catch(() => ({}));
+  noteSeq(ps);                             // 서버 epoch·seq — 이후 따라잡기·에코를 거르는 기준
   state.index = ps.index || 0;
   state.blackout = !!ps.blackout;
   await loadService(ps.service_id);

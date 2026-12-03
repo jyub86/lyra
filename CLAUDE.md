@@ -28,6 +28,46 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.21 (클라우드 0단계: 런타임 분리 · rev · 실행 취소 재설계 · 발표 로컬 우선)** — 구현 기준(현행)
+> - 왜: Cloudflare(Workers + Durable Object SQLite + R2)로 옮길 준비. 설계서 7장 0단계.
+>   **설치판은 그대로 동작**해야 한다 — CLI 회귀(`tests/cli-regression.js`, 67단계)가 새 필드 외 차이 0.
+> - **런타임 어댑터** `core/runtime/`: 도구·Registry는 `ctx = { db, storage, events, local, actor, origin }`만 본다.
+>   - `db`: 동기 `query(sql).get/all/run`·`get/all/run`·`transaction(fn)`. **위치 바인딩만**(객체 파라미터는
+>     어댑터가 거부), 도구 안 **PRAGMA·BEGIN/COMMIT 금지**(DO `sql.exec`가 막는다). 구현 `sqlite-bun.js`.
+>     PRAGMA(journal_mode 등)는 `core/db/index.js`의 `openBunDb`에만, `schema.sql`에서는 뺐다. 마이그레이션 본체는 `core/db/migrate.js`.
+>   - `storage`: `put/get(range)/head/delete/list` — R2와 같은 모양(range `{offset,length}|{suffix}`, list `{objects,truncated,cursor}`).
+>     키 = `uploads/…`·`exports/…`·`render-cache/…`·`source/…`. `localPath(key)`는 **로컬 전용**(네이티브 도우미용).
+>     구현 `storage-fs.js`(data/). `/uploads`·`/render-cache` 서빙·export_service·.lyra·songs.json·업로드가 이걸 쓴다.
+>   - `events`: `publish/subscribe`(구독자 오류가 이미 커밋된 쓰기를 깨지 않는다). 의존성 없음 → DO 안에서도 그대로.
+>   - 진입점(server·cli·mcp·gen-tools-md)이 `core/runtime/local.js`를 먼저 불러 꽂는다. 테스트는 임시 DB로 직접 꽂는다.
+> - **로컬 전용 경계**: ffmpeg·LibreOffice·poppler·크롬·서버 경로를 쓰는 도구는 `local: true` + **핸들러 안 동적 import**
+>   (문자열 그대로 — 컴파일 바이너리에 담기도록). 모듈 전체가 로컬인 library/export/system/update/font는
+>   `runtime.local`일 때만 싣는다. 런타임 중립 도구 모듈의 최상단 import 규칙은 `tests/runtime.test.js`가 지킨다.
+> - **rev(낙관적 잠금)**: `slides.rev`=내용(background·elements·transition·hidden), `services.rev`=예배 정보(제목·날짜·테마·
+>   전환·트랙). 쓰기마다 **같은 UPDATE 문에서** +1(트리거 금지 — DO 행 쓰기가 두 배가 된다) + `updated_at`·`updated_by`
+>   (`tab:<탭id>`|`cli`|`mcp` — 계정이 생기면 이메일). 위치만 밀리는 건 버전 변경이 아니다. 기존 DB는 ALTER로 비파괴(멱등) 추가.
+>   쓰기 도구의 선택 인자 `base_rev`(여러 장: `base_revs`, 순서: `strict`)가 낡으면 `CONFLICT`(HTTP 409·CLI 종료코드 3).
+>   **생략하면 예전 동작** — 주보 자동화(`build-weekly-service.js`)는 그대로 돈다.
+> - **실행 취소**: 예배 전체 교체(`set_service_slides`)를 버렸다. `client/editor/history.js`가 내 동작 뒤마다 **이 탭이 쓴 슬라이드**
+>   (`updated_by`)와 내가 보낸 삭제·순서 바꾸기만 기록 → `restore_slides`에 내가 남긴 rev를 base_rev로 보낸다. 그 뒤 남이 고쳤으면
+>   서버가 통째로 거절 → 안내만(아무것도 안 바뀜). 되돌릴 때 버전 번호를 바꿔 적어(relabel) 여러 단계가 이어지고, 사이에 남이
+>   끼어들면 번호가 끊겨 자연히 거절된다. 남의 변경을 받아도 기록을 지우지 않고 기준만 옮긴다.
+>   요소 저장은 **한 줄로 세운다** — 빠른 연속 저장이 같은 base_rev로 자기 자신과 충돌하던 것 방지.
+>   충돌 안내는 토스트가 아니라 상단 6초 배너(`.notice`) — 내 변경이 저장되지 않았다는 건 분명히 보여야 한다.
+> - **발표 로컬 우선**: 키를 누르면 먼저 넘기고 서버에 알린다. 발표 상태에 `seq`·`epoch`(서버 기동 id)·`origin`·`nonce`를 실어
+>   내 에코·늦은 에코는 버린다(두 번 안 움직인다). 내 명령이 가는 동안 온 남의 명령은 잡아 두었다가 seq가 더 큰 것만 따른다.
+>   서버가 재시작되면(epoch 변경) 발표 화면이 자기 위치·블랙아웃을 서버에 되돌려 준다. 키 연타는 `navSeq`로 마지막만 그린다.
+>   예배를 불러오면 이미지·글꼴을 미리 받아 두고 `/uploads`는 `immutable` 캐시 → 서버가 꺼진 뒤 처음 보는 이미지 장도 나온다
+>   (실측: 바이너리 종료 후 183장 이미지 정상, 다시 켜면 서버 위치가 발표 화면 위치로 복구). 휴대폰 리모컨은 예전처럼 서버 경유.
+> - WebSocket 주소는 `location.protocol`을 따른다(`wsUrl()` — https면 wss).
+> - **MCP는 런타임·전송 무관**(오너 결정: 클라우드에서도 원격 MCP로 유지, CLI는 로컬 전용): `buildMcpServer({actor})`가 지금
+>   꽂힌 런타임의 Registry 스키마로 목록을 만들고 같은 `execute(ctx)`로 부른다. 로컬 런타임+stdio는 `import.meta.main`에서만.
+>   그 런타임에서 못 쓰는 로컬 전용 도구는 목록에서 빠진다. 클라우드는 같은 서버 객체를 Streamable HTTP에 붙이면 된다.
+> - 테스트: `bun run test`(35개 — 어댑터·경계·MCP(메모리 전송)·rev·restore_slides·편집기 기록), `bun run test:cli <데이터 사본> <out.json>`.
+>   ⚠️ `client/editor/history.js`는 파일 자산으로도 심겨 있어 테스트에서는 **임시 사본**을 import한다(element-match와 같은 Bun 제약).
+> - 남은 것(1단계 이후): 발표 세션 분리(편집기에서 예배를 열면 `present_set_service`가 발표를 옮기는 문제는 그대로),
+>   OPFS 오프라인 준비, media 표·보관 규칙, 트랙 도구 base_rev.
+
 > ⚠️ **v4.20 (포터블 배포 · 자동 업데이트)** — 구현 기준(현행)
 > - 왜: 다른 교회에도 나눠 주려면 "Bun 설치 → 터미널 → 시드"를 시킬 수 없다.
 >   **압축 풀고 더블클릭**이 되어야 한다. `bun build --compile`로 런타임까지 한 파일에 담는다.

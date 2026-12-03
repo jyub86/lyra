@@ -6,40 +6,58 @@ import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
 import {
   nextPosition, makeRoom, closeGap, applyOrder, parseSlide, touchService, serviceIdForSlide,
+  nowIso, writeSlide, conflictError, slideCols, REV_SET, revStamp,
 } from "./_helpers.js";
+
+// 쓰기 도구 공통 입력: 자기가 본 버전. 주면 그 버전일 때만 쓰고, 아니면 CONFLICT.
+const BASE_REV = { type: "integer", description: "내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함" };
+const BASE_REVS = { type: "object", description: "여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT" };
 import { matchKeys, keyLabel } from "../lib/element-match.js";
 
 // Reusable insert used by add_slide AND apply_template / content tools.
-// `slide` = { background?, elements?, transition? }.
-export function insertSlide(db, serviceId, slide, position) {
-  const id = ulid();
+// `slide` = { background?, elements?, transition?, hidden? }. actor = 누가 만들었나(updated_by).
+// 새 슬라이드의 rev는 1. (실행 취소가 지운 슬라이드를 되살릴 때만 opts.id/opts.rev로 이어 붙인다)
+export function insertSlide(db, serviceId, slide, position, actor = null, opts = {}) {
+  const id = opts.id || ulid();
   let pos = position;
   if (pos === undefined || pos === null) pos = nextPosition(db, "slides", "service_id", serviceId);
   else makeRoom(db, "slides", "service_id", serviceId, pos);
   db.query(
-    `INSERT INTO slides (id, service_id, position, background, elements, transition)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT INTO slides (id, service_id, position, background, elements, transition, hidden, rev, updated_at, updated_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id, serviceId, pos,
     slide.background ? JSON.stringify(slide.background) : null,
     JSON.stringify(slide.elements ?? []),
-    slide.transition ?? "fade"
+    slide.transition ?? "fade",
+    slide.hidden ? 1 : 0,
+    opts.rev ?? 1, nowIso(), actor ?? null
   );
   return id;
 }
 
-export function insertSlides(db, serviceId, slides, startPosition) {
+export function insertSlides(db, serviceId, slides, startPosition, actor = null) {
   const ids = [];
   const tx = db.transaction(() => {
     let pos = startPosition;
     for (const s of slides) {
-      ids.push(insertSlide(db, serviceId, s, pos));
+      ids.push(insertSlide(db, serviceId, s, pos, actor));
       if (pos !== undefined && pos !== null) pos += 1;
     }
     touchService(db, serviceId);
   });
   tx();
   return ids;
+}
+
+// 여러 장 쓰기의 기준 버전 검사 — 하나라도 다르면 아무것도 쓰기 전에 CONFLICT.
+function checkBaseRevs(db, baseRevs) {
+  if (!baseRevs) return;
+  const q = db.query("SELECT rev, updated_by, updated_at FROM slides WHERE id = ?");
+  for (const [id, rev] of Object.entries(baseRevs)) {
+    const cur = q.get(id);
+    if (!cur || cur.rev !== rev) throw conflictError("slide", id, rev, cur);
+  }
 }
 
 register({
@@ -56,60 +74,66 @@ register({
     },
     required: ["service_id"],
   },
-  handler: ({ service_id, elements, background, transition, position }, { db }) => {
+  handler: ({ service_id, elements, background, transition, position }, { db, actor }) => {
     if (!db.query("SELECT id FROM services WHERE id = ?").get(service_id)) throw new Error(`unknown service: ${service_id}`);
     let id;
     const tx = db.transaction(() => {
-      id = insertSlide(db, service_id, { elements: elements ?? [], background, transition }, position);
+      id = insertSlide(db, service_id, { elements: elements ?? [], background, transition }, position, actor);
       touchService(db, service_id);
     });
     tx();
-    return { slide_id: id };
+    return { slide_id: id, rev: 1 };
   },
 });
 
 register({
   name: "update_slide",
-  description: "슬라이드 필드를 수정한다. fields에 elements/background/transition 일부.",
+  description: "슬라이드 필드를 수정한다. fields에 elements/background/transition/hidden 일부. " +
+    "base_rev를 주면 그 버전일 때만 고친다(아니면 CONFLICT).",
   input_schema: {
     type: "object",
-    properties: { slide_id: { type: "string" }, fields: { type: "object" } },
+    properties: { slide_id: { type: "string" }, fields: { type: "object" }, base_rev: BASE_REV },
     required: ["slide_id", "fields"],
   },
-  handler: ({ slide_id, fields }, { db }) => {
+  handler: ({ slide_id, fields, base_rev }, { db, actor }) => {
     const jsonCols = new Set(["elements", "background"]);
     const allowed = ["elements", "background", "transition", "hidden"];
     const keys = Object.keys(fields).filter((k) => allowed.includes(k));
     if (keys.length === 0) throw new Error("no updatable fields provided");
-    const set = keys.map((k) => `${k} = ?`).join(", ");
-    const vals = keys.map((k) => (jsonCols.has(k) ? (fields[k] == null ? null : JSON.stringify(fields[k])) : fields[k]));
-    db.query(`UPDATE slides SET ${set} WHERE id = ?`).run(...vals, slide_id);
-    touchService(db, serviceIdForSlide(db, slide_id));
-    return { ok: true };
+    const cols = {};
+    for (const k of keys) cols[k] = jsonCols.has(k) ? (fields[k] == null ? null : JSON.stringify(fields[k])) : fields[k];
+    const r = writeSlide(db, slide_id, cols, { baseRev: base_rev, actor });
+    touchService(db, r?.service_id);
+    return { ok: true, rev: r?.rev ?? null };
   },
 });
 
 register({
   name: "set_service_slides",
-  description: "예배의 슬라이드 전체를 주어진 배열로 교체한다(id·순서·hidden 보존). 실행취소/다시실행 스냅샷 복원에 쓴다.",
+  description: "예배의 슬라이드 전체를 주어진 배열로 교체한다(id·순서·hidden 보존). " +
+    "⚠️ 그 사이 다른 곳에서 바꾼 것까지 통째로 덮어쓴다 — 편집기 실행 취소는 더 이상 이걸 쓰지 않는다" +
+    "(restore_slides 참고). 남아 있던 id는 rev를 이어 올린다(낡은 base_rev가 우연히 맞지 않게).",
   input_schema: {
     type: "object",
     properties: { service_id: { type: "string" }, slides: { type: "array" } },
     required: ["service_id", "slides"],
   },
-  handler: ({ service_id, slides }, { db }) => {
+  handler: ({ service_id, slides }, { db, actor }) => {
     if (!db.query("SELECT id FROM services WHERE id = ?").get(service_id)) throw new Error(`unknown service: ${service_id}`);
     const tx = db.transaction(() => {
+      const prev = new Map(db.query("SELECT id, rev FROM slides WHERE service_id = ?").all(service_id).map((r) => [r.id, r.rev]));
       db.query("DELETE FROM slides WHERE service_id = ?").run(service_id);
       const ins = db.query(
-        "INSERT INTO slides (id, service_id, position, background, elements, transition, hidden) VALUES (?,?,?,?,?,?,?)"
+        "INSERT INTO slides (id, service_id, position, background, elements, transition, hidden, rev, updated_at, updated_by) VALUES (?,?,?,?,?,?,?,?,?,?)"
       );
+      const ts = nowIso();
       slides.forEach((s, i) => ins.run(
         s.id || ulid(), service_id, i,
         s.background ? JSON.stringify(s.background) : null,
         JSON.stringify(s.elements ?? []),
         s.transition ?? "fade",
-        s.hidden ? 1 : 0
+        s.hidden ? 1 : 0,
+        (prev.get(s.id) ?? 0) + 1, ts, actor ?? null
       ));
       touchService(db, service_id);
     });
@@ -123,28 +147,29 @@ register({
   description: "슬라이드를 발표에서 숨김/보임 설정한다. 숨긴 슬라이드는 발표 이동 시 건너뛰지만 편집기엔 남는다.",
   input_schema: {
     type: "object",
-    properties: { slide_id: { type: "string" }, hidden: { type: "boolean" } },
+    properties: { slide_id: { type: "string" }, hidden: { type: "boolean" }, base_rev: BASE_REV },
     required: ["slide_id", "hidden"],
   },
-  handler: ({ slide_id, hidden }, { db }) => {
-    db.query("UPDATE slides SET hidden = ? WHERE id = ?").run(hidden ? 1 : 0, slide_id);
-    touchService(db, serviceIdForSlide(db, slide_id));
-    return { ok: true, hidden: !!hidden };
+  handler: ({ slide_id, hidden, base_rev }, { db, actor }) => {
+    const r = writeSlide(db, slide_id, { hidden: hidden ? 1 : 0 }, { baseRev: base_rev, actor });
+    touchService(db, r?.service_id);
+    return { ok: true, hidden: !!hidden, rev: r?.rev ?? null };
   },
 });
 
 register({
   name: "set_slide_elements",
-  description: "슬라이드의 요소 배열 전체를 설정한다.",
+  description: "슬라이드의 요소 배열 전체를 설정한다. base_rev를 주면 그 버전일 때만 쓴다" +
+    "(다른 곳에서 먼저 고쳤으면 CONFLICT — 남의 변경을 통째로 덮어쓰지 않게).",
   input_schema: {
     type: "object",
-    properties: { slide_id: { type: "string" }, elements: { type: "array" } },
+    properties: { slide_id: { type: "string" }, elements: { type: "array" }, base_rev: BASE_REV },
     required: ["slide_id", "elements"],
   },
-  handler: ({ slide_id, elements }, { db }) => {
-    db.query("UPDATE slides SET elements = ? WHERE id = ?").run(JSON.stringify(elements), slide_id);
-    touchService(db, serviceIdForSlide(db, slide_id));
-    return { ok: true };
+  handler: ({ slide_id, elements, base_rev }, { db, actor }) => {
+    const r = writeSlide(db, slide_id, { elements: JSON.stringify(elements) }, { baseRev: base_rev, actor });
+    touchService(db, r?.service_id);
+    return { ok: true, rev: r?.rev ?? null };
   },
 });
 
@@ -159,54 +184,68 @@ register({
       slide_id: { type: "string", description: "대상 슬라이드 하나" },
       slide_ids: { type: "array", items: { type: "string" }, description: "여러 슬라이드에 같은 배경 적용" },
       background: { type: "object", nullable: true, description: "배경 객체(color/gradient/image/video). 생략·null이면 테마 기본" },
+      base_rev: BASE_REV,
+      base_revs: BASE_REVS,
     },
   },
-  handler: ({ slide_id, slide_ids, background }, { db }) => {
+  handler: ({ slide_id, slide_ids, background, base_rev, base_revs }, { db, actor }) => {
     const ids = [...new Set([...(slide_ids || []), ...(slide_id ? [slide_id] : [])])];
     if (!ids.length) throw new Error("slide_id 또는 slide_ids가 필요합니다");
     const value = background == null ? null : JSON.stringify(background);
-    const q = db.query("UPDATE slides SET background = ? WHERE id = ?");
+    const revs = {};
     const services = new Set();
     const tx = db.transaction(() => {
+      checkBaseRevs(db, base_revs);
       for (const id of ids) {
-        const r = q.run(value, id);
-        if (r.changes === 0) throw new Error(`unknown slide: ${id}`);
-        const sid = serviceIdForSlide(db, id);
-        if (sid) services.add(sid);
+        const r = writeSlide(db, id, { background: value }, { baseRev: ids.length === 1 ? base_rev : undefined, actor });
+        if (!r) throw new Error(`unknown slide: ${id}`);
+        revs[id] = r.rev;
+        services.add(r.service_id);
       }
       for (const sid of services) touchService(db, sid);
     });
     tx();
-    return { ok: true, count: ids.length };
+    return { ok: true, count: ids.length, revs };
   },
 });
 
 register({
   name: "reorder_slides",
-  description: "예배 순서 내 슬라이드 순서를 명시한 ID 배열대로 재배열한다.",
+  description: "예배 순서 내 슬라이드 순서를 명시한 ID 배열대로 재배열한다. strict=true면 배열이 지금 이 예배의 " +
+    "슬라이드 전체와 정확히 같은 집합일 때만 바꾼다(그 사이 누가 장을 더하거나 지웠으면 CONFLICT).",
   input_schema: {
     type: "object",
-    properties: { service_id: { type: "string" }, ordered_slide_ids: { type: "array", items: { type: "string" } } },
+    properties: {
+      service_id: { type: "string" },
+      ordered_slide_ids: { type: "array", items: { type: "string" } },
+      strict: { type: "boolean", default: false, description: "지금 슬라이드 집합과 다르면 CONFLICT(편집기가 쓴다)" },
+    },
     required: ["service_id", "ordered_slide_ids"],
   },
-  handler: ({ service_id, ordered_slide_ids }, { db }) => {
-    applyOrder(db, "slides", ordered_slide_ids);
-    touchService(db, service_id);
+  handler: ({ service_id, ordered_slide_ids, strict }, { db }) => {
+    const tx = db.transaction(() => {
+      if (strict) checkSameSet(db, service_id, ordered_slide_ids);
+      applyOrder(db, "slides", ordered_slide_ids);
+      touchService(db, service_id);
+    });
+    tx();
     return { ok: true };
   },
 });
 
 register({
   name: "remove_slide",
-  description: "슬라이드를 삭제하고 뒤 슬라이드들의 순서를 메운다.",
+  description: "슬라이드를 삭제하고 뒤 슬라이드들의 순서를 메운다. base_rev를 주면 그 버전일 때만 지운다" +
+    "(그 사이 남이 고친 슬라이드를 모르고 지우지 않게).",
   input_schema: {
     type: "object",
-    properties: { slide_id: { type: "string" } },
+    properties: { slide_id: { type: "string" }, base_rev: BASE_REV },
     required: ["slide_id"],
   },
-  handler: ({ slide_id }, { db }) => {
-    const slide = db.query("SELECT service_id, position FROM slides WHERE id = ?").get(slide_id);
+  handler: ({ slide_id, base_rev }, { db }) => {
+    const slide = db.query("SELECT service_id, position, rev, updated_by, updated_at FROM slides WHERE id = ?").get(slide_id);
     if (!slide) return { ok: true };
+    if (base_rev != null && slide.rev !== base_rev) throw conflictError("slide", slide_id, base_rev, slide);
     const tx = db.transaction(() => {
       db.query("DELETE FROM slides WHERE id = ?").run(slide_id);
       closeGap(db, "slides", "service_id", slide.service_id, slide.position);
@@ -290,12 +329,13 @@ register({
     },
     required: ["key", "patch"],
   },
-  handler: ({ slide_ids, service_id, key, patch }, { db }) => {
+  handler: ({ slide_ids, service_id, key, patch }, { db, actor }) => {
     if (!patch || typeof patch !== "object" || !Object.keys(patch).length) {
       throw new Error("patch에 바꿀 필드를 하나 이상 주세요");
     }
     const slides = collectSlides(db, { slide_ids, service_id });
-    const upd = db.query("UPDATE slides SET elements = ? WHERE id = ?");
+    const upd = db.query(`UPDATE slides SET elements = ?, ${REV_SET} WHERE id = ? RETURNING rev`);
+    const revs = {};
     const services = new Set();
     let changed = 0, matched = 0;
     const tx = db.transaction(() => {
@@ -316,14 +356,14 @@ register({
           return out;
         });
         if (!hit) continue;
-        upd.run(JSON.stringify(next), s.id);
+        revs[s.id] = upd.get(JSON.stringify(next), ...revStamp(actor), s.id).rev;
         services.add(s.service_id);
         changed++;
       }
       for (const sid of services) touchService(db, sid);
     });
     tx();
-    return { key, slides: slides.length, changed, matched, skipped: slides.length - changed };
+    return { key, slides: slides.length, changed, matched, skipped: slides.length - changed, revs };
   },
 });
 
@@ -340,9 +380,10 @@ register({
     },
     required: ["key"],
   },
-  handler: ({ slide_ids, service_id, key }, { db }) => {
+  handler: ({ slide_ids, service_id, key }, { db, actor }) => {
     const slides = collectSlides(db, { slide_ids, service_id });
-    const upd = db.query("UPDATE slides SET elements = ? WHERE id = ?");
+    const upd = db.query(`UPDATE slides SET elements = ?, ${REV_SET} WHERE id = ? RETURNING rev`);
+    const revs = {};
     const services = new Set();
     let changed = 0, removed = 0;
     const tx = db.transaction(() => {
@@ -352,14 +393,14 @@ register({
         const next = els.filter((_, i) => keys[i] !== key);
         if (next.length === els.length) continue;
         removed += els.length - next.length;
-        upd.run(JSON.stringify(next), s.id);
+        revs[s.id] = upd.get(JSON.stringify(next), ...revStamp(actor), s.id).rev;
         services.add(s.service_id);
         changed++;
       }
       for (const sid of services) touchService(db, sid);
     });
     tx();
-    return { key, slides: slides.length, changed, removed };
+    return { key, slides: slides.length, changed, removed, revs };
   },
 });
 
@@ -393,26 +434,128 @@ register({
     },
     required: ["element"],
   },
-  handler: ({ slide_ids, service_id, element, skip_existing }, { db }) => {
+  handler: ({ slide_ids, service_id, element, skip_existing }, { db, actor }) => {
     if (!element || typeof element !== "object" || !element.type) {
       throw new Error("element에 type이 필요합니다");
     }
     const skip = skip_existing !== false;
     const slides = collectSlides(db, { slide_ids, service_id });
-    const upd = db.query("UPDATE slides SET elements = ? WHERE id = ?");
+    const upd = db.query(`UPDATE slides SET elements = ?, ${REV_SET} WHERE id = ? RETURNING rev`);
+    const revs = {};
     const services = new Set();
     let changed = 0;
     const tx = db.transaction(() => {
       for (const s of slides) {
         const els = s.elements || [];
         if (skip && alreadyHas(els, element)) continue;
-        upd.run(JSON.stringify([...els, { ...element }]), s.id);
+        revs[s.id] = upd.get(JSON.stringify([...els, { ...element }]), ...revStamp(actor), s.id).rev;
         services.add(s.service_id);
         changed++;
       }
       for (const sid of services) touchService(db, sid);
     });
     tx();
-    return { slides: slides.length, changed, skipped: slides.length - changed };
+    return { slides: slides.length, changed, skipped: slides.length - changed, revs };
+  },
+});
+
+// ---------- 순서·실행 취소 (rev 기반) ----------
+
+// 편집기가 본 순서가 지금 이 예배의 슬라이드 집합과 같은가 — 그 사이 누가 장을 더하거나 지웠으면
+// 낡은 목록으로 순서를 덮어쓰지 않는다(빠진 장이 같은 position을 나눠 갖게 된다).
+function checkSameSet(db, serviceId, ids) {
+  const now = db.query("SELECT id FROM slides WHERE service_id = ?").all(serviceId).map((r) => r.id);
+  const want = new Set(ids), have = new Set(now);
+  const added = now.filter((id) => !want.has(id));
+  const removed = ids.filter((id) => !have.has(id));
+  if (added.length || removed.length || want.size !== ids.length) {
+    const e = new Error(`다른 곳에서 슬라이드를 더하거나 지웠습니다 (예배 ${serviceId}: +${added.length} −${removed.length})`);
+    e.code = "CONFLICT";
+    e.conflict = { entity: "order", id: serviceId, added, removed };
+    throw e;
+  }
+}
+
+register({
+  name: "restore_slides",
+  description: "실행 취소/다시 실행용 — **이 편집기가 바꾼 슬라이드만** 되돌린다(예배 전체를 덮어쓰지 않는다). " +
+    "ops = [{op:'update', slide_id, base_rev, slide:{elements,background,transition,hidden}} | " +
+    "{op:'delete', slide_id, base_rev} | {op:'insert', slide:{id,elements,background,transition,hidden}, position, prev_rev}], " +
+    "order = {expect:[지금 순서 id…], ids:[바꿀 순서 id…]}(순서만 바꾼 작업을 되돌릴 때). " +
+    "base_rev는 그 편집기가 남긴 버전 — 하나라도 지금과 다르면(남이 그 뒤에 고쳤으면) **아무것도 바꾸지 않고** CONFLICT.",
+  input_schema: {
+    type: "object",
+    properties: {
+      service_id: { type: "string" },
+      ops: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: ["update", "delete", "insert"] },
+            slide_id: { type: "string" },
+            base_rev: { type: "integer" },
+            slide: { type: "object" },
+            position: { type: "integer" },
+            prev_rev: { type: "integer", description: "insert: 지워지기 전 rev(이어서 올린다)" },
+          },
+          required: ["op"],
+        },
+      },
+      order: { type: "object", description: "{ expect: [ids], ids: [ids] }" },
+    },
+    required: ["service_id", "ops"],
+  },
+  handler: ({ service_id, ops, order }, { db, actor }) => {
+    if (!db.query("SELECT id FROM services WHERE id = ?").get(service_id)) throw new Error(`unknown service: ${service_id}`);
+    const revs = {};
+    const tx = db.transaction(() => {
+      // 1) 검사 먼저 — 하나라도 어긋나면 아무것도 바꾸지 않는다(일부만 되돌아간 어중간한 상태 금지).
+      const q = db.query("SELECT id, service_id, rev, updated_by, updated_at FROM slides WHERE id = ?");
+      const conflicts = [];
+      for (const o of ops) {
+        const id = o.op === "insert" ? o.slide?.id : o.slide_id;
+        if (!id) throw new Error("restore_slides: slide_id(insert는 slide.id)가 필요합니다");
+        const cur = q.get(id);
+        if (o.op === "insert") {
+          if (cur) conflicts.push({ id, base_rev: null, rev: cur.rev, exists: true, updated_by: cur.updated_by });
+        } else if (o.base_rev == null) {
+          throw new Error(`restore_slides: ${o.op}에는 base_rev가 필요합니다 (${id})`);
+        } else if (!cur || cur.service_id !== service_id || cur.rev !== o.base_rev) {
+          conflicts.push({ id, base_rev: o.base_rev, rev: cur?.rev ?? null, missing: !cur, updated_by: cur?.updated_by ?? null });
+        }
+      }
+      if (order) {
+        const now = db.query("SELECT id FROM slides WHERE service_id = ? ORDER BY position").all(service_id).map((r) => r.id);
+        if (now.join(",") !== (order.expect || []).join(",")) conflicts.push({ id: service_id, order: true });
+      }
+      if (conflicts.length) {
+        const e = new Error(`되돌릴 수 없습니다 — ${conflicts.length}곳이 그 사이 다른 곳에서 바뀌었습니다`);
+        e.code = "CONFLICT";
+        e.conflict = { entity: "slides", id: service_id, conflicts };
+        throw e;
+      }
+      // 2) 적용: 지우기 → 되살리기(원래 자리 오름차순) → 내용 되돌리기 → 순서
+      for (const o of ops.filter((x) => x.op === "delete")) {
+        const row = db.query("SELECT position FROM slides WHERE id = ?").get(o.slide_id);
+        db.query("DELETE FROM slides WHERE id = ?").run(o.slide_id);
+        closeGap(db, "slides", "service_id", service_id, row.position);
+        revs[o.slide_id] = null;
+      }
+      const count = () => db.query("SELECT COUNT(*) AS c FROM slides WHERE service_id = ?").get(service_id).c;
+      for (const o of ops.filter((x) => x.op === "insert").sort((a, b) => (a.position ?? 1e9) - (b.position ?? 1e9))) {
+        const pos = Math.max(0, Math.min(o.position ?? count(), count()));
+        const rev = (o.prev_rev ?? 0) + 1;
+        insertSlide(db, service_id, o.slide, pos, actor, { id: o.slide.id, rev });
+        revs[o.slide.id] = rev;
+      }
+      for (const o of ops.filter((x) => x.op === "update")) {
+        revs[o.slide_id] = writeSlide(db, o.slide_id, slideCols(o.slide || {}), { baseRev: o.base_rev, actor }).rev;
+      }
+      if (order) applyOrder(db, "slides", order.ids);
+      touchService(db, service_id);
+    });
+    tx();
+    return { ok: true, revs, order_applied: !!order };
   },
 });

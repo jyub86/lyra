@@ -213,6 +213,15 @@ const hymnStyle = (() => {
   return null;
 })();
 
+// Base의 찬송 가사 슬라이드 배경(영상)도 같이 본뜬다.
+// add_hymn_slides는 단색(#262626)으로 만들기 때문에, 이걸 안 넘기면 영상 배경이 빠진다.
+const hymnBg = (() => {
+  for (const s of base.slides) {
+    if ((s.elements || []).some((e) => e.type === "hymn" && e.field === "lyrics")) return s.background ?? null;
+  }
+  return null;
+})();
+
 for (const [key, h] of [["hymn1", spec.hymn1], ["hymn2", spec.hymn2]]) {
   if (!h.number) {   // 번호 없는 곡(복음성가 등)은 찬송가 DB에 없어 자동 생성 불가
     blocks[key] = [];
@@ -234,10 +243,13 @@ if (!DRY && hymnStyle) {
       if (!ly) continue;
       await call("update_slide", {
         slide_id: sl.id,
-        fields: { elements: [{ ...hymnStyle, params: ly.params, content: ly.content }] },
+        fields: {
+          elements: [{ ...hymnStyle, params: ly.params, content: ly.content }],
+          ...(hymnBg ? { background: hymnBg } : {}),
+        },
       });
     }
-    console.log(`  ✓ 찬송 가사 ${made.size}장에 Base 디자인 적용`);
+    console.log(`  ✓ 찬송 가사 ${made.size}장에 Base 디자인 적용${hymnBg?.type === "video" ? " (영상 배경 포함)" : ""}`);
   }
 }
 blocks.reading = DRY ? [] : (await call("add_reading_slides", { service_id: SVC, number: spec.reading.number })).slide_ids;

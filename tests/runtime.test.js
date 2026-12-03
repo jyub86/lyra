@@ -128,6 +128,27 @@ describe("로컬 전용 경계", () => {
     }
   });
 
+  // 클라우드 번들(wrangler/esbuild)은 **동적 import 문자열까지** 따라가 담는다 — 핸들러 안의 import("node:fs")도
+  // 번들에 들어가고, 못 찾으면 빌드가 깨진다. 그래서 Registry가 싣는 런타임 중립 모듈부터 닿는 모든 모듈을
+  // (정적·동적 import 모두) 따라가며 금지된 모듈이 없는지 본다. 설치판 전용 모듈은 local-tools.js가 싣는다.
+  test("Registry에서 닿는 모듈 전체(정적·동적 import)에 Bun·Node·네이티브 모듈이 없다", () => {
+    const seen = new Set(), bad = [];
+    const specs = (file) => [...readFileSync(file, "utf8").matchAll(/(?:^import\s[^;]*?from\s+|import\(\s*)"([^"]+)"/gms)].map((m) => m[1]);
+    const walk = (file) => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      for (const s of specs(file)) {
+        if (FORBIDDEN.test(s) || /local(-tools|\.tools)\.js$|-local\.tools\.js$/.test(s)) bad.push(`${file.slice(ROOT.length + 1)} → ${s}`);
+        else if (s.startsWith(".")) walk(join(dirname(file), s));
+      }
+    };
+    walk(join(ROOT, "core/tools/registry.js"));
+    walk(join(ROOT, "core/mcp-core.js"));
+    walk(join(ROOT, "adapters/http-tools.js"));
+    expect(bad).toEqual([]);
+    expect(seen.size).toBeGreaterThan(20);
+  });
+
   test("Registry와 도우미도 런타임 인터페이스만 본다", () => {
     for (const f of ["core/tools/registry.js", "core/tools/_helpers.js", "core/tools/access.js", "core/mcp-core.js", "core/lib/uploads.js", "core/runtime/index.js", "core/runtime/events.js", "core/db/migrate.js"]) {
       const bad = staticImports(join(ROOT, f)).filter((s) => FORBIDDEN.test(s));

@@ -172,7 +172,7 @@ describe("mcp-core listTools (역할별 스냅샷)", () => {
   test("원격에는 발표 조작·base64·설치판 전용 도구가 없다", () => {
     const n = names(remote("admin"));
     for (const x of ["present_goto", "present_set_service", "present_blackout", "present_reload", "set_service_slides",
-      "restore_slides", "upload_media", "export_service", "export_service_package", "import_pdf", "make_loop_video", "list_fonts"]) {
+      "restore_slides", "upload_media", "export_service", "export_service_package", "import_pdf", "make_loop_video", "list_fonts", "content_status"]) {
       expect({ x, listed: n.includes(x) }).toEqual({ x, listed: false });
     }
   });

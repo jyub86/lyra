@@ -8,6 +8,7 @@ import { actorLabel } from "./access.js";
 // 예배 정보 쓰기의 기준 버전(services.rev). 주면 그 버전일 때만 고친다(아니면 CONFLICT).
 const BASE_REV = { type: "integer", description: "내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함" };
 import { saveUpload, assetKey } from "../lib/uploads.js";
+import { collectAssetUrls, remapAssets, remapTracks } from "../lib/asset-refs.js";
 
 const SHARE_FORMAT = "worship-service/v2";
 const baseName = (u) => String(u || "").split("/").pop();
@@ -28,24 +29,6 @@ function toNfc(v) {
     return out;
   }
   return v;
-}
-
-// 서버가 서빙하는 첨부(/uploads/…, /render-cache/… — 저장소에 있는 파일)인가. 내보내기 번들 대상.
-function isAssetUrl(u) {
-  return typeof u === "string" && assetKey(u) != null;
-}
-
-// 첨부 파일을 참조하는 곳: 요소 image/video url + 배경(image/video) url + 사운드 트랙 url.
-function collectAssetUrls(slides, tracks = []) {
-  const urls = new Set();
-  for (const s of slides) {
-    if (isAssetUrl(s.background?.url)) urls.add(s.background.url);
-    for (const e of s.elements || []) {
-      if (isAssetUrl(e?.url)) urls.add(e.url);
-    }
-  }
-  for (const t of tracks) if (isAssetUrl(t?.url)) urls.add(t.url);
-  return [...urls];
 }
 
 export function parseTracks(raw) {
@@ -77,15 +60,6 @@ function tracksFromPortable(tracks, newSlideIds) {
     fade_in: t.fade_in == null ? 0.15 : t.fade_in,
   })).filter((t) => t.url);
 }
-
-// slide의 url을 map(old→new)으로 치환한 새 slide 반환(배경 + 이미지 요소).
-function remapAssets(slide, map) {
-  const s = { ...slide };
-  if (s.background?.url && map[s.background.url]) s.background = { ...s.background, url: map[s.background.url] };
-  s.elements = (s.elements || []).map((e) => (e.url && map[e.url] ? { ...e, url: map[e.url] } : e));
-  return s;
-}
-const remapTracks = (tracks, map) => (tracks || []).map((t) => (t.url && map[t.url] ? { ...t, url: map[t.url] } : t));
 
 register({
   name: "list_services",

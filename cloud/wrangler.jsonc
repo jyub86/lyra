@@ -1,0 +1,47 @@
+// Lyra 클라우드 — 1단계(클라우드 미리보기, 읽기 전용).
+// 설계: Worker(정적 자산 + Access JWT 확인 + 라우팅) → 교회 Durable Object 1개(SQLite + Tool Registry +
+// WebSocket 방 + 원격 MCP) → R2(미디어). 자세한 사용법은 cloud/README.md.
+//
+// ⚠️ 이 파일에는 계정·도메인·비밀값을 적지 않는다(공개 저장소).
+//   · 비밀값: `wrangler secret put` — ACCESS_TEAM_DOMAIN · ACCESS_AUD · LYRA_MIGRATE_TOKEN
+//   · 주소(커스텀 도메인)는 배포할 때 scripts/deploy-config.js가 만든 별도 설정(.wrangler.deploy.jsonc,
+//     git에 안 들어감)에 넣는다.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lyra",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-20",
+  // agents/mcp/server가 node:async_hooks(AsyncLocalStorage)를, upload_media가 Buffer를 쓴다.
+  "compatibility_flags": ["nodejs_compat"],
+
+  // 편집기·발표 화면·테마·글꼴 — 파일 그대로(빌드 없음). scripts/build-assets.js가 public/에 모은다.
+  // 정적 자산은 Worker를 거치지 않는다(무료·무제한). Access가 호스트 전체를 앞에서 막는다.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+    // 이 경로들은 자산이 아니라 Worker가 먼저 받는다(자산 이름이 우연히 겹쳐도 가리지 않게).
+    "run_worker_first": ["/api/*", "/ws", "/mcp", "/uploads/*", "/_migrate/*"]
+  },
+
+  // 교회당 Durable Object 1개 — SQLite 백엔드(무료 플랜은 SQLite만 된다).
+  "durable_objects": {
+    "bindings": [{ "name": "CHURCH", "class_name": "Church" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Church"] }],
+
+  // 미디어(내용 주소: media/<sha256>.<ext>). 슬라이드의 url은 /uploads/<sha256>.<ext> 그대로.
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lyra-media" }],
+
+  "vars": {
+    // 1단계는 읽기 전용(쓰기 도구는 READONLY로 거절). 2단계에서 "0"으로 바꾼다.
+    "LYRA_READONLY": "1",
+    // 교회 Durable Object 이름(교회당 1개).
+    "LYRA_CHURCH": "main"
+  },
+
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
+
+  "observability": { "enabled": true }
+}

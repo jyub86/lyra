@@ -28,6 +28,26 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.23 (클라우드 1단계: 미리보기 — Worker + 교회 DO + R2 + 원격 MCP, 읽기 전용)** — 구현 기준(현행)
+> - 위치: **`cloud/`**(자기 package.json·wrangler.jsonc). 설치판 코드는 그대로 — CLI 회귀 67단계 차이 0, `bun run test` 101개.
+>   사용법·측정값·배포 체크리스트는 `cloud/README.md`.
+> - **Registry는 설치판 전용 모듈 이름을 모른다**: 예전 `loadTools()`의 `if (rt.local) import(…)`는 문자열만으로도 wrangler(esbuild)가
+>   bun:sqlite·pdf.js·실행파일 자산을 끌어와 빌드가 깨진다. → 런타임이 `runtime.loadRuntimeTools()`로 싣는다
+>   (설치판 = `core/tools/local-tools.js`, 클라우드 = `cloud/src/cloud.tools.js`). 런타임 중립 모듈 안의 로컬 도구도 떼어 냈다:
+>   `media-local.tools.js`(import_pdf·루프 영상·대표 프레임·probe) · `bible-ref-local.tools.js` · `package-local.tools.js`.
+>   `tests/runtime.test.js`가 Registry에서 닿는 모듈 전체(정적·**동적** import)를 따라가 금지 모듈이 없는지 본다.
+>   ⚠️ 테스트 런타임(`tests/_setup.js`)도 `loadRuntimeTools`를 넘겨야 로컬 도구가 실린다.
+> - 같은 이름·런타임별 구현: `content_status`(클라우드 = 표 행 수만), `list_fonts`(클라우드 = fonts.json을 JSON import).
+>   ⚠️ 설치판에서 fonts.json을 JSON으로 import하면 **안 된다** — assets.generated.js가 같은 파일을 `type:"file"`로 먼저 싣고
+>   Bun은 경로별로 한 번만 실어서 JSON 쪽이 **경로 문자열**을 받는다(CLI 회귀가 list_fonts 0개로 잡았다).
+> - 공용으로 뺀 것: `adapters/http-tools.js`(/api/tools 경로 — 설치판·DO가 같이), `core/lib/asset-refs.js`(collectAssetUrls·remapAssets·remapTracks — 공유·이전 도구가 같이).
+> - Worker: Access JWT(RS256, JWKS 모듈 캐시) → 신원만 `x-lyra-actor`로, 역할은 DO의 `members`/`service_principals`.
+>   개발용 우회는 `--var LYRA_DEV_AUTH_BYPASS:1` **그리고** localhost 호스트일 때만. `/uploads/<sha256>.<ext>` → R2 직접(Range·416·304).
+> - 원격 MCP 읽기 26개(설계 22 + whoami·outline·get_slides + get_service_snapshots), DO 안 `createMcpHandler`(SDK v2 저수준 Server).
+>   예전(initialize) 클라이언트와 2026-07-28 무상태 요청 둘 다 실측 통과(MCP Inspector CLI 포함). 편집기는 whoami로 읽기 전용이면 안내.
+> - 이전 도구 `cloud/migrate/migrate.js`: 실데이터 사본 실측 — 미디어 588개·210MB, 행 쓰기 **165,339**(성경 본문 행당 3.06, **FTS 행당 1**)
+>   → 하루 9만 예산이면 **이틀**. 체크포인트·잠금·kill -9 후 재개·검증(행 내용·sha256) 실측.
+
 > ⚠️ **v4.22 (클라우드 0단계 후속: MCP 준비)** — 구현 기준(현행)
 > - 왜: 클라우드에서는 CLI를 옮기지 않고 **원격 MCP**만 둔다(설계 3.7). 그 전에 설치판에서 미리 해 두면 원격 MCP가
 >   "같은 함수를 다른 전송에 붙이기"가 되는 것들(설계 7.1 ①~⑨). 설치판 동작은 그대로 — CLI 회귀 67단계 중 차이는

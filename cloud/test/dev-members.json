@@ -1,0 +1,10 @@
+{
+  "members": [
+    { "email": "admin@example.org", "role": "admin" },
+    { "email": "editor@example.org", "role": "editor" },
+    { "email": "reviewer@example.org", "role": "reviewer" }
+  ],
+  "service_principals": [
+    { "client_id": "dev-bot-client.access", "name": "bot:weekly-bulletin", "role": "automation", "expires_on": "2099-12-31" }
+  ]
+}

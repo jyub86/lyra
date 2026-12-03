@@ -13,6 +13,7 @@ import {
 const BASE_REV = { type: "integer", description: "내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함" };
 const BASE_REVS = { type: "object", description: "여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT" };
 import { matchKeys, keyLabel } from "../lib/element-match.js";
+import { actorLabel } from "./access.js";
 
 // Reusable insert used by add_slide AND apply_template / content tools.
 // `slide` = { background?, elements?, transition?, hidden? }. actor = 누가 만들었나(updated_by).
@@ -31,7 +32,7 @@ export function insertSlide(db, serviceId, slide, position, actor = null, opts =
     JSON.stringify(slide.elements ?? []),
     slide.transition ?? "fade",
     slide.hidden ? 1 : 0,
-    opts.rev ?? 1, nowIso(), actor ?? null
+    opts.rev ?? 1, nowIso(), actorLabel(actor)
   );
   return id;
 }
@@ -62,6 +63,8 @@ function checkBaseRevs(db, baseRevs) {
 
 register({
   name: "add_slide",
+  title: "슬라이드 추가",
+  access: "add",
   description: "예배 순서에 슬라이드 하나를 추가한다. elements(요소 배열)/background/transition은 선택. position 생략 시 맨 끝.",
   input_schema: {
     type: "object",
@@ -88,6 +91,8 @@ register({
 
 register({
   name: "update_slide",
+  title: "슬라이드 고치기",
+  access: "change",
   description: "슬라이드 필드를 수정한다. fields에 elements/background/transition/hidden 일부. " +
     "base_rev를 주면 그 버전일 때만 고친다(아니면 CONFLICT).",
   input_schema: {
@@ -110,6 +115,9 @@ register({
 
 register({
   name: "set_service_slides",
+  title: "예배 슬라이드 통째로 바꾸기",
+  access: "change",
+  remote: false,  // 예배 슬라이드 통째 교체 — LLM에 내놓지 않는다(설계 3.7.4)
   description: "예배의 슬라이드 전체를 주어진 배열로 교체한다(id·순서·hidden 보존). " +
     "⚠️ 그 사이 다른 곳에서 바꾼 것까지 통째로 덮어쓴다 — 편집기 실행 취소는 더 이상 이걸 쓰지 않는다" +
     "(restore_slides 참고). 남아 있던 id는 rev를 이어 올린다(낡은 base_rev가 우연히 맞지 않게).",
@@ -133,7 +141,7 @@ register({
         JSON.stringify(s.elements ?? []),
         s.transition ?? "fade",
         s.hidden ? 1 : 0,
-        (prev.get(s.id) ?? 0) + 1, ts, actor ?? null
+        (prev.get(s.id) ?? 0) + 1, ts, actorLabel(actor)
       ));
       touchService(db, service_id);
     });
@@ -144,6 +152,8 @@ register({
 
 register({
   name: "set_slide_hidden",
+  title: "슬라이드 숨기기·보이기",
+  access: "change",
   description: "슬라이드를 발표에서 숨김/보임 설정한다. 숨긴 슬라이드는 발표 이동 시 건너뛰지만 편집기엔 남는다.",
   input_schema: {
     type: "object",
@@ -159,6 +169,8 @@ register({
 
 register({
   name: "set_slide_elements",
+  title: "슬라이드 요소 전체 바꾸기",
+  access: "change",
   description: "슬라이드의 요소 배열 전체를 설정한다. base_rev를 주면 그 버전일 때만 쓴다" +
     "(다른 곳에서 먼저 고쳤으면 CONFLICT — 남의 변경을 통째로 덮어쓰지 않게).",
   input_schema: {
@@ -175,6 +187,8 @@ register({
 
 register({
   name: "set_slide_background",
+  title: "슬라이드 배경 바꾸기",
+  access: "change",
   description: "슬라이드 배경을 설정한다. null이면 테마 기본. slide_ids로 여러 장에 같은 배경을 한 번에 " +
     "적용할 수 있다(가사 슬라이드 여러 장에 같은 배경 영상을 까는 용도). 발표 화면은 연속된 슬라이드의 " +
     "배경 영상/GIF가 같으면 되감지 않고 이어서 재생한다.",
@@ -211,6 +225,8 @@ register({
 
 register({
   name: "reorder_slides",
+  title: "슬라이드 순서 바꾸기",
+  access: "change",
   description: "예배 순서 내 슬라이드 순서를 명시한 ID 배열대로 재배열한다. strict=true면 배열이 지금 이 예배의 " +
     "슬라이드 전체와 정확히 같은 집합일 때만 바꾼다(그 사이 누가 장을 더하거나 지웠으면 CONFLICT).",
   input_schema: {
@@ -235,6 +251,8 @@ register({
 
 register({
   name: "remove_slide",
+  title: "슬라이드 삭제",
+  access: "change",
   description: "슬라이드를 삭제하고 뒤 슬라이드들의 순서를 메운다. base_rev를 주면 그 버전일 때만 지운다" +
     "(그 사이 남이 고친 슬라이드를 모르고 지우지 않게).",
   input_schema: {
@@ -282,6 +300,8 @@ function collectSlides(db, { slide_ids, service_id, include_hidden = true }) {
 
 register({
   name: "list_element_keys",
+  title: "여러 장에 걸친 요소 목록",
+  access: "read",
   description: "여러 슬라이드에 걸쳐 있는 '같은 역할의 요소'를 훑어 목록으로 돌려준다. " +
     "각 항목의 key를 update_elements·remove_elements에 그대로 넘기면 그 요소만 한 번에 고칠 수 있다. " +
     "어떤 요소가 몇 장에 있는지 먼저 확인할 때 쓴다.",
@@ -315,6 +335,8 @@ register({
 
 register({
   name: "update_elements",
+  title: "여러 장의 같은 요소 고치기",
+  access: "change",
   description: "여러 슬라이드에서 같은 역할의 요소를 찾아 한 번에 고친다(key는 list_element_keys로 확인). " +
     "patch에 준 필드만 덮어쓰고 나머지는 그대로 둔다 — 위치(x,y,w,h)·색(color,fill,stroke)·글꼴·크기·" +
     "이미지 url 등 요소의 아무 필드나 된다. 값이 null이면 그 필드를 지운다. " +
@@ -369,6 +391,8 @@ register({
 
 register({
   name: "remove_elements",
+  title: "여러 장의 같은 요소 지우기",
+  access: "change",
   description: "여러 슬라이드에서 같은 역할의 요소를 한 번에 지운다(key는 list_element_keys로 확인). " +
     "짝이 없는 슬라이드는 건드리지 않는다.",
   input_schema: {
@@ -420,6 +444,8 @@ function alreadyHas(els, el) {
 
 register({
   name: "add_element_to_slides",
+  title: "여러 장에 요소 추가",
+  access: "add",
   description: "같은 요소(로고 이미지·문구 등)를 여러 슬라이드에 한 번에 추가한다. " +
     "element는 add_slide의 요소와 같은 모양 {type,x,y,w,h,...}. 같은 것이 이미 있는 슬라이드는 " +
     "건너뛴다(bind 이름 / 같은 종류+url / 같은 종류+글자로 판정) → 두 번 돌려도 겹치지 않는다. " +
@@ -478,6 +504,9 @@ function checkSameSet(db, serviceId, ids) {
 
 register({
   name: "restore_slides",
+  title: "슬라이드 되돌리기(실행 취소)",
+  access: "change",
+  remote: false,  // 편집기 실행 취소 전용 프로토콜
   description: "실행 취소/다시 실행용 — **이 편집기가 바꾼 슬라이드만** 되돌린다(예배 전체를 덮어쓰지 않는다). " +
     "ops = [{op:'update', slide_id, base_rev, slide:{elements,background,transition,hidden}} | " +
     "{op:'delete', slide_id, base_rev} | {op:'insert', slide:{id,elements,background,transition,hidden}, position, prev_rev}], " +

@@ -28,6 +28,9 @@ const stripExt = (n) => { const i = n.lastIndexOf("."); return i > 0 ? n.slice(0
 
 register({
   name: "upload_media",
+  title: "미디어 올리기(base64)",
+  access: "add",
+  remote: false,  // 원격 MCP에서는 업로드 링크(create_upload)로 바뀐다(설계 3.7.5)
   description: "미디어 파일(영상/이미지)을 base64로 받아 저장하고 url을 반환한다. 브라우저 업로드는 POST /api/upload(멀티파트)를 쓴다.",
   input_schema: {
     type: "object",
@@ -45,6 +48,8 @@ register({
 
 register({
   name: "import_pdf",
+  title: "PPT·PDF·이미지 가져오기",
+  access: "local",
   local: true,   // LibreOffice·poppler·cwebp + 서버 파일 경로
   description: "PPT(.pptx/.ppt/.odp)·PDF·이미지 파일(서버 경로)을 페이지별 이미지 슬라이드로 예배 순서에 추가한다. 라이브러리 검색 결과 가져오기에도 사용. 브라우저 업로드는 POST /api/import.",
   input_schema: {
@@ -69,6 +74,8 @@ register({
 
 register({
   name: "set_video_background",
+  title: "영상 배경 깔기",
+  access: "change",
   description: "슬라이드 배경을 영상으로 설정한다(자동재생·음소거·반복 기본). 영상 위에 content 텍스트가 올라간다. " +
     "slide_ids로 여러 장에 같은 영상을 한 번에 깔 수 있고, 연속된 슬라이드가 같은 영상이면 발표 중 되감지 않고 이어서 재생된다.",
   input_schema: {
@@ -111,6 +118,8 @@ register({
 // 출력은 항상 H.264/무음이라 코덱 호환(H.265 등) 문제도 같이 해결된다.
 register({
   name: "make_loop_video",
+  title: "루프 영상 굽기",
+  access: "local",
   local: true,   // ffmpeg
   description: "영상을 매끄럽게 반복되는(루프용) 영상으로 변환해 새 파일로 저장하고 url을 반환한다. " +
     "mode=crossfade(기본, 끝과 시작을 디졸브로 겹침 · 물·구름 같은 배경에 자연스러움) 또는 " +
@@ -150,10 +159,12 @@ register({
 // 결과는 render-cache에 캐시(키 = 경로+mtime+시각) → 같은 예배를 여러 번 내보내도 한 번만 뽑는다.
 register({
   name: "get_video_poster",
+  title: "영상 대표 프레임",
+  access: "local",
+  read: true,
   local: true,   // ffmpeg
   description: "영상의 대표 프레임을 정지 이미지로 뽑아 url을 반환한다(기본=중간 지점, seconds로 지정 가능). " +
     "이미지로 내보낼 때 배경 영상을 그리는 데 쓴다. 결과는 캐시된다. ffmpeg이 필요하다.",
-  read: true,
   input_schema: {
     type: "object",
     properties: {
@@ -181,9 +192,11 @@ register({
 
 register({
   name: "probe_video",
+  title: "영상 정보 보기",
+  access: "local",
+  read: true,
   local: true,   // ffprobe
   description: "영상 파일의 길이·해상도·코덱을 반환한다(루프 변환·코덱 호환 확인용). ffmpeg(ffprobe)이 필요하다.",
-  read: true,
   input_schema: {
     type: "object",
     properties: { url: { type: "string", description: "/uploads/… URL 또는 서버 파일 절대경로" } },
@@ -211,14 +224,17 @@ function writeBackgrounds(db, list) {
 
 register({
   name: "list_backgrounds",
+  title: "저장한 배경 목록",
+  access: "read",
   description: "저장해 둔 배경 목록을 반환한다(가사 뒤에 까는 루프 영상 등 자주 쓰는 배경).",
-  read: true,
   input_schema: { type: "object", properties: {} },
   handler: (_args, { db }) => ({ backgrounds: readBackgrounds(db) }),
 });
 
 register({
   name: "save_background",
+  title: "배경 저장",
+  access: "add",
   description: "배경을 이름 붙여 라이브러리에 저장한다. 같은 이름이 있으면 덮어쓴다. " +
     "여기 저장한 배경은 편집기 배경 고르기에서 여러 슬라이드에 한 번에 적용할 수 있다.",
   input_schema: {
@@ -241,6 +257,8 @@ register({
 
 register({
   name: "remove_background",
+  title: "저장한 배경 삭제",
+  access: "change",
   description: "배경 라이브러리에서 항목을 제거한다(업로드된 영상 파일 자체는 남는다).",
   input_schema: {
     type: "object",

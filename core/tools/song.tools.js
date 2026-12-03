@@ -73,6 +73,8 @@ function writeSong(db, { song_id, title, pages, source = null, conf = null }) {
 
 register({
   name: "save_song",
+  title: "찬양 가사 저장",
+  access: "change",
   description: "찬양 가사를 저장한다. song_id를 주면 수정, 없으면 새 곡 추가. " +
     "lyrics는 '빈 줄 = 장 구분' 텍스트(찬양 가사 복사와 같은 형식). " +
     "DB와 원본 파일(data/source/songs.json)을 함께 갱신하므로 재적재해도 편집이 유지된다.",
@@ -114,6 +116,8 @@ register({
 
 register({
   name: "delete_song",
+  title: "찬양 가사 삭제",
+  access: "admin",
   description: "찬양 가사를 목록에서 삭제한다(DB + 원본 파일). 원본 PPT 파일은 건드리지 않는다.",
   input_schema: {
     type: "object",
@@ -137,8 +141,9 @@ register({
 
 register({
   name: "get_song_text",
+  title: "찬양 가사 글자로 보기",
+  access: "read",
   description: "찬양 가사를 '빈 줄 = 장 구분' 텍스트로 반환한다(편집·복사용).",
-  read: true,
   input_schema: {
     type: "object",
     properties: { song_id: { type: "integer" } },

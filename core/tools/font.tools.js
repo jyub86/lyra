@@ -10,8 +10,9 @@ const MANIFEST = ASSETS.get("/fonts/fonts.json");
 register({
   local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "list_fonts",
+  title: "글꼴 목록",
+  access: "read",
   description: "사용 가능한 self-host 웹폰트 목록을 반환한다. 각 항목의 family를 요소 font 또는 서비스 기본 글꼴로 지정한다.",
-  read: true,
   input_schema: { type: "object", properties: {} },
   handler: () => {
     try { return { fonts: JSON.parse(readFileSync(MANIFEST, "utf8")) }; }

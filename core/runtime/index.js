@@ -34,6 +34,10 @@
 //   subscribe(topic, fn)         → unsubscribe()
 //   주제: "changed"(내용 바뀜 → 편집기·발표 새로고침), "present"(발표 상태)
 //
+// ── readonly 플래그 ─────────────────────────────────────────────────────────────
+//   runtime.readonly === true 면 registry.execute()가 읽기(read)·발표(live) 외 도구를 READONLY로 거절한다.
+//   설치판은 LYRA_READONLY 환경변수로 켠다(core/runtime/local.js).
+//
 // ── local 플래그 ────────────────────────────────────────────────────────────────
 //   runtime.local === true 일 때만 "로컬 전용" 도구(ffmpeg·LibreOffice·poppler·크롬·폴더 경로·
 //   자동 업데이트)를 싣는다. 도구 정의의 `local: true`가 그 표시다(registry.js 참고).

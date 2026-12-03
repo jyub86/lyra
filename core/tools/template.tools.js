@@ -189,6 +189,8 @@ function stripForTemplate(elements) {
 // 디자인은 그대로 두고 입력칸(params_schema)만 만들고 굳은 내용을 비운다.
 register({
   name: "upgrade_template_params",
+  title: "템플릿 입력칸 만들기",
+  access: "change",
   description: "커스텀 템플릿에 입력칸(params_schema)을 만들어 준다. 저장 당시의 내용(지난주 가사 등)은 지워지고 " +
     "디자인은 그대로 남는다 → 이후엔 가사만 넣으면 같은 디자인으로 여러 장이 생성된다. " +
     "bind/콘텐츠 요소가 없으면 만들 게 없다고 알려준다.",
@@ -216,6 +218,8 @@ register({
 
 register({
   name: "copy_slide_style",
+  title: "슬라이드 서식 복사",
+  access: "change",
   description: "한 슬라이드의 서식(글꼴·크기·색·정렬·위치)을 다른 슬라이드들의 같은 역할 요소에 복사한다. " +
     "내용은 그대로 두고 서식만 바뀐다 — 가사 한 장을 원하는 대로 꾸민 뒤 나머지 장에 퍼뜨릴 때 쓴다. " +
     "요소는 bind(가사 등)·콘텐츠 종류·등장순서로 짝지어진다. include_background=true면 배경도 함께 복사.",
@@ -283,9 +287,10 @@ register({
 
 register({
   name: "list_templates",
+  title: "템플릿 목록",
+  access: "read",
   description: "모든 템플릿(기본 슬라이드 종류 + 커스텀 디자인)을 반환한다. 기본 종류가 먼저. " +
     "spec(배경·요소 배치)까지 함께 주므로 어떤 서식으로 만들어지는지 미리 알 수 있다.",
-  read: true,
   input_schema: { type: "object", properties: {} },
   handler: (_a, { db }) =>
     db.query("SELECT id, name, kind, produces, params_schema, spec FROM templates ORDER BY kind, rowid").all()
@@ -294,8 +299,9 @@ register({
 
 register({
   name: "get_template",
+  title: "템플릿 보기",
+  access: "read",
   description: "템플릿 하나를 params_schema·spec(요소 배치)까지 포함해 반환한다.",
-  read: true,
   input_schema: { type: "object", properties: { template_id: { type: "string" } }, required: ["template_id"] },
   handler: ({ template_id }, { db }) => {
     const t = db.query("SELECT * FROM templates WHERE id = ?").get(template_id);
@@ -306,6 +312,8 @@ register({
 
 register({
   name: "save_template",
+  title: "템플릿으로 저장",
+  access: "add",
   description: "슬라이드 디자인(background + elements)을 새 커스텀 디자인 템플릿으로 저장한다. " +
     "가사·성경 등 내용을 채우는 요소(bind/콘텐츠 요소)가 있으면 입력칸(params_schema)을 자동으로 만들고 " +
     "지난 내용은 비운다 → 다음엔 가사만 넣으면 같은 디자인으로 여러 장이 생성된다.",
@@ -333,6 +341,8 @@ register({
 
 register({
   name: "apply_template",
+  title: "템플릿으로 슬라이드 추가",
+  access: "add",
   description: "템플릿에서 슬라이드를 예배 순서에 추가한다. 기본 종류는 params(책·장·절, 가사 등)로 내용을 채우고 " +
     "긴 내용은 자동 분할된다. style을 주면 이번에 추가하는 본문 요소의 서식(글꼴·크기·색·정렬·위치)만 " +
     "덮어쓴다 — 템플릿은 그대로 두고 곡마다 다르게 하고 싶을 때 쓴다.",
@@ -377,6 +387,8 @@ register({
 
 register({
   name: "update_template",
+  title: "템플릿 고치기",
+  access: "change",
   description: "템플릿 수정. 기본 종류는 디자인(요소 배치·스타일)만 저장(내용 스냅샷 제거), 커스텀은 전체. reset=true면 기본 종류 초기화.",
   input_schema: {
     type: "object",
@@ -406,6 +418,8 @@ register({
 
 register({
   name: "delete_template",
+  title: "템플릿 삭제",
+  access: "admin",
   description: "커스텀 디자인 템플릿을 삭제한다. 기본 슬라이드 종류는 삭제 불가(초기화만 가능).",
   input_schema: { type: "object", properties: { template_id: { type: "string" } }, required: ["template_id"] },
   handler: ({ template_id }, { db }) => {
@@ -417,6 +431,8 @@ register({
 
 register({
   name: "reset_templates",
+  title: "기본 템플릿 초기화",
+  access: "admin",
   description: "기본 슬라이드 종류(builtin 템플릿)가 비었거나 일부 빠졌을 때 다시 시드한다(멱등). " +
     "커스텀 템플릿은 건드리지 않는다. 템플릿이 0개면 아무것도 추가할 수 없으므로 복구용으로 쓴다.",
   input_schema: { type: "object", properties: {} },

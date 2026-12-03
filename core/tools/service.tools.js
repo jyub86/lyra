@@ -3,6 +3,7 @@
 import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
 import { nowIso, parseSlide, writeServiceRow } from "./_helpers.js";
+import { actorLabel } from "./access.js";
 
 // 예배 정보 쓰기의 기준 버전(services.rev). 주면 그 버전일 때만 고친다(아니면 CONFLICT).
 const BASE_REV = { type: "integer", description: "내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함" };
@@ -88,8 +89,9 @@ const remapTracks = (tracks, map) => (tracks || []).map((t) => (t.url && map[t.u
 
 register({
   name: "list_services",
+  title: "예배 목록",
+  access: "read",
   description: "저장된 예배 순서(Service) 목록을 최신순으로 반환한다.",
-  read: true,
   input_schema: { type: "object", properties: {} },
   handler: (_args, { db }) =>
     db.query("SELECT * FROM services ORDER BY date DESC, created_at DESC").all(),
@@ -97,8 +99,9 @@ register({
 
 register({
   name: "get_service",
+  title: "예배 전체 보기(슬라이드 포함)",
+  access: "read",
   description: "예배 순서 하나를 슬라이드 목록(평면, 순서대로)까지 포함해 반환한다.",
-  read: true,
   input_schema: {
     type: "object",
     properties: { service_id: { type: "string", description: "대상 Service ID" } },
@@ -118,6 +121,8 @@ register({
 
 register({
   name: "create_service",
+  title: "예배 만들기",
+  access: "add",
   description: "새 예배 순서를 만든다. 제목/날짜/예배부(1부·2부·연합)와 선택적 테마를 받는다.",
   input_schema: {
     type: "object",
@@ -135,13 +140,15 @@ register({
     db.query(
       `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, updated_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, title, date, worship_part, theme_id, ts, ts, actor);
+    ).run(id, title, date, worship_part, theme_id, ts, ts, actorLabel(actor));
     return { service_id: id };
   },
 });
 
 register({
   name: "update_service",
+  title: "예배 정보 고치기",
+  access: "change",
   description: "예배 순서의 필드(title/date/worship_part/theme_id)를 수정한다.",
   input_schema: {
     type: "object",
@@ -159,6 +166,8 @@ register({
 
 register({
   name: "set_service_theme",
+  title: "예배 테마 바꾸기",
+  access: "change",
   description: "예배 순서의 테마와 커스텀 색을 설정한다. overrides={background?, accent?}로 배경/메인색을 덮어쓴다.",
   input_schema: {
     type: "object",
@@ -181,6 +190,8 @@ register({
 
 register({
   name: "set_service_transition",
+  title: "예배 전환 효과 바꾸기",
+  access: "change",
   description: "발표 전환 효과를 설정한다: none(없음) | fade | slide.",
   input_schema: {
     type: "object",
@@ -207,12 +218,13 @@ function writeServiceRowOrIgnore(db, id, cols, baseRev, actor) {
 function writeService(db, meta, slides, actor = null) {
   const id = ulid();
   const ts = nowIso();
+  const by = actorLabel(actor);
   const newSlideIds = [];
   const tx = db.transaction(() => {
     db.query(
       `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, updated_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, meta.title, meta.date, meta.worship_part, meta.theme_id || "dark-blue", ts, ts, actor);
+    ).run(id, meta.title, meta.date, meta.worship_part, meta.theme_id || "dark-blue", ts, ts, by);
     if (meta.theme_overrides != null) {
       // import은 객체, duplicate는 DB 문자열을 넘긴다 — 둘 다 이중 인코딩 없이 저장.
       const ov = typeof meta.theme_overrides === "string" ? meta.theme_overrides : JSON.stringify(meta.theme_overrides);
@@ -232,7 +244,7 @@ function writeService(db, meta, slides, actor = null) {
         JSON.stringify(s.elements ?? []),
         s.transition ?? "fade",
         s.hidden ? 1 : 0,
-        ts, actor
+        ts, by
       );
     });
     const tracks = tracksFromPortable(meta.tracks, newSlideIds);
@@ -244,6 +256,8 @@ function writeService(db, meta, slides, actor = null) {
 
 register({
   name: "duplicate_service",
+  title: "예배 복제",
+  access: "add",
   description: "예배 순서 전체(슬라이드 포함)를 복사해 새 예배를 만든다.",
   input_schema: {
     type: "object",
@@ -265,6 +279,8 @@ register({
 
 register({
   name: "delete_service",
+  title: "예배 삭제",
+  access: "admin",
   description: "예배 순서를 삭제한다(슬라이드 연쇄 삭제).",
   input_schema: {
     type: "object",
@@ -281,9 +297,11 @@ register({
 
 register({
   name: "export_service",
+  title: "예배 JSON으로 내보내기",
+  access: "read",
+  remote: false,  // 원격 MCP에서는 첨부 base64 대신 다운로드 링크(설계 3.7.5)
   description: "예배 순서 전체를 공유용 JSON(worship-service/v2)으로 내보낸다. 슬라이드·테마 커스텀·전환과 " +
     "첨부 이미지(assets, base64)까지 포함해 다른 머신에서도 그대로 재현된다. assets=false면 이미지 제외(가벼움).",
-  read: true,
   input_schema: {
     type: "object",
     properties: {
@@ -327,6 +345,8 @@ register({
 
 register({
   name: "import_service",
+  title: "예배 JSON 가져오기",
+  access: "add",
   description: "공유용 JSON(worship-service/v2)을 받아 새 예배 순서로 가져온다.",
   input_schema: {
     type: "object",

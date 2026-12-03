@@ -10,8 +10,10 @@ import { ffmpegAvailable } from "../lib/ffmpeg.js";
 register({
   local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "list_network_addresses",
-  description: "이 서버 머신의 LAN IPv4 주소 목록을 반환한다. 같은 네트워크의 다른 기기에서 접속 주소를 만들 때 쓴다.",
+  title: "접속 주소 보기",
+  access: "local",
   read: true,
+  description: "이 서버 머신의 LAN IPv4 주소 목록을 반환한다. 같은 네트워크의 다른 기기에서 접속 주소를 만들 때 쓴다.",
   input_schema: { type: "object", properties: {} },
   handler: () => {
     const addresses = [];
@@ -29,8 +31,10 @@ register({
 register({
   local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "check_environment",
-  description: "실행 환경 점검 — 필수 모듈(pdfjs-dist·fflate) 설치 여부와 선택 외부 프로그램(LibreOffice·poppler·cwebp) 탐지 결과를 반환한다. 다른 PC로 옮긴 뒤 기능이 안 될 때 원인 확인용.",
+  title: "외부 도구 설치 점검",
+  access: "local",
   read: true,
+  description: "실행 환경 점검 — 필수 모듈(pdfjs-dist·fflate) 설치 여부와 선택 외부 프로그램(LibreOffice·poppler·cwebp) 탐지 결과를 반환한다. 다른 PC로 옮긴 뒤 기능이 안 될 때 원인 확인용.",
   input_schema: { type: "object", properties: {} },
   handler: async () => {
     const mod = async (spec) => { try { await import(spec); return true; } catch { return false; } };

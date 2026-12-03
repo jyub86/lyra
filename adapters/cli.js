@@ -10,6 +10,7 @@
 
 import "../core/runtime/local.js";   // 설치판 런타임(bun:sqlite + data/ + 이벤트 버스)을 먼저 꽂는다
 import { loadTools, list, get, execute, makeCtx } from "../core/tools/registry.js";
+import { localActor } from "../core/tools/access.js";
 
 function print(obj) {
   process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
@@ -31,6 +32,16 @@ function parseKvPairs(pairs) {
     try { out[key] = JSON.parse(raw); } catch { out[key] = raw; }
   }
   return out;
+}
+
+// 도구 결과에는 서버 절대경로를 넣지 않는다(저장소 키 "exports/…"만 — 클라우드에서는 그게 링크가 된다).
+// CLI는 이 컴퓨터에서 도는 사람용이므로 그 키가 가리키는 실제 경로를 path로 붙여 보여 준다(예전 출력과 같은 자리).
+function withLocalPath(result, storage) {
+  if (result && typeof result === "object" && !Array.isArray(result)
+      && typeof result.key === "string" && result.key.startsWith("exports/") && storage?.localPath && !("path" in result)) {
+    return { ...result, path: storage.localPath(result.key.replace(/\/+$/, "")) };
+  }
+  return result;
 }
 
 async function readStdin() {
@@ -58,7 +69,7 @@ async function main() {
   }
 
   if (cmd === "tools") {
-    print(list().map((t) => ({ name: t.name, read: t.read, description: t.description })));
+    print(list().map((t) => ({ name: t.name, title: t.title, access: t.access, read: t.read, description: t.description })));
     return;
   }
 
@@ -91,8 +102,8 @@ async function main() {
     }
 
     try {
-      const result = await execute(name, input, makeCtx({ actor: "cli" }));
-      print(result);
+      const ctx = makeCtx({ actor: localActor("cli", "cli") });
+      print(withLocalPath(await execute(name, input, ctx), ctx.storage));
     } catch (e) {
       // 충돌(낡은 base_rev)은 지금 버전을 함께 알려 준다 — 스크립트가 다시 읽고 재시도할 수 있게.
       fail(e.code === "CONFLICT" ? `${e.message} ${JSON.stringify(e.conflict)}` : e.message, e.code === "CONFLICT" ? 3 : 2);

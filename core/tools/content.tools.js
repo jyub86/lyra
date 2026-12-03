@@ -7,6 +7,8 @@ import { getSong } from "../db/content.js";
 
 register({
   name: "add_bible_slides",
+  title: "성경 본문 슬라이드 추가",
+  access: "add",
   description: "성경 본문(책/장/절 범위)을 예배 순서에 추가한다. 절 수에 따라 자동 분할되고 성경 템플릿 디자인이 적용된다.",
   input_schema: {
     type: "object",
@@ -26,6 +28,8 @@ register({
 
 register({
   name: "add_hymn_slides",
+  title: "찬송가 슬라이드 추가",
+  access: "add",
   description: "찬송가 번호를 받아 가사 슬라이드를 예배 순서에 추가한다(찬송가 템플릿 디자인 적용).",
   input_schema: {
     type: "object",
@@ -43,6 +47,8 @@ register({
 
 register({
   name: "add_reading_slides",
+  title: "교독문 슬라이드 추가",
+  access: "add",
   description: "교독문 번호를 받아 교독문 슬라이드를 예배 순서에 추가한다(교독문 템플릿 디자인 적용).",
   input_schema: {
     type: "object",
@@ -59,6 +65,8 @@ register({
 
 register({
   name: "add_praise_slides",
+  title: "찬양 가사 슬라이드 추가(직접 입력)",
+  access: "add",
   description:
     "찬양팀 찬양 가사를 구조화된 sections로 받아 예배 순서에 슬라이드로 추가한다. " +
     "sections=[{label, lines:[...]}]. 지저분한 가사 해석은 호출자(LLM)가 담당한다(내부 파서 없음).",
@@ -86,6 +94,8 @@ register({
 // 디자인은 template_id(기본 builtin-praise, 또는 내가 만든 가사 템플릿)에서 온다.
 register({
   name: "add_song_slides",
+  title: "찬양 가사 슬라이드 추가(가사 DB)",
+  access: "add",
   description: "추출해 둔 찬양 가사(song_id)를 예배 순서에 가사 슬라이드로 추가한다. " +
     "기본은 원본 PPT의 장 나눔을 그대로 재현하고, keep_pages=false면 lines_per_slide로 다시 나눈다. " +
     "template_id로 디자인(내가 만든 가사 템플릿 등)을 고를 수 있고 style로 이번만 서식을 덮어쓸 수 있다.",
@@ -132,6 +142,8 @@ register({
 
 register({
   name: "add_announcement_slide",
+  title: "광고 슬라이드 추가",
+  access: "add",
   description: "광고 항목 배열을 받아 광고 슬라이드를 예배 순서에 추가한다.",
   input_schema: {
     type: "object",

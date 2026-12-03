@@ -25,14 +25,19 @@ const nonceProp = { type: "integer", description: "보낸 쪽 요청 번호(에�
 
 register({
   name: "get_presentation_state",
+  title: "발표 상태 보기",
+  access: "read",
   description: "현재 발표 상태(서비스/슬라이드 인덱스/블랙아웃 + seq·epoch)를 반환한다.",
-  read: true,
   input_schema: { type: "object", properties: {} },
   handler: () => ({ ...current }),
 });
 
 register({
   name: "present_goto",
+  title: "발표 장 이동",
+  access: "change",
+  live: true,     // 발표 화면만 움직인다 — "changed" 없음, 읽기 전용 모드에서도 허용
+  remote: false,  // 예배 중 LLM이 화면을 넘기면 안 된다(설계 3.7.4)
   description: "발표 화면을 특정 슬라이드로 이동한다. page_index는 서비스 전체 슬라이드의 0-base 순번. " +
     "blackout을 주면 그 상태로 맞추고(생략 시 해제), 발표 화면이 서버 재시작 뒤 자기 위치를 되돌려줄 때 쓴다.",
   input_schema: {
@@ -55,6 +60,10 @@ register({
 
 register({
   name: "present_set_service",
+  title: "발표할 예배 바꾸기",
+  access: "change",
+  live: true,     // 발표 화면만 움직인다 — "changed" 없음, 읽기 전용 모드에서도 허용
+  remote: false,  // 예배 중 LLM이 화면을 넘기면 안 된다(설계 3.7.4)
   description: "발표 대상 서비스를 지정한다. 현재와 다르면 첫 슬라이드로 이동하고 발표 화면이 따라온다(같으면 유지). " +
     "편집기가 현재 예배를 발표 화면과 동기화하는 데 쓴다 — 새 예배를 열면 발표 화면·새로고침도 그 예배를 따라간다.",
   input_schema: {
@@ -73,6 +82,10 @@ register({
 
 register({
   name: "present_blackout",
+  title: "발표 화면 끄기·켜기",
+  access: "change",
+  live: true,     // 발표 화면만 움직인다 — "changed" 없음, 읽기 전용 모드에서도 허용
+  remote: false,  // 예배 중 LLM이 화면을 넘기면 안 된다(설계 3.7.4)
   description: "발표 화면을 검은 화면으로 전환/해제한다.",
   input_schema: {
     type: "object",
@@ -87,6 +100,10 @@ register({
 
 register({
   name: "present_reload",
+  title: "발표 화면 새로 고침",
+  access: "change",
+  live: true,     // 발표 화면만 움직인다 — "changed" 없음, 읽기 전용 모드에서도 허용
+  remote: false,  // 예배 중 LLM이 화면을 넘기면 안 된다(설계 3.7.4)
   description: "발표 화면에 콘텐츠 새로고침을 지시한다(편집 후 반영).",
   input_schema: { type: "object", properties: {} },
   handler: (_a, ctx) => emit(ctx.events, "reload", ctx),

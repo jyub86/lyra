@@ -70,8 +70,9 @@
 >   실측(실데이터 사본, 11-08~11-29 4주): 4/4 같음 · stdio MCP dry_run = 래퍼 dry_run.
 > - 테스트: `tests/mcp.test.js`(access 전수·역할·원격 목록 24/36/+관리 4 계약·스냅샷·자르기·읽기 전용(CLI 실제 실행 포함)·
 >   새 도구·stdio MCP), `tests/weekly.test.js`(회귀·dry_run 무쓰기·트랜잭션 원자성(트리거로 실패 주입)·스냅샷 30개·역할).
->   원격 목록 수가 설계 표(22/35)와 다른 이유: `content_status`가 이 브랜치에 없고 `list_fonts`는 아직 설치판 전용
->   (1단계에서 fonts.json 정적 서빙), 새 읽기 도구 4개(whoami·outline·get_slides·get_service_snapshots), 쓰기 +1(build_weekly_service).
+>   원격 목록 수가 설계 표(22/35)와 다른 이유: `content_status`·`list_fonts`는 아직 설치판 전용(local — 원본 폴더·
+>   심은 글꼴 목록을 본다. 1단계에서 클라우드판을 따로), 새 읽기 도구 4개(whoami·outline·get_slides·get_service_snapshots),
+>   쓰기 +1(build_weekly_service).
 
 > ⚠️ **v4.21 (클라우드 0단계: 런타임 분리 · rev · 실행 취소 재설계 · 발표 로컬 우선)** — 구현 기준(현행)
 > - 왜: Cloudflare(Workers + Durable Object SQLite + R2)로 옮길 준비. 설계서 7장 0단계.
@@ -262,6 +263,9 @@
 >   상태는 다섯으로 가른다: `ok` / `no-file`(원본 없음) / `pending`(원본은 있는데 미등록) /
 >   `failed`(이유 포함) / `no-table`. **표가 없는 것(null)과 비어 있는 것(0)을 구분**한다 —
 >   둘 다 "안 나온다"로 보이지만 고칠 곳이 전혀 다르다.
+>   도구 분류(v4.22): `content_status` = access **read** + local(원본 폴더를 본다 — 검토자도 볼 수 있다),
+>   `register_content` = access **admin** + local(force면 콘텐츠 표를 통째로 다시 채우는 관리 작업 — 편집자·자동화 불가).
+>   `check_environment` 제목은 "설치 상태 점검(외부 도구·콘텐츠)". 시험 `tests/content.test.js`(합성 원본).
 >   실측: 성경만 멀쩡하고 hymns.json이 깨진 상태로 띄우면 시작 로그가
 >   `⚠️ 찬송가 등록 실패 (hymns.json): JSON Parse error …`, 점검 창이 ✅성경/❌찬송가/⚠️교독문으로
 >   갈라 보여주고, 올바른 파일을 넣고 [지금 등록]을 누르면 **다시 켜지 않고** 645곡·137편 등록 +

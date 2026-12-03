@@ -1,19 +1,31 @@
 // Presentation-control tools (design §8-2). A single in-process "current
-// presentation" state. Writers emit on the bus; the WebSocket adapter relays
-// to presenter clients. Tools stay transport-agnostic.
+// presentation" state. Writers publish on the event bus; the WebSocket adapter
+// relays to presenter clients. Tools stay transport-agnostic.
+//
+// 발표 화면은 **로컬 우선**으로 움직인다(키를 누르면 먼저 화면을 넘기고 서버에 알린다).
+// 그래서 상태에 순서 번호를 붙여 내보낸다:
+//   seq    = 상태가 바뀔 때마다 +1. 발표 화면은 이미 본 것보다 낮은 seq를 버린다(늦게 온 에코).
+//   epoch  = 서버가 켜질 때마다 새로 정해지는 값. 바뀌면 서버가 재시작된 것 → seq를 처음부터 다시 본다.
+//   origin = 이 명령을 보낸 탭(x-lyra-client). 보낸 탭은 이미 넘겼으므로 에코로 다시 움직이지 않는다.
+//   nonce  = 보낸 쪽이 붙인 요청 번호(그대로 돌려준다 — 디버깅·추적용).
 import { register } from "./registry.js";
+import { ulid } from "../lib/ulid.js";
 
 // Module-level singleton: survives across tool calls within the server process.
-const current = { service_id: null, index: 0, blackout: false };
+export const EPOCH = ulid();
+const current = { service_id: null, index: 0, blackout: false, seq: 0, epoch: EPOCH };
 
-function emit(bus, action) {
-  bus.emit("present", { action, ...current });
+function emit(events, action, ctx, nonce) {
+  current.seq += 1;
+  events.publish("present", { action, ...current, origin: ctx?.origin ?? null, nonce: nonce ?? null });
   return { ok: true, ...current };
 }
 
+const nonceProp = { type: "integer", description: "보낸 쪽 요청 번호(에코에 그대로 실린다)" };
+
 register({
   name: "get_presentation_state",
-  description: "현재 발표 상태(서비스/슬라이드 인덱스/블랙아웃)를 반환한다.",
+  description: "현재 발표 상태(서비스/슬라이드 인덱스/블랙아웃 + seq·epoch)를 반환한다.",
   read: true,
   input_schema: { type: "object", properties: {} },
   handler: () => ({ ...current }),
@@ -21,20 +33,23 @@ register({
 
 register({
   name: "present_goto",
-  description: "발표 화면을 특정 슬라이드로 이동한다. page_index는 서비스 전체 슬라이드의 0-base 순번.",
+  description: "발표 화면을 특정 슬라이드로 이동한다. page_index는 서비스 전체 슬라이드의 0-base 순번. " +
+    "blackout을 주면 그 상태로 맞추고(생략 시 해제), 발표 화면이 서버 재시작 뒤 자기 위치를 되돌려줄 때 쓴다.",
   input_schema: {
     type: "object",
     properties: {
       page_index: { type: "integer", description: "전체 슬라이드 기준 0-base 인덱스" },
       service_id: { type: "string", description: "발표할 서비스(생략 시 현재 유지)" },
+      blackout: { type: "boolean", description: "블랙아웃 상태(생략 시 해제)" },
+      nonce: nonceProp,
     },
     required: ["page_index"],
   },
-  handler: ({ page_index, service_id }, { bus }) => {
+  handler: ({ page_index, service_id, blackout, nonce }, ctx) => {
     if (service_id) current.service_id = service_id;
     current.index = page_index;
-    current.blackout = false;
-    return emit(bus, "goto");
+    current.blackout = blackout === true;
+    return emit(ctx.events, "goto", ctx, nonce);
   },
 });
 
@@ -47,12 +62,12 @@ register({
     properties: { service_id: { type: "string" } },
     required: ["service_id"],
   },
-  handler: ({ service_id }, { bus }) => {
+  handler: ({ service_id }, ctx) => {
     if (service_id === current.service_id) return { ok: true, ...current };
     current.service_id = service_id;
     current.index = 0;
     current.blackout = false;
-    return emit(bus, "goto");
+    return emit(ctx.events, "goto", ctx);
   },
 });
 
@@ -61,12 +76,12 @@ register({
   description: "발표 화면을 검은 화면으로 전환/해제한다.",
   input_schema: {
     type: "object",
-    properties: { on: { type: "boolean", default: true } },
+    properties: { on: { type: "boolean", default: true }, nonce: nonceProp },
     required: ["on"],
   },
-  handler: ({ on }, { bus }) => {
+  handler: ({ on, nonce }, ctx) => {
     current.blackout = !!on;
-    return emit(bus, "blackout");
+    return emit(ctx.events, "blackout", ctx, nonce);
   },
 });
 
@@ -74,5 +89,5 @@ register({
   name: "present_reload",
   description: "발표 화면에 콘텐츠 새로고침을 지시한다(편집 후 반영).",
   input_schema: { type: "object", properties: {} },
-  handler: (_a, { bus }) => emit(bus, "reload"),
+  handler: (_a, ctx) => emit(ctx.events, "reload", ctx),
 });

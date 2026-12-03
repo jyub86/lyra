@@ -1,9 +1,8 @@
 -- Sunday Worship PPT — SQLite schema (design §4)
 -- Single local file DB. Content (bible/hymns/readings) + Service > Slide (flat) hierarchy.
 
--- DELETE 저널 모드 = 사이드카(-wal/-shm) 없이 단일 파일 유지 (getDb와 동일하게)
-PRAGMA journal_mode = DELETE;
-PRAGMA foreign_keys = ON;
+-- PRAGMA는 여기 두지 않는다 — 연결 설정은 런타임마다 다르다(bun: core/db/index.js의 getDb가
+-- journal_mode·busy_timeout·foreign_keys를 켠다). Durable Object의 sql.exec는 PRAGMA 대부분을 막는다.
 
 -- =====================================================================
 -- CONTENT: 성경 (Bible)
@@ -134,7 +133,9 @@ CREATE TABLE IF NOT EXISTS services (
   transition      TEXT DEFAULT 'none', -- 'none' | 'fade' | 'slide' (발표 전환 효과)
   tracks          TEXT,                -- JSON [{id,name,url,start_slide_id,end_slide_id,loop,volume}] — 사운드 트랙
   created_at      TEXT NOT NULL,
-  updated_at      TEXT NOT NULL
+  updated_at      TEXT NOT NULL,
+  rev             INTEGER NOT NULL DEFAULT 1, -- 예배 정보(제목·날짜·테마·전환·트랙) 버전. 쓰기마다 +1 (낙관적 잠금)
+  updated_by      TEXT                 -- 마지막으로 예배 정보를 고친 쪽(tab:<id> | cli | mcp)
 );
 
 -- v4: 슬라이드 = background + elements(요소 캔버스). 타입/typed-data 제거.
@@ -145,7 +146,11 @@ CREATE TABLE IF NOT EXISTS slides (
   background  TEXT,                    -- JSON (null = 테마 기본)
   elements    TEXT NOT NULL DEFAULT '[]', -- JSON 배열: text/shape/image + bible/hymn/reading 콘텐츠 요소
   transition  TEXT DEFAULT 'fade',
-  hidden      INTEGER NOT NULL DEFAULT 0  -- 1 = 발표에서 건너뜀(편집기엔 남김)
+  hidden      INTEGER NOT NULL DEFAULT 0, -- 1 = 발표에서 건너뜀(편집기엔 남김)
+  rev         INTEGER NOT NULL DEFAULT 1, -- 내용(background·elements·transition·hidden) 버전. 쓰기마다 +1.
+                                          -- 순서(position)만 밀리는 것은 내용 변경이 아니라 올리지 않는다.
+  updated_at  TEXT,
+  updated_by  TEXT                     -- 마지막으로 내용을 고친 쪽(tab:<id> | cli | mcp)
 );
 CREATE INDEX IF NOT EXISTS idx_slides_service ON slides(service_id, position);
 

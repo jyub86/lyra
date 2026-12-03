@@ -3,14 +3,10 @@
 import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
 import { nowIso, parseSlide } from "./_helpers.js";
-import { readFileSync, existsSync, statSync } from "node:fs";
-import { join, basename, normalize } from "node:path";
-import { saveUpload } from "../lib/uploads.js";
-import { DATA_DIR } from "../lib/paths.js";
+import { saveUpload, assetKey } from "../lib/uploads.js";
 
 const SHARE_FORMAT = "worship-service/v2";
-// 서버가 서빙하는 첨부 경로들(모두 data/ 하위). 내보내기 번들 대상.
-const ASSET_PREFIXES = ["/uploads/", "/render-cache/"];
+const baseName = (u) => String(u || "").split("/").pop();
 
 function slidesOf(db, serviceId) {
   return db.query("SELECT * FROM slides WHERE service_id = ? ORDER BY position").all(serviceId).map(parseSlide);
@@ -30,13 +26,9 @@ function toNfc(v) {
   return v;
 }
 
+// 서버가 서빙하는 첨부(/uploads/…, /render-cache/… — 저장소에 있는 파일)인가. 내보내기 번들 대상.
 function isAssetUrl(u) {
-  return typeof u === "string" && ASSET_PREFIXES.some((p) => u.startsWith(p));
-}
-// url(/uploads/… 또는 /render-cache/…) → 실제 파일 경로. 경로 이탈(..)은 차단.
-function assetFilePath(url) {
-  const full = normalize(join(DATA_DIR, url));
-  return full.startsWith(DATA_DIR) ? full : null;
+  return typeof u === "string" && assetKey(u) != null;
 }
 
 // 첨부 파일을 참조하는 곳: 요소 image/video url + 배경(image/video) url + 사운드 트랙 url.
@@ -289,7 +281,7 @@ register({
     },
     required: ["service_id"],
   },
-  handler: ({ service_id, assets = true }, { db }) => {
+  handler: async ({ service_id, assets = true }, { db, storage }) => {
     const s = db.query("SELECT * FROM services WHERE id = ?").get(service_id);
     if (!s) throw new Error(`unknown service: ${service_id}`);
     const full = slidesOf(db, service_id);
@@ -299,16 +291,17 @@ register({
     const tracks = tracksToPortable(parseTracks(s.tracks), full);
     // 참조된 첨부 파일 목록 — assets=false 여도 항상 알려준다. 배경 영상은 수십~수백 MB가
     // 되기도 해서(base64는 1.33배로 커진다) 넣을지 말지 부르는 쪽이 판단할 수 있어야 한다.
-    const refs = collectAssetUrls(slides, tracks).map((url) => {
-      const p = assetFilePath(url);
-      return { url, bytes: p && existsSync(p) ? statSync(p).size : null };
-    });
+    const refs = [];
+    for (const url of collectAssetUrls(slides, tracks)) {
+      const head = await storage.head(assetKey(url));
+      refs.push({ url, bytes: head ? head.size : null });
+    }
     // base64로 번들 (다른 머신에서도 이미지·영상·음악 유지). 같은 파일은 한 번만.
     const bundled = [];
     if (assets) {
       for (const { url } of refs) {
-        const p = assetFilePath(url);
-        if (p && existsSync(p)) bundled.push({ url, data_base64: readFileSync(p).toString("base64") });
+        const obj = await storage.get(assetKey(url));
+        if (obj) bundled.push({ url, data_base64: Buffer.from(await obj.arrayBuffer()).toString("base64") });
       }
     }
     return toNfc({
@@ -332,7 +325,7 @@ register({
     },
     required: ["payload"],
   },
-  handler: async ({ payload, title }, { db }) => {
+  handler: async ({ payload, title }, { db, storage, actor }) => {
     if (!payload || payload.format !== SHARE_FORMAT) {
       throw new Error(`unsupported format: ${payload?.format} (expected ${SHARE_FORMAT})`);
     }
@@ -340,7 +333,7 @@ register({
     const map = {};
     for (const a of payload.assets || []) {
       if (!a?.url || !a?.data_base64) continue;
-      const { url } = await saveUpload(basename(a.url), Buffer.from(a.data_base64, "base64"));
+      const { url } = await saveUpload(storage, baseName(a.url), Buffer.from(a.data_base64, "base64"));
       map[a.url] = url;
     }
     const slidesIn = Array.isArray(payload.slides) ? payload.slides : [];

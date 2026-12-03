@@ -32,6 +32,7 @@ function walk(dir, out = []) {
 }
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "get_library_dir",
   description: "지정된 PPT 라이브러리 폴더 경로와 색인된 파일 수를 반환한다.",
   read: true,
@@ -43,6 +44,7 @@ register({
 });
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "set_library_dir",
   description: "PPT 라이브러리 폴더(서버 절대경로)를 설정한다. 이후 index_library로 색인한다.",
   input_schema: {
@@ -58,6 +60,7 @@ register({
 });
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "index_library",
   description: "라이브러리 폴더를 재귀 탐색해 PPT/PDF를 색인한다(파일명+내용). 변경된 파일만 다시 추출한다.",
   input_schema: {
@@ -101,6 +104,7 @@ register({
 });
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "search_library",
   description: "색인된 라이브러리에서 파일명·내용을 부분 문자열로 검색한다. 결과에 매치 스니펫 포함.",
   read: true,
@@ -148,6 +152,7 @@ function filesUnder(db, dir) {
 }
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "list_library_files",
   description: "색인된 라이브러리에서 (선택한 폴더 dir 아래의) 변환 대상 PPT/PDF 목록과 캐시 여부를 반환한다. 미리 변환할 폴더 확인용.",
   read: true,
@@ -164,6 +169,7 @@ register({
 });
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "prerender_library",
   description: "라이브러리 PPT/PDF를 미리 이미지로 변환해 캐시한다 → 이후 가져오기가 즉시. dir(폴더) 지정 시 그 폴더 아래 전체, paths(파일 경로 배열) 지정 시 그 파일만, 둘 다 없으면 색인된 전체(오래 걸릴 수 있음). 이미 캐시된 신선한 파일은 건너뛴다.",
   input_schema: {

@@ -6,14 +6,12 @@
 //
 // 가사 형식은 "빈 줄 = 장 구분" 텍스트로 주고받는다 — 찬양 가사 복사·붙여넣기와 같은 형식이라
 // 사용자가 보는 것과 저장되는 것이 일치한다.
+//
+// songs.json은 저장소 어댑터의 "source/songs.json" 키로 읽고 쓴다(설치판 = data/source/songs.json).
 import { register } from "./registry.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { cleanTitle } from "../db/seed/import-songs.js";
-import { dataPath } from "../lib/paths.js";
 
-
-const SONGS_JSON = dataPath("source", "songs.json");
+const SONGS_JSON = "source/songs.json";
 
 // "빈 줄 = 장 구분" 텍스트 → [[줄,...], ...]
 export function parseLyrics(text) {
@@ -25,33 +23,33 @@ export function parseLyrics(text) {
 }
 const formatLyrics = (pages) => (pages || []).map((p) => p.join("\n")).join("\n\n");
 
-function readFile() {
-  if (!existsSync(SONGS_JSON)) {
+async function readFile(storage) {
+  const obj = await storage.get(SONGS_JSON);
+  if (!obj) {
     return { format: "lyra-songs/v1", note: "편집기에서 만든 가사 모음", songs: [], failed: [] };
   }
-  try { return JSON.parse(readFileSync(SONGS_JSON, "utf8")); }
+  try { return JSON.parse(await obj.text()); }
   catch { throw new Error("songs.json을 읽지 못했습니다(형식 오류). 파일을 확인해 주세요."); }
 }
-function writeFile(data) {
-  mkdirSync(dirname(SONGS_JSON), { recursive: true });
-  writeFileSync(SONGS_JSON, JSON.stringify(data, null, 2));
+async function writeFile(storage, data) {
+  await storage.put(SONGS_JSON, JSON.stringify(data, null, 2), { contentType: "application/json" });
 }
 
 // DB의 한 곡을 songs.json에서 찾는다. 제목이 유일한 연결고리라 정리된 제목으로 맞춘다
 // (파일의 title은 파일명 원본이라 cleanTitle을 거쳐야 DB 제목과 같아진다).
 const keyOf = (t) => cleanTitle(t).normalize("NFC");
 
-function syncFile(mutate) {
-  const data = readFile();
+async function syncFile(storage, mutate) {
+  const data = await readFile(storage);
   data.songs = Array.isArray(data.songs) ? data.songs : [];
   mutate(data);
-  writeFile(data);
+  await writeFile(storage, data);
 }
 
 // DB 한 곡 쓰기(있으면 갱신, 없으면 추가). pages는 정리 없이 **그대로** 저장한다 —
 // 사용자가 직접 손본 가사에 자동 정리를 또 걸면 의도가 뭉개진다.
 function writeSong(db, { song_id, title, pages, source = null, conf = null }) {
-  const insP = db.prepare("INSERT INTO song_pages (song_id,page_no,text) VALUES (?,?,?)");
+  const insP = db.query("INSERT INTO song_pages (song_id,page_no,text) VALUES (?,?,?)");
   let id = song_id;
   const tx = db.transaction(() => {
     if (id) {
@@ -87,7 +85,7 @@ register({
     },
     required: ["title", "lyrics"],
   },
-  handler: ({ song_id, title, lyrics }, { db }) => {
+  handler: async ({ song_id, title, lyrics }, { db, storage }) => {
     const name = String(title).trim().normalize("NFC");
     if (!name) throw new Error("제목이 필요합니다");
     const pages = parseLyrics(lyrics);
@@ -98,7 +96,7 @@ register({
     const id = writeSong(db, { song_id, title: name, pages, source: prev?.source ?? null, conf: prev?.conf ?? null });
 
     // 원본 파일도 맞춘다. 제목이 바뀌었으면 옛 제목으로 찾아 갱신한다.
-    syncFile((data) => {
+    await syncFile(storage, (data) => {
       const oldKey = prev ? keyOf(prev.title) : null;
       const hit = data.songs.find((s) => keyOf(s.title) === (oldKey ?? keyOf(name)));
       const body = {
@@ -122,7 +120,7 @@ register({
     properties: { song_id: { type: "integer" } },
     required: ["song_id"],
   },
-  handler: ({ song_id }, { db }) => {
+  handler: async ({ song_id }, { db, storage }) => {
     const s = db.query("SELECT title FROM songs WHERE id = ?").get(song_id);
     if (!s) throw new Error(`unknown song: ${song_id}`);
     const tx = db.transaction(() => {
@@ -132,7 +130,7 @@ register({
     });
     tx();
     const key = keyOf(s.title);
-    syncFile((data) => { data.songs = data.songs.filter((x) => keyOf(x.title) !== key); });
+    await syncFile(storage, (data) => { data.songs = data.songs.filter((x) => keyOf(x.title) !== key); });
     return { ok: true, title: s.title };
   },
 });

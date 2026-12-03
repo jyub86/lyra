@@ -3,9 +3,7 @@
 // PDF 빨강 추출은 core/lib/pdf-refs.js(pdf.js). 슬라이드 생성은 기존 성경 템플릿
 // (builtin-bible / add_bible_slides)을 재사용한다.
 import { register, execute } from "./registry.js";
-import { readFileSync } from "node:fs";
 import { parseBibleRefs } from "../lib/bible-ref.js";
-import { extractRefsFromPdf } from "../lib/pdf-refs.js";
 
 register({
   name: "parse_bible_refs",
@@ -23,12 +21,17 @@ register({
   name: "extract_bible_refs_from_pdf",
   description: "PDF(서버 경로)에서 빨강으로 표기된 성구를 추출해 참조 배열로 반환한다(슬라이드 생성 없이 조회만). 주 본문(제목의 요6:1-15 등)을 문맥으로 절만 있는 참조도 해석. 브라우저 업로드는 POST /api/bible-refs/extract.",
   read: true,
+  local: true,   // 서버 파일 경로를 읽는다 + pdf.js(Node 폴리필) — 로컬 전용
   input_schema: {
     type: "object",
     properties: { path: { type: "string", description: "서버의 PDF 파일 경로" } },
     required: ["path"],
   },
-  handler: async ({ path }) => await extractRefsFromPdf(readFileSync(path)),
+  handler: async ({ path }) => {
+    const { readFileSync } = await import("node:fs");
+    const { extractRefsFromPdf } = await import("../lib/pdf-refs.js");
+    return extractRefsFromPdf(readFileSync(path));
+  },
 });
 
 // 참조 배열/텍스트 → 성경 본문 슬라이드. 각 참조를 성경 템플릿(builtin-bible)으로

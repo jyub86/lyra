@@ -10,7 +10,8 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { loadTools, schemas, execute, get } from "../core/tools/registry.js";
+import "../core/runtime/local.js";   // 설치판 런타임(bun:sqlite + data/ + 이벤트 버스)을 먼저 꽂는다
+import { loadTools, schemas, execute, get, makeCtx } from "../core/tools/registry.js";
 
 // 접속 시 에이전트에게 전달되는 안내(요지). 자세한 가이드는 docs/AGENTS.md, 도구 표는 docs/tools.md.
 const INSTRUCTIONS = `Lyra는 주일예배 PPT를 만드는 Tool-First 서비스입니다. 아래 도구로 예배 덱을 제작/편집/발표하세요.
@@ -52,10 +53,11 @@ export async function buildMcpServer() {
       return { content: [{ type: "text", text: `unknown tool: ${name}` }], isError: true };
     }
     try {
-      const result = await execute(name, args ?? {});
+      const result = await execute(name, args ?? {}, makeCtx({ actor: "mcp" }));
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     } catch (e) {
-      return { content: [{ type: "text", text: `error: ${e.message}` }], isError: true };
+      const extra = e.code === "CONFLICT" ? ` ${JSON.stringify(e.conflict)}` : "";
+      return { content: [{ type: "text", text: `error: ${e.message}${extra}` }], isError: true };
     }
   });
 

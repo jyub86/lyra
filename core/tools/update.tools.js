@@ -102,6 +102,7 @@ function swapBinary(current, next, old) {
 }
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "check_update",
   description: "새 버전이 나왔는지 GitHub Releases에서 확인한다(내려받지는 않는다). " +
     "개발 모드(소스 실행)에서는 확인하지 않는다.",
@@ -134,6 +135,7 @@ register({
 });
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "apply_update",
   description: "새 버전을 내려받아 실행파일을 교체한다. 받은 파일은 릴리스의 checksums.txt와 " +
     "SHA256을 대조해 검증하며, 대조할 수 없으면 중단한다. 교체 후에는 Lyra를 다시 시작해야 한다. " +
@@ -193,6 +195,7 @@ export function cleanupOldBinary() {
 }
 
 register({
+  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
   name: "get_version",
   description: "지금 실행 중인 Lyra의 버전과 실행 방식(배포판/개발 모드)을 반환한다.",
   read: true,

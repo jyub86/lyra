@@ -16,9 +16,9 @@ export function extractRefrain(body) {
 }
 
 export function importHymns(db, data) {
-  const insH = db.prepare("INSERT OR REPLACE INTO hymns (number,title,category) VALUES (?,?,?)");
-  const insV = db.prepare("INSERT OR IGNORE INTO hymn_verses (hymn_number,verse_no,label,text) VALUES (?,?,?,?)");
-  const insF = db.prepare("INSERT INTO hymns_fts (title,text,number) VALUES (?,?,?)");
+  const insH = db.query("INSERT OR REPLACE INTO hymns (number,title,category) VALUES (?,?,?)");
+  const insV = db.query("INSERT OR IGNORE INTO hymn_verses (hymn_number,verse_no,label,text) VALUES (?,?,?,?)");
+  const insF = db.query("INSERT INTO hymns_fts (title,text,number) VALUES (?,?,?)");
 
   let verseCount = 0, refrainCount = 0;
   const tx = db.transaction(() => {

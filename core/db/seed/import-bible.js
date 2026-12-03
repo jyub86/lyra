@@ -5,10 +5,10 @@
 // Verse number is stored as the integer v1 (only ~11/31k are merged ranges).
 
 export function importBible(db, data) {
-  const insBook = db.prepare("INSERT OR REPLACE INTO bible_books (book_order,name,short_name,testament,chapter_count) VALUES (?,?,?,?,?)");
-  const insAlias = db.prepare("INSERT OR REPLACE INTO bible_aliases (alias,book_order) VALUES (?,?)");
-  const insVerse = db.prepare("INSERT OR IGNORE INTO bible_verses (book_order,chapter,verse,text) VALUES (?,?,?,?)");
-  const insFts = db.prepare("INSERT INTO bible_fts (text,book_order,chapter,verse) VALUES (?,?,?,?)");
+  const insBook = db.query("INSERT OR REPLACE INTO bible_books (book_order,name,short_name,testament,chapter_count) VALUES (?,?,?,?,?)");
+  const insAlias = db.query("INSERT OR REPLACE INTO bible_aliases (alias,book_order) VALUES (?,?)");
+  const insVerse = db.query("INSERT OR IGNORE INTO bible_verses (book_order,chapter,verse,text) VALUES (?,?,?,?)");
+  const insFts = db.query("INSERT INTO bible_fts (text,book_order,chapter,verse) VALUES (?,?,?,?)");
 
   let verseCount = 0;
   const tx = db.transaction(() => {

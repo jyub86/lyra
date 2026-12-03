@@ -2,6 +2,7 @@
 // 레지스트리에서 전체 도구 레퍼런스(docs/tools.md)를 생성한다. 도구 추가/변경 후 재실행:
 //   bun run scripts/gen-tools-md.js
 // 자동 생성이라 항상 코드와 일치(드리프트 없음). 개념·워크플로우 가이드는 docs/AGENTS.md.
+import "../core/runtime/local.js";
 import { loadTools, list } from "../core/tools/registry.js";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";

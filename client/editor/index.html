@@ -67,6 +67,7 @@
         <button id="new-service" class="menu-item">＋ 새 예배 순서</button>
         <button id="edit-service" class="menu-item">✎ 이름·날짜 수정</button>
         <button id="dup-service" class="menu-item">⧉ 복제(다른 이름으로)</button>
+        <button id="diag-btn" class="menu-item">🩺 상태 점검… <span class="mi-sub">콘텐츠 등록 · 외부 프로그램</span></button>
         <button id="del-service" class="menu-item danger">🗑 이 예배 삭제</button>
         <div class="menu-sep"></div>
         <div class="set-row" style="align-items:flex-start">다른 기기 접속
@@ -387,6 +388,33 @@
         </button>
       </div>
       <p class="muted ex-note">패키지는 예배 <b>전체</b>가 나갑니다 — 위의 대상 설정은 PDF·이미지에만 적용됩니다.</p>
+    </div>
+  </div>
+
+  <!-- 🩺 상태 점검 — 옮겨 간 PC에서 "왜 이것만 안 되지"를 한 화면에서 가린다. -->
+  <div id="diag-modal" class="modal-overlay" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <strong>🩺 상태 점검</strong>
+        <span class="spacer"></span>
+        <button id="diag-close" class="mini">닫기 ✕</button>
+      </div>
+      <p class="muted sound-hint">
+        성경·찬송가·교독문은 저작권 자료라 Lyra에 들어 있지 않습니다.
+        준비한 <b>bible.json · hymns.json · readings.json</b> 을 아래 폴더에 넣고 <b>지금 등록</b>을 누르세요
+        (Lyra를 다시 켜지 않아도 됩니다).
+      </p>
+      <div class="section-title">콘텐츠</div>
+      <div id="diag-where" class="muted hint"></div>
+      <div id="diag-content" class="diag-list">확인 중…</div>
+      <div class="sound-bar">
+        <button id="diag-register" class="mini accent">지금 등록</button>
+        <button id="diag-refresh" class="mini">다시 확인</button>
+        <span id="diag-status" class="muted"></span>
+      </div>
+      <div class="section-title">외부 프로그램 (없어도 나머지 기능은 그대로 동작합니다)</div>
+      <div id="diag-env" class="diag-list">확인 중…</div>
+      <div id="diag-platform" class="muted hint"></div>
     </div>
   </div>
 

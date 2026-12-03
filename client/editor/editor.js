@@ -2795,6 +2795,77 @@ function openSound() {
 }
 function closeSound() { stopTrackPreview(); $("sound-modal").hidden = true; }
 
+// ===== 🩺 상태 점검 (콘텐츠 등록 · 외부 프로그램) =====
+// 옮겨 간 PC에서 "성경은 되는데 찬송가만 안 나온다" 같은 일이 생겨도 알 방법이 없었다 —
+// 콘텐츠 자동 등록은 시작할 때 한 번뿐이고 실패는 검은 창에만 찍히는데, 그 창을 읽는
+// 사용자는 없다. 그래서 **무엇이 왜 안 됐는지**와 [지금 등록]을 한 화면에 둔다.
+const DIAG_UNIT = { "bible.json": "절", "hymns.json": "곡", "readings.json": "편", "songs.json": "곡" };
+const DIAG_NOTE = {
+  "no-file": "원본 파일이 없습니다 — 아래 폴더에 넣고 [지금 등록]",
+  pending: "원본은 있는데 아직 등록되지 않았습니다 — [지금 등록]",
+  failed: "원본을 읽지 못했습니다",
+  "no-table": "DB에 표가 없습니다",
+};
+// 외부 프로그램은 **없어도 되는 것**이라 경고색을 쓰지 않는다 — 대신 없으면 뭘 못 하는지 적는다.
+const DIAG_EXTERNALS = {
+  chrome: ["크롬", "PDF·이미지로 내보내기"],
+  libreoffice: ["LibreOffice", "PPT(.pptx/.ppt/.odp) 가져오기"],
+  pdftoppm: ["poppler", "PDF 가져오기 · 이미지 내보내기 가속"],
+  pdftotext: ["poppler (pdftotext)", "PPT 라이브러리 PDF 내용 검색"],
+  cwebp: ["cwebp", "내보낸 이미지 WebP 변환 (없으면 PNG)"],
+  ffmpeg: ["ffmpeg", "배경 영상 루프 굽기 · 내보내기용 대표 프레임"],
+};
+
+function diagRow(mark, name, note, bad) {
+  const row = elx("div", "diag-row" + (bad ? " bad" : ""));
+  row.append(elx("span", "dg-mark", mark), elx("span", "dg-name", name), elx("span", "dg-note", note || ""));
+  return row;
+}
+
+function diagContentRow(c) {
+  const unit = DIAG_UNIT[c.file] || "개";
+  if (c.state === "ok") return diagRow("✅", c.label, `${c.rows.toLocaleString()}${unit} 등록됨 · ${c.file}`);
+  if (c.optional && c.state === "no-file") return diagRow("–", c.label, `없어도 됩니다 · ${c.file}`);
+  const hard = c.state === "failed" || c.state === "no-table";
+  const why = DIAG_NOTE[c.state] || c.state;
+  return diagRow(hard ? "❌" : "⚠️", c.label, `${why}${c.error ? ` (${c.error})` : ""} · ${c.file}`, true);
+}
+
+async function renderDiag() {
+  const content = $("diag-content"), env = $("diag-env");
+  content.replaceChildren(elx("div", "muted", "확인 중…"));
+  env.replaceChildren();
+  try {
+    const r = await callTool("check_environment");
+    $("diag-where").textContent = `원본 폴더: ${r.content.source_dir}`;
+    $("diag-platform").textContent = `${r.platform} · Bun ${r.bun}`;
+    content.replaceChildren(...r.content.items.map(diagContentRow));
+    env.replaceChildren(...Object.entries(DIAG_EXTERNALS).map(([key, [name, use]]) =>
+      diagRow(r.externals[key] ? "✅" : "–", name, r.externals[key] ? use : `없음 — ${use} 못 함`)));
+    for (const [name, ok] of Object.entries(r.deps)) {
+      if (!ok) env.append(diagRow("❌", name, "모듈 없음 — Lyra 폴더에서 bun install", true));
+    }
+  } catch (e) {
+    content.replaceChildren(elx("div", "muted", e.message));
+  }
+}
+
+async function openDiag() { $("diag-modal").hidden = false; msg("diag-status", ""); await renderDiag(); }
+function closeDiag() { $("diag-modal").hidden = true; }
+
+// 파일을 나중에 넣은 경우 — 다시 켜지 않고 등록한다. 실패하면 이유를 그 자리에 보여준다.
+async function registerContentNow() {
+  msg("diag-status", "등록 중…");
+  try {
+    const { items } = await callTool("register_content");
+    const added = items.filter((i) => i.imported);
+    const failed = items.filter((i) => i.state === "failed");
+    if (failed.length) msg("diag-status", `${failed.map((f) => f.label).join("·")} 등록 실패`, true);
+    else msg("diag-status", added.length ? `${added.map((a) => a.label).join("·")} 등록 완료` : "새로 등록할 것이 없습니다");
+    await renderDiag();
+  } catch (e) { msg("diag-status", e.message, true); }
+}
+
 // ===== 찬양 가사 검색 (기존 PPT 모음에서 추출한 가사) =====
 // 곡을 고르면 **가사를 복사**해 준다 — 슬라이드는 만들지 않는다. 사용자가 이미 만들어 둔
 // 디자인 템플릿(＋추가)으로 넣는 게 낫기 때문. 복사 형식은 "빈 줄 = 장 구분"이라
@@ -3601,7 +3672,8 @@ document.addEventListener("keydown", (e) => {
   // 열려 있는 모달도 Esc로 닫는다(추가·템플릿·사운드·성구·라이브러리).
   for (const [id, close] of [["add-modal", closeAddSlide], ["tpl-modal", closeTemplates],
     ["sound-modal", closeSound], ["bibleref-modal", closeBibleRef], ["library-modal", closeLibrary],
-    ["bg-modal", closeBgPicker], ["song-modal", closeSongs], ["export-modal", closeExport]]) {
+    ["bg-modal", closeBgPicker], ["song-modal", closeSongs], ["export-modal", closeExport],
+    ["diag-modal", closeDiag]]) {
     if (!$(id)?.hidden) { close(); break; }
   }
 });
@@ -3832,6 +3904,12 @@ function init() {
   $("sound-add").onclick = () => $("sound-file").click();
   $("sound-file").onchange = (e) => { const f = e.target.files[0]; if (f) addTrackFile(f); e.target.value = ""; };
   $("sound-modal").addEventListener("pointerdown", (e) => { if (e.target === $("sound-modal")) closeSound(); });
+  // 상태 점검 모달
+  $("diag-btn").onclick = openDiag;
+  $("diag-close").onclick = closeDiag;
+  $("diag-refresh").onclick = renderDiag;
+  $("diag-register").onclick = registerContentNow;
+  $("diag-modal").addEventListener("pointerdown", (e) => { if (e.target === $("diag-modal")) closeDiag(); });
   // 찬양 가사 모달
   $("song-btn").onclick = openSongs;
   $("song-close").onclick = closeSongs;

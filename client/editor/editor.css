@@ -232,6 +232,16 @@ body.touch .slide-row .del { opacity: 1; }
 /* 순서/타일에서 사운드가 재생되는 슬라이드 표시 */
 .sound-mark { color: var(--accent); font-size: 11px; }
 
+/* 🩺 상태 점검 목록 — 한 줄에 "상태 · 이름 · 왜 필요한지/왜 안 되는지" */
+.diag-list { display: flex; flex-direction: column; gap: 6px; }
+.diag-row {
+  display: flex; gap: 8px; align-items: baseline; font-size: 12px;
+  padding: 7px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+}
+.diag-row.bad { border-color: #e06c75; }
+.diag-row .dg-name { font-weight: 700; white-space: nowrap; }
+.diag-row .dg-note { color: var(--muted); flex: 1; word-break: break-word; }
+
 /* 배경 고르기 모달 — 카드 하나를 누르면 선택한 슬라이드 전체에 그 배경이 깔린다 */
 .bg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
 .bg-grid > .muted { grid-column: 1 / -1; font-size: 12px; margin: 0; }

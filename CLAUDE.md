@@ -30,8 +30,8 @@
 
 > ⚠️ **v4.22 (클라우드 0단계 후속: MCP 준비)** — 구현 기준(현행)
 > - 왜: 클라우드에서는 CLI를 옮기지 않고 **원격 MCP**만 둔다(설계 3.7). 그 전에 설치판에서 미리 해 두면 원격 MCP가
->   "같은 함수를 다른 전송에 붙이기"가 되는 것들(설계 7.1 ①~⑧). 설치판 동작은 그대로 — CLI 회귀 67단계 중 차이는
->   새 도구 3개 이름뿐.
+>   "같은 함수를 다른 전송에 붙이기"가 되는 것들(설계 7.1 ①~⑨). 설치판 동작은 그대로 — CLI 회귀 67단계 중 차이는
+>   새 도구 이름뿐.
 > - **도구 `access`(필수)**: `read | add | change | admin | local`(`core/tools/access.js`). 필요 역할·MCP annotations·
 >   노출·읽기 전용 허용이 **전부 여기서 나온다**(어댑터에 도구별 표 없음). `title`(한국어 표시 이름)도 필수 —
 >   `register()`가 없으면 던진다. `read`는 access에서 정해지고 **local 도구만 직접 적는다**. `list_element_keys`는
@@ -54,9 +54,24 @@
 >   (업로드·가져오기)도 같은 규칙. MCP 목록에서도 빠진다.
 > - **결과에 서버 절대경로 없음**: 내보내기 결과는 저장소 키(`exports/…`)만. **CLI가 그 키의 실제 경로를 `path`로
 >   붙여** 보여 준다(예전 출력과 같은 자리). `export_slide_images`는 `dir` 대신 `key`(폴더 접두어).
-> - 테스트: `tests/mcp.test.js`(access 전수·역할·원격 목록 23/35/+관리 4 계약·스냅샷·자르기·읽기 전용(CLI 실제 실행 포함)·
->   새 도구·stdio MCP). 원격 목록 수가 설계 표(22/35)와 다른 이유: `content_status`가 이 브랜치에 없고 `list_fonts`는
->   아직 설치판 전용(1단계에서 fonts.json 정적 서빙), 새 도구 3개.
+> - **주보 조립 = Registry 도구 `build_weekly_service(spec, base_service_id?, title?, worship_part?, dry_run?)`**
+>   (`core/tools/weekly.tools.js`, access add). 예전 스크립트는 CLI를 70~110번 새 프로세스로 불렀고 중간 실패 시
+>   반쯤 만든 예배가 남았다 → 이제 Base를 읽어 **메모리에서** 최종 슬라이드 목록을 다 만든 뒤(편집·광고·찬송 가사
+>   +Base 디자인·영상 배경·교독문·성경·재정렬) **Base 스냅샷 + 새 예배를 한 트랜잭션**으로 쓴다(`writeService`).
+>   생성 블록은 `templateSlides()`(apply_template에서 뽑은 "저장 안 하는" 생성기)로, params는 콘텐츠 도구 스키마의
+>   기본값까지 그대로 — 예전 add_*_slides와 같은 분할. dry_run = 같은 계획, 쓰기 없음.
+>   광고 image는 **이미 올린 url**만(실제 실행에서 없으면 거절, dry_run은 경고). Base id = 인자 → 설정 `weekly_base_service_id`.
+>   `scripts/build-weekly-service.js`는 **얇은 래퍼**(로컬 이미지 upload_media → 도구 → 예전 출력 형식, `--json`).
+>   Base 백업은 `data/base-backups/*.json` 대신 **`service_snapshots` 표**(외래키 없음 — 예배를 지워도 남는다,
+>   예배마다 최근 30개, 넣은 순서 rowid로 정리) + `get_service_snapshots`(목록 / snapshot_id면 payload → import_service로 되살림).
+>   회귀: `tests/weekly-regression.js`가 **git 7732959의 예전 스크립트**(CLI 경로만 바꿔 꺼냄)와 새 도구를 같은 사본에서
+>   돌려 ① 예전 실제 실행 출력 줄 = dry_run 출력 줄 ② dry_run = 실제 실행 ③ 만들어진 예배가 슬라이드 하나하나까지 같은지 본다
+>   (개수·줄 번호만 출력). bun test는 합성 4주치(`tests/fixtures/weekly-fixture.js`), 실데이터는 `bun run test:weekly <사본> <spec…>`.
+>   실측(실데이터 사본, 11-08~11-29 4주): 4/4 같음 · stdio MCP dry_run = 래퍼 dry_run.
+> - 테스트: `tests/mcp.test.js`(access 전수·역할·원격 목록 24/36/+관리 4 계약·스냅샷·자르기·읽기 전용(CLI 실제 실행 포함)·
+>   새 도구·stdio MCP), `tests/weekly.test.js`(회귀·dry_run 무쓰기·트랜잭션 원자성(트리거로 실패 주입)·스냅샷 30개·역할).
+>   원격 목록 수가 설계 표(22/35)와 다른 이유: `content_status`가 이 브랜치에 없고 `list_fonts`는 아직 설치판 전용
+>   (1단계에서 fonts.json 정적 서빙), 새 읽기 도구 4개(whoami·outline·get_slides·get_service_snapshots), 쓰기 +1(build_weekly_service).
 
 > ⚠️ **v4.21 (클라우드 0단계: 런타임 분리 · rev · 실행 취소 재설계 · 발표 로컬 우선)** — 구현 기준(현행)
 > - 왜: Cloudflare(Workers + Durable Object SQLite + R2)로 옮길 준비. 설계서 7장 0단계.

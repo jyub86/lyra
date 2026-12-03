@@ -4,7 +4,7 @@
 > 개념 모델·연결 방법·워크플로우는 [AGENTS.md](./AGENTS.md) 참고.
 > 런타임에서 최신 스키마 확인: CLI `bun run cli schema <이름>`, MCP `tools/list`.
 
-총 **91개** 도구.
+총 **93개** 도구.
 
 ## 읽기 · 콘텐츠 검색 (LLM 그라운딩)
 
@@ -67,6 +67,29 @@ _(입력 없음)_
 |---|---|---|---|---|
 | `query` | string | ✔ |  |  |
 | `limit` | integer |  | `20` |  |
+
+## 주보 → 예배 (자동 조립)
+
+### `build_weekly_service` — 주보로 이번 주 예배 만들기  _(추가)_
+
+주보에서 읽은 스펙으로 그 주 예배 순서를 만든다. Base 예배를 본떠 순서 슬라이드의 글자(찬송·교독문·기도·헌금·성경봉독·찬양·말씀)를 바꾸고, 광고(교회소식)를 다시 짜고, 찬송 가사·교독문·성경 본문 슬라이드를 새로 만들어 Base 디자인을 입힌다. Base 스냅샷과 새 예배를 **한 번에** 쓴다(중간에 실패하면 아무것도 남지 않는다). dry_run=true면 쓰지 않고 바뀔 내용·장수·'손대지 않음' 목록만 돌려준다 — 먼저 dry_run으로 확인할 것. 광고 image는 이미 올린 url(/uploads/…)이다(설치판은 upload_media로 먼저 올린다). 주보 해석은 호출자가 한다 — 이 도구는 조립만 한다. 같은 날짜 예배가 이미 있는지는 list_services로 먼저 확인.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `spec` | object | ✔ |  | 주보 스펙 (예: scripts/spec.example.json 모양) |
+| `base_service_id` | string |  |  | 본뜰 Base 예배 id. 생략하면 설정 weekly_base_service_id |
+| `title` | string |  |  | 새 예배 제목(생략 시 '<날짜> 주일오전예배') |
+| `worship_part` | string |  | `"1부"` |  |
+| `dry_run` | boolean |  | `false` | true면 쓰지 않고 계획만 돌려준다 |
+
+### `get_service_snapshots` — 예배 스냅샷 보기  _(읽기)_
+
+예배 스냅샷(손대기 전에 떠 둔 사본) 목록을 최신순으로 돌려준다. build_weekly_service가 Base를 복제하기 전에 하나씩 뜬다(예배마다 최근 30개). snapshot_id를 주면 그 스냅샷의 payload(worship-service/v2)까지 준다 — import_service(payload)에 그대로 넘기면 그 시점의 예배가 새 예배로 되살아난다.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string |  |  | 이 예배의 스냅샷만(생략=전체) |
+| `snapshot_id` | string |  |  | 이 스냅샷 하나를 payload까지 |
 
 ## 예배(Service)
 

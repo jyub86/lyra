@@ -10,7 +10,7 @@
 import { register, get } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
 import { insertSlide } from "./slide.tools.js";
-import { touchService, serviceIdForSlide, parseSlide } from "./_helpers.js";
+import { touchService, parseSlide, writeSlide } from "./_helpers.js";
 import { BUILTIN_IDS, seedBuiltins, paramsFromTool } from "../templates/builtins.js";
 import { getBiblePassage, getHymn, getReading } from "../db/content.js";
 import { splitBible, splitHymn, splitReading, bibleAutoCapacity } from "../splitter.js";
@@ -232,7 +232,7 @@ register({
     },
     required: ["source_slide_id", "target_slide_ids"],
   },
-  handler: ({ source_slide_id, target_slide_ids, include_background, fields }, { db }) => {
+  handler: ({ source_slide_id, target_slide_ids, include_background, fields }, { db, actor }) => {
     const row = db.query("SELECT * FROM slides WHERE id = ?").get(source_slide_id);
     if (!row) throw new Error(`unknown slide: ${source_slide_id}`);
     const src = parseSlide(row);
@@ -250,9 +250,8 @@ register({
       styleByKey.set(key, style);
     });
 
-    const upd = db.query("UPDATE slides SET elements = ? WHERE id = ?");
-    const bgq = db.query("UPDATE slides SET background = ? WHERE id = ?");
     const services = new Set();
+    const revs = {};
     let changed = 0, matched = 0;
     const tx = db.transaction(() => {
       for (const id of target_slide_ids) {
@@ -268,16 +267,17 @@ register({
           matched += 1;
           return { ...e, ...style };
         });
-        upd.run(JSON.stringify(next), id);
-        if (include_background) bgq.run(src.background == null ? null : JSON.stringify(src.background), id);
+        const cols = { elements: JSON.stringify(next) };
+        if (include_background) cols.background = src.background == null ? null : JSON.stringify(src.background);
+        const w = writeSlide(db, id, cols, { actor });   // 한 문장으로 쓰고 rev +1
+        revs[id] = w.rev;
         changed += 1;
-        const sid = serviceIdForSlide(db, id);
-        if (sid) services.add(sid);
+        services.add(w.service_id);
       }
       for (const sid of services) touchService(db, sid);
     });
     tx();
-    return { ok: true, slides: changed, elements: matched };
+    return { ok: true, slides: changed, elements: matched, revs };
   },
 });
 
@@ -350,7 +350,7 @@ register({
     },
     required: ["template_id", "service_id"],
   },
-  handler: async ({ template_id, service_id, params, position, style }, { db }) => {
+  handler: async ({ template_id, service_id, params, position, style }, { db, actor }) => {
     const t = db.query("SELECT kind, spec, params_schema FROM templates WHERE id = ?").get(template_id);
     if (!t) throw new Error(`unknown template: ${template_id}`);
     if (!db.query("SELECT id FROM services WHERE id = ?").get(service_id)) throw new Error(`unknown service: ${service_id}`);
@@ -367,7 +367,7 @@ register({
     const ids = [];
     const tx = db.transaction(() => {
       let pos = position;
-      for (const s of toAdd) { ids.push(insertSlide(db, service_id, s, pos)); if (pos != null) pos += 1; }
+      for (const s of toAdd) { ids.push(insertSlide(db, service_id, s, pos, actor)); if (pos != null) pos += 1; }
       touchService(db, service_id);
     });
     tx();

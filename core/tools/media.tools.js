@@ -6,7 +6,7 @@
 import { register } from "./registry.js";
 import { saveUpload, assetKey } from "../lib/uploads.js";
 import { insertSlides } from "./slide.tools.js";
-import { serviceIdForSlide, touchService } from "./_helpers.js";
+import { touchService, writeSlide } from "./_helpers.js";
 import { ulid } from "../lib/ulid.js";
 
 // 로컬 전용: "/uploads/xxx.mp4"(서버 URL) 또는 절대 경로 → 실제 파일 경로. 경로 이탈(..)은 차단.
@@ -62,7 +62,7 @@ register({
     const { fileToSlidesFromPath } = await import("../lib/pdf-import.js");
     const slides = await fileToSlidesFromPath(path);
     // 페이지별 add_slide를 반복하지 않고 한 트랜잭션으로 일괄 삽입(이벤트도 import_pdf 1회만).
-    const slide_ids = insertSlides(ctx.db, service_id, slides, position);
+    const slide_ids = insertSlides(ctx.db, service_id, slides, position, ctx.actor);
     return { slide_ids };
   },
 });
@@ -84,23 +84,24 @@ register({
     },
     required: ["url"],
   },
-  handler: ({ slide_id, slide_ids, url, loop, muted, overlay_dim, playback_rate }, { db }) => {
+  handler: ({ slide_id, slide_ids, url, loop, muted, overlay_dim, playback_rate }, { db, actor }) => {
     const background = { type: "video", url, loop, muted, overlay_dim };
     if (playback_rate) background.playback_rate = playback_rate;
     const ids = [...new Set([...(slide_ids || []), ...(slide_id ? [slide_id] : [])])];
     if (!ids.length) throw new Error("slide_id 또는 slide_ids가 필요합니다");
-    const q = db.query("UPDATE slides SET background = ? WHERE id = ?");
     const services = new Set();
+    const revs = {};
     const tx = db.transaction(() => {
       for (const id of ids) {
-        if (q.run(JSON.stringify(background), id).changes === 0) throw new Error(`unknown slide: ${id}`);
-        const sid = serviceIdForSlide(db, id);
-        if (sid) services.add(sid);
+        const r = writeSlide(db, id, { background: JSON.stringify(background) }, { actor });
+        if (!r) throw new Error(`unknown slide: ${id}`);
+        revs[id] = r.rev;
+        services.add(r.service_id);
       }
       for (const sid of services) touchService(db, sid);
     });
     tx();
-    return { ok: true, background, count: ids.length };
+    return { ok: true, background, count: ids.length, revs };
   },
 });
 

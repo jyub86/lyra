@@ -1,8 +1,18 @@
 // 실행 취소 재설계 — 이 편집기가 바꾼 슬라이드만, rev가 그대로일 때만 되돌린다.
 // 서버 도구(restore_slides)와 편집기 기록 모듈(client/editor/history.js)을 실제 도구 호출로 함께 시험한다.
 import { test, expect, describe } from "bun:test";
+import { copyFileSync, mkdtempSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { setup, rejects } from "./_setup.js";
-import { createHistory } from "../client/editor/history.js";
+
+// client/editor/history.js는 실행파일에 "파일 자산"으로도 심긴다(core/assets.generated.js).
+// 같은 프로세스에서 그 파일을 모듈로 다시 import하면 Bun이 자산으로 캐시한 것을 돌려줘
+// named export가 사라진다(CLAUDE.md v4.20의 element-match와 같은 제약). 그래서 임시 사본을 불러온다.
+const histCopy = join(mkdtempSync(join(tmpdir(), "lyra-hist-")), "history.js");
+copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "../client/editor/history.js"), histCopy);
+const { createHistory } = await import(histCopy);
 
 const { as } = await setup();
 

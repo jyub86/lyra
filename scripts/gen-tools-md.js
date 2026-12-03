@@ -15,7 +15,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CATEGORIES = [
   ["읽기 · 콘텐츠 검색 (LLM 그라운딩)", ["list_bible_books", "get_bible_passage", "search_bible", "get_hymn", "search_hymn", "get_reading", "search_reading"]],
   ["예배(Service)", ["list_services", "get_service", "create_service", "update_service", "duplicate_service", "delete_service", "set_service_theme", "set_service_transition", "export_service", "import_service"]],
-  ["슬라이드(Slide)", ["add_slide", "update_slide", "set_slide_elements", "set_slide_background", "set_slide_hidden", "reorder_slides", "remove_slide", "set_service_slides"]],
+  ["슬라이드(Slide)", ["add_slide", "update_slide", "set_slide_elements", "set_slide_background", "set_slide_hidden", "reorder_slides", "remove_slide", "restore_slides", "set_service_slides"]],
   ["콘텐츠 슬라이드 생성 (고가치)", ["add_bible_slides", "add_hymn_slides", "add_reading_slides", "add_praise_slides", "add_announcement_slide"]],
   ["템플릿(Template)", ["list_templates", "get_template", "save_template", "apply_template", "update_template", "delete_template", "reset_templates"]],
   ["미디어 · 임포트", ["upload_media", "import_pdf", "set_video_background"]],

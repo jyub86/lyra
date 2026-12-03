@@ -28,6 +28,36 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.22 (클라우드 0단계 후속: MCP 준비)** — 구현 기준(현행)
+> - 왜: 클라우드에서는 CLI를 옮기지 않고 **원격 MCP**만 둔다(설계 3.7). 그 전에 설치판에서 미리 해 두면 원격 MCP가
+>   "같은 함수를 다른 전송에 붙이기"가 되는 것들(설계 7.1 ①~⑧). 설치판 동작은 그대로 — CLI 회귀 67단계 중 차이는
+>   새 도구 3개 이름뿐.
+> - **도구 `access`(필수)**: `read | add | change | admin | local`(`core/tools/access.js`). 필요 역할·MCP annotations·
+>   노출·읽기 전용 허용이 **전부 여기서 나온다**(어댑터에 도구별 표 없음). `title`(한국어 표시 이름)도 필수 —
+>   `register()`가 없으면 던진다. `read`는 access에서 정해지고 **local 도구만 직접 적는다**. `list_element_keys`는
+>   읽기인데 쓰기로 돼 있어 매번 "changed"를 냈다 → 고침. 내보내기(이미지·PDF·패키지)도 데이터를 안 바꾸므로 읽기.
+>   보조 표시 두 개: `live: true`(present_* — 발표 화면만 움직임: "changed" 없음, 읽기 전용에서도 허용),
+>   `remote: false`(원격 MCP 비노출: 발표 조작·base64 도구·`restore_slides`·`set_service_slides`).
+> - **`ctx.actor = {kind, id, role, via, client}`**: 역할 검사는 **`execute()` 한 곳**(`registry.refusal`).
+>   설치판 어댑터(HTTP·CLI·stdio MCP)는 `localActor(id, via)` = 관리자. `updated_by`는 `actorLabel(actor)` —
+>   설치판은 **예전 글자 그대로**(`tab:<id>`·`cli`·`mcp`·`http`, 실행 취소가 이걸로 내 변경을 찾는다), 원격 MCP 사용자는
+>   `이메일 (클라이언트)`. 예전처럼 문자열 actor를 줘도 받는다. actor가 없으면 로컬 런타임=관리자, **클라우드=익명(전부 거절)**.
+>   역할: reviewer(읽기) < automation(추가·수정) ≤ editor < admin(관리·local). 원격은 `mcpActor()`가 상한(기본 editor)을 씌운다.
+>   미구현(1·2단계): automation의 "remove_slide는 자기가 만든 예배만", `settings.mcp_max_role`, members 표.
+> - **`core/mcp-core.js`(SDK 무관)**: `listTools({role, surface})` = 이름순 + title + annotations,
+>   `callTool(name, args, ctx, {surface})` = 결과 텍스트 + **10만 자에서 자르고** outline·get_slides 안내.
+>   surface `stdio` = 설치판에서 쓸 수 있는 전부(예전과 같다), `remote` = local·`remote:false` 제외.
+>   목록 = 부를 수 있는 것(같은 `refusal()`로 거른다). stdio 어댑터(`adapters/mcp.js`)는 SDK에 잇기만 한다.
+> - **새 도구**: `whoami` · `get_service_outline`(장마다 id·rev·숨김·제목=가장 큰 글자·요소 종류·60자 미리보기·배경 종류)
+>   · `get_slides`(slide_ids 또는 offset/limit, 최대 100장, next_offset).
+> - **`LYRA_READONLY=1`**: 런타임 `readonly` → 읽기·발표 넘기기 외 `READONLY`(HTTP 403·CLI 2). HTTP 멀티파트 특례
+>   (업로드·가져오기)도 같은 규칙. MCP 목록에서도 빠진다.
+> - **결과에 서버 절대경로 없음**: 내보내기 결과는 저장소 키(`exports/…`)만. **CLI가 그 키의 실제 경로를 `path`로
+>   붙여** 보여 준다(예전 출력과 같은 자리). `export_slide_images`는 `dir` 대신 `key`(폴더 접두어).
+> - 테스트: `tests/mcp.test.js`(access 전수·역할·원격 목록 23/35/+관리 4 계약·스냅샷·자르기·읽기 전용(CLI 실제 실행 포함)·
+>   새 도구·stdio MCP). 원격 목록 수가 설계 표(22/35)와 다른 이유: `content_status`가 이 브랜치에 없고 `list_fonts`는
+>   아직 설치판 전용(1단계에서 fonts.json 정적 서빙), 새 도구 3개.
+
 > ⚠️ **v4.21 (클라우드 0단계: 런타임 분리 · rev · 실행 취소 재설계 · 발표 로컬 우선)** — 구현 기준(현행)
 > - 왜: Cloudflare(Workers + Durable Object SQLite + R2)로 옮길 준비. 설계서 7장 0단계.
 >   **설치판은 그대로 동작**해야 한다 — CLI 회귀(`tests/cli-regression.js`, 67단계)가 새 필드 외 차이 0.

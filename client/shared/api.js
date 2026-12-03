@@ -5,6 +5,13 @@
 // 각 탭이 자기가 만든 변경은 무시하고 남의 변경만 반영하게 한다(둘이서 동시 편집).
 export const CLIENT_ID = (crypto.randomUUID?.() || String(Math.random()).slice(2)) + "";
 
+// 낡은 버전(base_rev)으로 쓰려다 서버가 거절했을 때(409 CONFLICT) 부를 함수.
+// 편집기가 등록한다 → 최신 내용을 다시 불러오고 짧게 안내한다. 오류는 그대로 던지되
+// handled 표시를 붙여 각 호출부의 일반 오류 처리(빨간 메시지 등)와 겹치지 않게 한다.
+let conflictHandler = null;
+export function onConflict(fn) { conflictHandler = fn; }
+
+// 오류 객체에 서버가 준 code(INVALID_INPUT·CONFLICT·LOCAL_ONLY…)와 충돌 정보를 실어 던진다.
 export async function callTool(name, args = {}) {
   const res = await fetch(`/api/tools/${name}`, {
     method: "POST",
@@ -12,8 +19,24 @@ export async function callTool(name, args = {}) {
     body: JSON.stringify(args),
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error || `${name} failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(body.error || `${name} failed (${res.status})`);
+    err.code = body.code;
+    err.status = res.status;
+    err.conflict = body.conflict;
+    err.tool = name;
+    if (err.code === "CONFLICT" && conflictHandler) {
+      err.handled = true;
+      try { conflictHandler(err); } catch {}
+    }
+    throw err;
+  }
   return body;
+}
+
+// HTTP 페이지면 ws://, HTTPS(클라우드)면 wss:// — 하드코딩하면 HTTPS에서 연결이 막힌다.
+export function wsUrl(path) {
+  return `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${path}`;
 }
 
 export async function uploadFile(file) {

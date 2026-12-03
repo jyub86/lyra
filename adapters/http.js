@@ -5,18 +5,13 @@
 //
 // 이 파일은 **설치판(Bun) 서버의** HTTP 어댑터다. 멀티파트 특례 중 가져오기·내보내기 일부는
 // 네이티브 도우미(LibreOffice·poppler·크롬)를 부르므로 로컬 전용이다(아래 표시).
-import { loadTools, schemas, get, execute, makeCtx } from "../core/tools/registry.js";
+import { loadTools, execute, makeCtx } from "../core/tools/registry.js";
+import { json, errorJson, handleToolRoute } from "./http-tools.js";
 import { localActor } from "../core/tools/access.js";
 import { saveUpload } from "../core/lib/uploads.js";
 import { fileToSlides } from "../core/lib/pdf-import.js";
 import { extractRefsFromPdf } from "../core/lib/pdf-refs.js";
 import { insertSlides } from "../core/tools/slide.tools.js";
-
-// 도구 오류 → HTTP 상태. CONFLICT(낡은 base_rev)는 409로, 편집기가 다시 불러오고 안내한다.
-const STATUS = { INVALID_INPUT: 400, FORBIDDEN: 403, READONLY: 403, CONFLICT: 409, LOCAL_ONLY: 501 };
-function errorJson(e, fallback = 500) {
-  return json({ error: e.message, code: e.code, errors: e.errors, conflict: e.conflict }, STATUS[e.code] || fallback);
-}
 
 // 저장소 객체(get 결과)를 내려받기 응답으로. 본문은 스트리밍(통째로 메모리에 들지 않는다).
 function download(obj, contentType, filename, fallbackName, extra = {}) {
@@ -29,22 +24,6 @@ function download(obj, contentType, filename, fallbackName, extra = {}) {
       ...extra,
     },
   });
-}
-
-function json(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
-}
-
-// Query params are strings; try JSON for each (numbers/booleans), else keep string.
-function parseQuery(params) {
-  const out = {};
-  for (const [k, v] of params) {
-    try { out[k] = JSON.parse(v); } catch { out[k] = v; }
-  }
-  return out;
 }
 
 export async function handleApi(req, url) {
@@ -60,10 +39,6 @@ export async function handleApi(req, url) {
   // 아래 멀티파트 특례 중 쓰기는 execute()를 거치지 않는 곳이 있다 — 읽기 전용 모드를 여기서도 지킨다.
   const readonlyRefusal = () => (ctx().readonly
     ? json({ error: "읽기 전용 모드(LYRA_READONLY)라 쓸 수 없습니다", code: "READONLY" }, 403) : null);
-
-  if (url.pathname === "/api/tools" && req.method === "GET") {
-    return json(schemas());
-  }
 
   // Thin UI convenience: multipart file upload (avoids base64 through JSON).
   if (url.pathname === "/api/upload" && req.method === "POST") {
@@ -194,26 +169,6 @@ export async function handleApi(req, url) {
     }
   }
 
-  const m = url.pathname.match(/^\/api\/tools\/([A-Za-z0-9_]+)$/);
-  if (!m) return json({ error: "not found" }, 404);
-
-  const name = m[1];
-  const tool = get(name);
-  if (!tool) return json({ error: `unknown tool: ${name}` }, 404);
-
-  let args = {};
-  if (req.method === "GET") {
-    if (!tool.read) return json({ error: `${name} is a write tool; use POST` }, 405);
-    args = parseQuery(url.searchParams);
-  } else if (req.method === "POST") {
-    args = await req.json().catch(() => ({}));
-  } else {
-    return json({ error: "method not allowed" }, 405);
-  }
-
-  try {
-    return json(await execute(name, args, ctx()));
-  } catch (e) {
-    return errorJson(e);
-  }
+  // 도구 경로(/api/tools, /api/tools/:name) — 클라우드 DO와 같은 함수(adapters/http-tools.js).
+  return (await handleToolRoute(req, url, ctx)) ?? json({ error: "not found" }, 404);
 }

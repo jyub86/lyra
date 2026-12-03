@@ -15,7 +15,17 @@ const undoLog = createHistory(`tab:${CLIENT_ID}`);
 // 실행 취소 기록에 미리 알려 둔다.
 function callTool(name, args) {
   undoLog.noteCall(name, args);
-  return rawCallTool(name, args);
+  return rawCallTool(name, args).catch((e) => {
+    // 읽기 전용(설치판 LYRA_READONLY · 클라우드 미리보기) — 바꾼 내용이 저장되지 않았다는 건 분명히 알린다.
+    if (e.code === "READONLY") readonlyNotice();
+    throw e;
+  });
+}
+let readonlyShownAt = 0;
+function readonlyNotice() {
+  if (Date.now() - readonlyShownAt < 4000) return;   // 연달아 거절돼도 한 번만
+  readonlyShownAt = Date.now();
+  notice("👀 읽기 전용입니다 — 여기서 바꾼 내용은 저장되지 않습니다.");
 }
 // 슬라이드 id → 지금 편집기가 들고 있는 rev(낡은 버전으로 덮어쓰지 않도록 base_rev로 보낸다).
 const revOf = (id) => slides().find((s) => s.id === id)?.rev;
@@ -3956,6 +3966,8 @@ function init() {
   $("tpl-edit-save").onclick = saveTemplateEdit;
   $("tpl-edit-cancel").onclick = cancelTemplateEdit;
   loadServices();
+  // 읽기 전용이면(클라우드 미리보기 등) 처음에 한 번 알린다.
+  callTool("whoami").then((w) => { if (w?.readonly) readonlyNotice(); }).catch(() => {});
   loadTemplates();
   loadFonts();
   loadBackgrounds();

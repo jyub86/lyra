@@ -18,6 +18,7 @@
 //
 // 파일은 저장소 어댑터(ctx.storage)로만 읽고 쓴다 — 첨부는 "uploads/…", 결과물은 "exports/…".
 // (클라우드에서는 메모리 한도 때문에 zipSync 대신 스트리밍 zip이 필요하다 — 설계 1.3-7)
+// 서버 경로를 읽는 import_service_package는 설치판 전용 모듈 package-local.tools.js에 있다.
 import { register, execute } from "./registry.js";
 import { zipSync, unzipSync, strFromU8, strToU8 } from "fflate";
 import { assetKey } from "../lib/uploads.js";
@@ -104,29 +105,6 @@ function readPackage(bytes) {
   if (!meta) throw new Error(".lyra 안에 service.json이 없습니다");
   return { payload: JSON.parse(strFromU8(meta)), entries };
 }
-
-register({
-  name: "import_service_package",
-  title: "예배 패키지(.lyra) 파일 가져오기",
-  access: "local",
-  description: "예배 패키지(.lyra) 또는 예배 JSON 파일을 읽어 새 예배로 가져온다. " +
-    "첨부는 uploads에 같은 이름이 이미 있으면 재사용하고(디스크 절약), 패키지에 없으면 " +
-    "무엇이 빠졌는지 알려주되 나머지는 정상 가져온다.",
-  local: true,   // 서버의 임의 파일 경로를 읽는다(브라우저는 POST /api/import-service로 바이트를 보낸다)
-  input_schema: {
-    type: "object",
-    properties: {
-      path: { type: "string", description: "서버의 .lyra 또는 .json 파일 경로" },
-      title: { type: "string", description: "가져올 제목(생략 시 패키지 제목)" },
-    },
-    required: ["path"],
-  },
-  handler: async ({ path, title }, ctx) => {
-    const { existsSync, readFileSync } = await import("node:fs");
-    if (!existsSync(path)) throw new Error(`파일이 없습니다: ${path}`);
-    return importPackageBytes(new Uint8Array(readFileSync(path)), title, ctx);
-  },
-});
 
 // 업로드된 바이트에서 바로 가져오기(HTTP 멀티파트가 쓴다).
 export async function importPackageBytes(bytes, title, ctx) {

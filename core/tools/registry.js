@@ -126,8 +126,12 @@ export async function execute(name, args = {}, ctx = makeCtx()) {
 // adapters can ensure every tool module is imported before walking the registry.
 //
 // 모듈은 두 묶음이다.
-//   런타임 중립: 최상단 import가 런타임 중립 모듈뿐 — 어디서나 싣는다(일부 도구만 local: true).
-//   로컬 전용:  모듈 전체가 로컬 폴더·네이티브 도우미·OS에 기댄다 — runtime.local일 때만 싣는다.
+//   런타임 중립: 최상단 import가 런타임 중립 모듈뿐이고, 핸들러 안에서도 네이티브 모듈을 부르지 않는다 —
+//               어디서나 싣는다(설치판·클라우드 DO). 아래 목록.
+//   런타임 전용: 런타임이 runtime.loadRuntimeTools()로 직접 싣는다.
+//               설치판 = core/tools/local-tools.js(로컬 폴더·네이티브 도우미·OS),
+//               클라우드 = cloud/src/cloud.tools.js(같은 이름의 클라우드판 — content_status·list_fonts).
+//               Registry는 그 모듈 이름을 **모른다** — 그래야 클라우드 번들이 설치판 전용 모듈을 끌어오지 않는다.
 let _loaded = false;
 export async function loadTools() {
   if (_loaded) return;
@@ -150,18 +154,7 @@ export async function loadTools() {
     import("./snapshot.tools.js"),
     import("./weekly.tools.js"),     // 주보 조립 — service·template·snapshot 도구 모듈을 쓴다
   ]);
-  if (rt.local) {
-    // 문자열 그대로 import해야 bun build --compile이 실행파일에 담는다(변수 경로는 빠진다).
-    await Promise.all([
-      import("./library.tools.js"),   // 맥/PC 폴더 경로 색인
-      import("./export.tools.js"),    // 헤드리스 크롬
-      import("./system.tools.js"),    // OS 네트워크 주소·외부 도구 점검
-      import("./update.tools.js"),    // 실행파일 교체
-      // 실행파일에 심은 글꼴 목록(assets.generated.js — bun 번들러 전용 import)을 읽는다.
-      // 클라우드에서는 /fonts/fonts.json을 정적 자산으로 내려주면 된다(1단계).
-      import("./font.tools.js"),
-    ]);
-  }
+  if (typeof rt.loadRuntimeTools === "function") await rt.loadRuntimeTools();
   // built-in slide kinds are templates too — seed them now that content tools
   // (whose schemas define generator params) are registered.
   seedBuiltins(rt.db, get);

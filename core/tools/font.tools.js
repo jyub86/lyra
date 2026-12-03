@@ -8,7 +8,7 @@ import { ASSETS } from "../assets.generated.js";
 const MANIFEST = ASSETS.get("/fonts/fonts.json");
 
 register({
-  local: true,   // 로컬 전용 모듈(registry.loadTools 참고)
+  local: true,   // 설치판 전용 모듈(local-tools.js) — 클라우드는 cloud/src/cloud.tools.js의 같은 이름 도구
   name: "list_fonts",
   title: "글꼴 목록",
   access: "read",

@@ -16,7 +16,8 @@ export function setup() {
     const { createFsStorage } = await import("../core/runtime/storage-fs.js");
     const { createEventBus } = await import("../core/runtime/events.js");
     const db = openBunDb(join(dir, "test.db"));
-    const rt = setRuntime({ name: "test", local: true, db, storage: createFsStorage(dir), events: createEventBus() });
+    const { loadLocalTools } = await import("../core/tools/local-tools.js");
+    const rt = setRuntime({ name: "test", local: true, db, storage: createFsStorage(dir), events: createEventBus(), loadRuntimeTools: loadLocalTools });
     const reg = await import("../core/tools/registry.js");
     await reg.loadTools();
     // ctx(actor) 별로 도구를 부르는 짧은 함수 — 두 편집기(탭)를 흉내 낸다.

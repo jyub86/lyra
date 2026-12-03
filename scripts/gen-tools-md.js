@@ -14,6 +14,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // 카테고리(파일 구성과 동일) + 순서. 목록에 없는 도구는 "기타"로.
 const CATEGORIES = [
   ["읽기 · 콘텐츠 검색 (LLM 그라운딩)", ["list_bible_books", "get_bible_passage", "search_bible", "get_hymn", "search_hymn", "get_reading", "search_reading"]],
+  ["주보 → 예배 (자동 조립)", ["build_weekly_service", "get_service_snapshots"]],
   ["예배(Service)", ["list_services", "get_service", "get_service_outline", "get_slides", "create_service", "update_service", "duplicate_service", "delete_service", "set_service_theme", "set_service_transition", "export_service", "import_service"]],
   ["슬라이드(Slide)", ["add_slide", "update_slide", "set_slide_elements", "set_slide_background", "set_slide_hidden", "reorder_slides", "remove_slide", "restore_slides", "set_service_slides"]],
   ["콘텐츠 슬라이드 생성 (고가치)", ["add_bible_slides", "add_hymn_slides", "add_reading_slides", "add_praise_slides", "add_announcement_slide"]],

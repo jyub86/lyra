@@ -117,7 +117,7 @@ describe("이벤트 버스", () => {
 describe("로컬 전용 경계", () => {
   // 런타임 중립 도구 모듈의 **최상단 import**에는 Bun·Node·네이티브 도우미가 없어야 한다
   // (네이티브는 local 도구의 핸들러 안에서 동적 import). 클라우드에서도 그대로 실린다.
-  const PORTABLE = ["service", "slide", "content", "bible-ref", "search", "present", "media", "track", "template", "song", "package", "outline", "whoami"];
+  const PORTABLE = ["service", "slide", "content", "bible-ref", "search", "present", "media", "track", "template", "song", "package", "outline", "whoami", "snapshot", "weekly"];
   const FORBIDDEN = /^(node:|bun:|bun$)|\/(paths|ffmpeg|pdf-import|pdf-refs|poppler|webp|chrome|slide-export|render-cache|ppt-extract)\.js$|assets\.generated|\/db\/index\.js$/;
   const staticImports = (file) => [...readFileSync(file, "utf8").matchAll(/^import\s[^;]*?from\s+"([^"]+)"/gms)].map((m) => m[1]);
 

@@ -186,6 +186,24 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 
 -- =====================================================================
+-- 예배 스냅샷 — 주보 자동 조립(build_weekly_service) 전에 Base를 떠 둔다.
+-- payload = worship-service/v2(export_service, 첨부 제외 — 첨부는 uploads에 그대로 있다).
+-- import_service(payload)로 그대로 되살린다. 예배를 지워도 스냅샷은 남는다(외래키 없음 — 되살리기용).
+-- 예배마다 최근 30개만 남긴다(설계 3.7.6). 예전 data/base-backups/*.json 파일을 대신한다.
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS service_snapshots (
+  id         TEXT PRIMARY KEY,          -- ulid
+  service_id TEXT NOT NULL,             -- 뜬 예배
+  title      TEXT,                      -- 그때 제목(예배가 지워져도 알아보게)
+  slides     INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT,                      -- 예: "build_weekly_service 2026-11-29"
+  taken_at   TEXT NOT NULL,
+  taken_by   TEXT,                      -- updated_by와 같은 글자
+  payload    TEXT NOT NULL              -- JSON (worship-service/v2)
+);
+CREATE INDEX IF NOT EXISTS idx_snapshots_service ON service_snapshots(service_id, taken_at);
+
+-- =====================================================================
 -- PPT 라이브러리 인덱스 (파일별 추출 텍스트 캐시, mtime 증분 갱신)
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS library_index (

@@ -147,6 +147,8 @@ export async function loadTools() {
     import("./package.tools.js"),
     import("./outline.tools.js"),
     import("./whoami.tools.js"),
+    import("./snapshot.tools.js"),
+    import("./weekly.tools.js"),     // 주보 조립 — service·template·snapshot 도구 모듈을 쓴다
   ]);
   if (rt.local) {
     // 문자열 그대로 import해야 bun build --compile이 실행파일에 담는다(변수 경로는 빠진다).

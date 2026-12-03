@@ -25,14 +25,14 @@ const call = (actor, name, args = {}) => reg.execute(name, args, reg.makeCtx({ a
 // ── 설계 3.7.4 표(이 브랜치 기준). 원격 MCP에 무엇을 내놓는지의 계약이다 ───────────────
 const REMOTE_READ = [
   "get_bible_passage", "get_hymn", "get_presentation_state", "get_reading", "get_service", "get_service_outline",
-  "get_slides", "get_song", "get_song_text", "get_template", "list_backgrounds", "list_bible_books", "list_element_keys",
+  "get_service_snapshots", "get_slides", "get_song", "get_song_text", "get_template", "list_backgrounds", "list_bible_books", "list_element_keys",
   "list_services", "list_songs", "list_templates", "list_tracks", "parse_bible_refs", "search_bible", "search_hymn",
   "search_reading", "search_song", "whoami",
 ];
 const REMOTE_ADD = [
   "add_announcement_slide", "add_bible_ref_slides", "add_bible_slides", "add_element_to_slides", "add_hymn_slides",
   "add_praise_slides", "add_reading_slides", "add_slide", "add_song_slides", "add_track", "apply_template",
-  "create_service", "duplicate_service", "import_service", "save_background", "save_template",
+  "build_weekly_service", "create_service", "duplicate_service", "import_service", "save_background", "save_template",
 ];
 const REMOTE_CHANGE = [
   "copy_slide_style", "remove_background", "remove_elements", "remove_slide", "remove_track", "reorder_slides",
@@ -159,12 +159,12 @@ describe("mcp-core listTools (역할별 스냅샷)", () => {
     }
   });
 
-  test("원격: 검토자 = 읽기 23 · 자동화·편집자 = +쓰기 35 · 관리자 = +관리 4", () => {
+  test("원격: 검토자 = 읽기 24 · 자동화·편집자 = +쓰기 36 · 관리자 = +관리 4", () => {
     expect(names(remote("reviewer"))).toEqual(sorted(REMOTE_READ));
     expect(names(remote("automation"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE]));
     expect(names(remote("editor"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE]));
     expect(names(remote("admin"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE, ...ADMIN]));
-    expect([REMOTE_READ.length, REMOTE_ADD.length + REMOTE_CHANGE.length]).toEqual([23, 35]);
+    expect([REMOTE_READ.length, REMOTE_ADD.length + REMOTE_CHANGE.length]).toEqual([24, 36]);
     // 역할 상한(기본 편집자)을 씌우면 관리자도 관리 도구가 안 보인다
     expect(names(remote(core.mcpActor({ kind: "user", id: "a", role: "admin" }).role))).not.toContain("delete_service");
   });

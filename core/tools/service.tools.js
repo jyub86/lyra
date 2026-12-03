@@ -12,7 +12,7 @@ import { saveUpload, assetKey } from "../lib/uploads.js";
 const SHARE_FORMAT = "worship-service/v2";
 const baseName = (u) => String(u || "").split("/").pop();
 
-function slidesOf(db, serviceId) {
+export function slidesOf(db, serviceId) {
   return db.query("SELECT * FROM slides WHERE service_id = ? ORDER BY position").all(serviceId).map(parseSlide);
 }
 
@@ -48,7 +48,7 @@ function collectAssetUrls(slides, tracks = []) {
   return [...urls];
 }
 
-function parseTracks(raw) {
+export function parseTracks(raw) {
   if (!raw) return [];
   try { const t = JSON.parse(raw); return Array.isArray(t) ? t : []; } catch { return []; }
 }
@@ -213,9 +213,9 @@ function writeServiceRowOrIgnore(db, id, cols, baseRev, actor) {
   return writeServiceRow(db, id, cols, { baseRev, actor }).rev;
 }
 
-// Shared insert path for duplicate/import: write a service row + its slides.
+// Shared insert path for duplicate/import/build_weekly_service: write a service row + its slides.
 // meta.tracks 는 portable 형태(구간이 슬라이드 순번) — 새 슬라이드 id로 옮겨 저장한다.
-function writeService(db, meta, slides, actor = null) {
+export function writeService(db, meta, slides, actor = null) {
   const id = ulid();
   const ts = nowIso();
   const by = actorLabel(actor);

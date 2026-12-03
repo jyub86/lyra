@@ -151,3 +151,41 @@ describe("로컬 전용 경계", () => {
     expect(e.code).toBe("LOCAL_ONLY");
   });
 });
+
+describe("MCP 어댑터 (전송 무관)", () => {
+  // 클라우드에서는 같은 서버 객체를 Streamable HTTP에 붙인다 — 여기서는 메모리 전송으로 같은 경로를 시험한다.
+  const connect = async () => {
+    const { buildMcpServer } = await import("../adapters/mcp.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const server = await buildMcpServer({ actor: "mcp:test" });
+    const client = new Client({ name: "t", version: "1" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    return client;
+  };
+
+  test("Registry 스키마로 목록을 만들고 같은 실행 경로로 부른다(updated_by = actor)", async () => {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    expect(tools.length).toBe(reg.list().length);
+    const res = await client.callTool({ name: "create_service", arguments: { title: "mcp", date: "2030-01-01", worship_part: "1부" } });
+    const { service_id } = JSON.parse(res.content[0].text);
+    expect(db.get("SELECT updated_by FROM services WHERE id = ?", service_id).updated_by).toBe("mcp:test");
+  });
+
+  test("로컬 런타임이 아니면 로컬 전용 도구는 목록에서 빠지고 부를 수도 없다", async () => {
+    const { setRuntime } = await import("../core/runtime/index.js");
+    setRuntime({ ...rt, local: false, db: rt.db });
+    try {
+      const client = await connect();
+      const names = (await client.listTools()).tools.map((t) => t.name);
+      expect(names).not.toContain("make_loop_video");
+      expect(names).toContain("set_slide_elements");
+      const r = await client.callTool({ name: "make_loop_video", arguments: { url: "/uploads/x.mp4" } });
+      expect(r.isError).toBe(true);
+    } finally {
+      setRuntime(rt);
+    }
+  });
+});

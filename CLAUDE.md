@@ -60,7 +60,11 @@
 >   예배를 불러오면 이미지·글꼴을 미리 받아 두고 `/uploads`는 `immutable` 캐시 → 서버가 꺼진 뒤 처음 보는 이미지 장도 나온다
 >   (실측: 바이너리 종료 후 183장 이미지 정상, 다시 켜면 서버 위치가 발표 화면 위치로 복구). 휴대폰 리모컨은 예전처럼 서버 경유.
 > - WebSocket 주소는 `location.protocol`을 따른다(`wsUrl()` — https면 wss).
-> - 테스트: `bun run test`(33개 — 어댑터·경계·rev·restore_slides·편집기 기록), `bun run test:cli <데이터 사본> <out.json>`.
+> - **MCP는 런타임·전송 무관**(오너 결정: 클라우드에서도 원격 MCP로 유지, CLI는 로컬 전용): `buildMcpServer({actor})`가 지금
+>   꽂힌 런타임의 Registry 스키마로 목록을 만들고 같은 `execute(ctx)`로 부른다. 로컬 런타임+stdio는 `import.meta.main`에서만.
+>   그 런타임에서 못 쓰는 로컬 전용 도구는 목록에서 빠진다. 클라우드는 같은 서버 객체를 Streamable HTTP에 붙이면 된다.
+> - 테스트: `bun run test`(35개 — 어댑터·경계·MCP(메모리 전송)·rev·restore_slides·편집기 기록), `bun run test:cli <데이터 사본> <out.json>`.
+>   ⚠️ `client/editor/history.js`는 파일 자산으로도 심겨 있어 테스트에서는 **임시 사본**을 import한다(element-match와 같은 Bun 제약).
 > - 남은 것(1단계 이후): 발표 세션 분리(편집기에서 예배를 열면 `present_set_service`가 발표를 옮기는 문제는 그대로),
 >   OPFS 오프라인 준비, media 표·보관 규칙, 트랙 도구 base_rev.
 

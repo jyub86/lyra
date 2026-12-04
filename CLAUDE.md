@@ -28,6 +28,29 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.24 (클라우드 2단계 ①: 발표 세션 분리 · 접속자 표시)** — 구현 기준(현행)
+> - **발표 = ▶ 발표로 시작하는 세션**(설계 3.4). 새 도구 `present_start(service_id, page_index?)` — 발표할 예배가 바뀌는 곳은 여기뿐.
+>   같은 예배로 다시 시작하면 **위치를 지키고 알림도 없다**(발표 창을 하나 더 열어도 1장으로 안 돌아간다), 다른 예배면 첫 장부터
+>   새 세션(`session_id`·`started_by`=actorLabel·`started_at`). `present_goto`에 다른 service_id를 주면 새 세션.
+>   `present_set_service`는 **예전 이름**(스크립트 호환 — 같은 예배면 위치 유지)으로 남겼다.
+> - **편집기는 예배를 열 때 발표를 건드리지 않는다**: `selectService`의 `present_set_service` 호출을 없앴다(예전엔 여러 곳에서 편집하면
+>   발표 화면이 엉뚱한 예배로 넘어갔다). ▶ 발표는 `/presenter/?start=<id>`를 열고, **발표 화면이 스스로** `present_start`를 부른 뒤
+>   `history.replaceState`로 주소에서 지운다(새로 고쳐도 세션을 다시 시작하지 않게). 다른 예배를 발표 중이면 먼저 확인창.
+>   목록 행 더블클릭(그 장 발표)도 다른 예배면 확인 후 `present_start`. 회귀 테스트 `tests/present.test.js`가 소스에서 이걸 지킨다.
+> - **발표 상태 저장소 `ctx.present = {load, save}`**: 설치판 = 프로세스 메모리(`memoryPresentStore`, 예전과 같다),
+>   클라우드 DO = SQLite `present_state` 표(행 1개, `cloud/src/do-runtime.js` `createPresentStore`). DO가 Hibernation으로 메모리에서
+>   내려가면 모듈 변수가 사라져 epoch가 바뀐 것처럼 보이고, 발표 화면이 휴대폰 리모컨 명령을 "재시작"으로 읽어 자기 위치로 덮어쓴다
+>   → 저장해 둔다(넘길 때마다 행 쓰기 1). 실측: wrangler dev를 껐다 켜도 epoch·seq·세션 그대로.
+> - **접속자 표시**(설계 3.3, 소프트 — 잠그지 않는다): `core/lib/presence.js`(런타임 중립 — 설치판 `adapters/ws.js`·클라우드 DO 공용).
+>   편집기 → `{type:"presence", tab, service_id, slide_id, editing, device}`(바뀔 때만, 1.5초 주기 확인),
+>   서버 → `{type:"presence", list:[{tab, who, device, service_id, slide_id, editing, at}]}`. **who는 서버가 붙인다**(클라우드 = Access
+>   이메일·봇, 설치판 = null → 기기 이름). 1KB 넘는 메시지·모양이 틀린 id·발표 화면이 보낸 것은 버린다. DO는 소켓 attachment에
+>   두므로 행 쓰기가 없다. 편집기: 상단바 `#presence`(같은 예배를 보는 사람), 목록 썸네일 `.peer-mark`(✎=편집 중),
+>   지금 장을 남이 고치는 중이면 캔버스 위 `#peer-note`. 덮어쓰기는 여전히 rev가 막는다. 휴대폰(≤767px)은 상단바 표시 숨김.
+> - **FTS 행 쓰기 = 색인한 행당 1(확정)**: 배포판 이전(2026-12-04)에서 Cloudflare 분석이 이전 장부와 맞았다.
+> - 테스트: `bun run test` 109개, CLI 회귀 67단계 차이 = `present_start` 이름 + 발표 결과의 세션 필드뿐,
+>   `cloud/test/e2e-local.js` 53개(세션·DO 저장·접속자 표시·위조 who 무시·잘못된 메시지 무시 포함).
+
 > ⚠️ **v4.23 (클라우드 1단계: 미리보기 — Worker + 교회 DO + R2 + 원격 MCP, 읽기 전용)** — 구현 기준(현행)
 > - 위치: **`cloud/`**(자기 package.json·wrangler.jsonc). 설치판 코드는 그대로 — CLI 회귀 67단계 차이 0, `bun run test` 101개.
 >   사용법·측정값·배포 체크리스트는 `cloud/README.md`.

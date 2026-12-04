@@ -34,6 +34,10 @@
 //   subscribe(topic, fn)         → unsubscribe()
 //   주제: "changed"(내용 바뀜 → 편집기·발표 새로고침), "present"(발표 상태)
 //
+// ── present (선택) ──────────────────────────────────────────────────────────────
+//   발표 상태 저장소 { load() → state|null, save(state) } (present.tools.js). 없으면 프로세스 메모리
+//   (설치판 — 서버를 다시 켜면 epoch가 바뀐다). 클라우드 DO는 SQLite 표에 둔다(Hibernation 뒤에도 이어지게).
+//
 // ── readonly 플래그 ─────────────────────────────────────────────────────────────
 //   runtime.readonly === true 면 registry.execute()가 읽기(read)·발표(live) 외 도구를 READONLY로 거절한다.
 //   설치판은 LYRA_READONLY 환경변수로 켠다(core/runtime/local.js).

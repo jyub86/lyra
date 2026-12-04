@@ -3,7 +3,7 @@
 import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fakeDoStorage } from "./_fake-do.js";
-import { createDoDb, createR2Storage } from "../src/do-runtime.js";
+import { createDoDb, createR2Storage, createPresentStore, DO_SQL } from "../src/do-runtime.js";
 import { MEMBERS_SQL, resolveActor, upsertMembers, NotMember } from "../src/members.js";
 import { migrate } from "../../core/db/migrate.js";
 
@@ -86,5 +86,20 @@ describe("R2 저장소 어댑터", () => {
     expect((await st.list({ prefix: "uploads/" })).objects.map((o) => o.key)).toEqual(["uploads/abc.png"]);
     await expect(st.put("../x", "a")).rejects.toThrow();
     expect(st.localPath).toBeUndefined();   // 네이티브 도우미 없음
+  });
+});
+
+describe("발표 상태 저장소(DO SQLite)", () => {
+  test("저장하면 다른 객체(= Hibernation 뒤 새로 만든 DO)가 같은 값을 읽는다 · 한 행만 쓴다", () => {
+    const st = fakeDoStorage();
+    const db = createDoDb(st);
+    db.exec(DO_SQL);
+    const a = createPresentStore(db);
+    expect(a.load()).toBeNull();
+    a.save({ service_id: "S", index: 3, seq: 5, epoch: "E1" });
+    a.save({ service_id: "S", index: 4, seq: 6, epoch: "E1" });
+    const b = createPresentStore(createDoDb(st));
+    expect(b.load()).toEqual({ service_id: "S", index: 4, seq: 6, epoch: "E1" });
+    expect(db.get("SELECT COUNT(*) AS c FROM present_state").c).toBe(1);
   });
 });

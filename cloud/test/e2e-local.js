@@ -155,9 +155,46 @@ const go = await api("editor@example.org", "present_goto", { service_id: biggest
 await Bun.sleep(300);
 check("present_goto(읽기 전용에서도 허용 — 발표 넘기기) → 두 화면에 전달",
   go.status === 200 && ed.msgs.some((m) => m.index === 3 && m.nonce === 42) && pr.msgs.some((m) => m.index === 3 && m.nonce === 42), `${go.status}`);
+// 발표 세션(설계 3.4): ▶ 발표 = present_start. 같은 예배로 다시 시작하면 위치를 지키고, 누가 시작했는지 남는다.
+const others = svcs.body.map((s) => s.id).filter((id) => id !== biggest);
+const st1 = await api("editor@example.org", "present_start", { service_id: biggest });
+check("present_start(같은 예배) → 위치 유지 · 세션 그대로", st1.status === 200 && st1.body.index === 3 && st1.body.service_id === biggest, `${st1.status} index=${st1.body.index}`);
+if (others.length) {
+  const st2 = await api("admin@example.org", "present_start", { service_id: others[0] });
+  await Bun.sleep(300);
+  check("present_start(다른 예배) → 새 세션 · 첫 장 · 시작한 사람",
+    st2.status === 200 && st2.body.index === 0 && st2.body.session_id !== st1.body.session_id && st2.body.started_by === "admin@example.org"
+      && pr.msgs.some((m) => m.action === "start" && m.started_by === "admin@example.org"), `${st2.status} by=${st2.body.started_by}`);
+}
+const ps = await api("reviewer@example.org", "get_presentation_state");
+check("발표 상태는 DO SQLite에 남는다(epoch 유지)", ps.body.epoch === go.body.epoch && ps.body.seq >= go.body.seq, `seq ${go.body.seq}→${ps.body.seq}`);
+const rs = await api("reviewer@example.org", "present_start", { service_id: biggest });
+check("검토자는 발표 시작 불가(FORBIDDEN)", rs.status === 403 && rs.body.code === "FORBIDDEN", `${rs.status} ${rs.body.code}`);
+
+// 접속자 표시(설계 3.3): 편집기가 보낸 값에 서버가 신원(Access 이메일)을 붙여 다른 편집기에 알린다.
+const ed2 = await open("editor", "editor@example.org");
+await Bun.sleep(300);
+check("WS 편집기 접속 → 접속자 목록 수신", ed2.msgs.some((m) => m.type === "presence" && Array.isArray(m.list)));
+ed2.ws.send(JSON.stringify({ type: "presence", tab: "tab-e2e", service_id: biggest, slide_id: "01ABCDEF", editing: true, device: "Mac", who: "spoof@example.org" }));
+await Bun.sleep(300);
+const seen = ed.msgs.filter((m) => m.type === "presence").at(-1)?.list?.find((p) => p.tab === "tab-e2e");
+check("접속자 표시 → 다른 편집기에 전달 · who는 서버가 붙인다(보낸 값 무시)",
+  seen?.who === "editor@example.org" && seen?.editing === true && seen?.slide_id === "01ABCDEF", JSON.stringify({ who: seen?.who, editing: seen?.editing }));
+const before = ed.msgs.length;
+ed2.ws.send(JSON.stringify({ type: "presence", tab: "bad tab!" }));
+ed2.ws.send("x".repeat(5000));
+pr.ws.send(JSON.stringify({ type: "presence", tab: "from-presenter" }));
+await Bun.sleep(300);
+check("모양이 틀린 접속자 메시지·발표 화면 메시지는 버린다", ed.msgs.length === before, `${ed.msgs.length - before}개 더 받음`);
+ed2.ws.close();
+await Bun.sleep(300);
+const gone = ed.msgs.filter((m) => m.type === "presence").at(-1)?.list ?? [];
+check("편집기 닫힘 → 목록에서 빠진다", !gone.some((p) => p.tab === "tab-e2e"), `${gone.length}명`);
+
 pr.ws.close();
 await Bun.sleep(2200);
-check("발표 화면 닫힘 → 1.5초 뒤 live=false", ed.msgs.at(-1)?.live === false, JSON.stringify(ed.msgs.at(-1)?.live));
+const lastPresent = ed.msgs.filter((m) => m.type === "present").at(-1);
+check("발표 화면 닫힘 → 1.5초 뒤 live=false", lastPresent?.live === false, JSON.stringify(lastPresent?.live));
 ed.ws.close();
 const nws = await fetch(`${BASE}/ws?role=editor`, { headers: { upgrade: "websocket", connection: "upgrade", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13", ...as("stranger@example.org") } });
 check("WS 멤버 아님 → 403", nws.status === 403, String(nws.status));

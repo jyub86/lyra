@@ -72,6 +72,7 @@ export function makeCtx(extra = {}) {
   const rt = getRuntime();
   const ctx = {
     db: rt.db, storage: rt.storage, events: rt.events, local: !!rt.local, readonly: !!rt.readonly,
+    present: rt.present ?? null,   // 발표 상태 저장소(present.tools.js) — 없으면 프로세스 메모리
     actor: null, origin: null, ...extra,
   };
   ctx.actor = toActor(ctx.actor, { local: ctx.local });

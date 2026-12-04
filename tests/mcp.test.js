@@ -31,7 +31,7 @@ const REMOTE_READ = [
 ];
 const REMOTE_ADD = [
   "add_announcement_slide", "add_bible_ref_slides", "add_bible_slides", "add_element_to_slides", "add_hymn_slides",
-  "add_praise_slides", "add_reading_slides", "add_slide", "add_song_slides", "add_track", "apply_template",
+  "add_image_slides", "add_praise_slides", "add_reading_slides", "add_slide", "add_song_slides", "add_track", "apply_template",
   "build_weekly_service", "create_service", "duplicate_service", "import_service", "save_background", "save_template",
 ];
 const REMOTE_CHANGE = [
@@ -159,12 +159,12 @@ describe("mcp-core listTools (역할별 스냅샷)", () => {
     }
   });
 
-  test("원격: 검토자 = 읽기 24 · 자동화·편집자 = +쓰기 36 · 관리자 = +관리 4", () => {
+  test("원격: 검토자 = 읽기 24 · 자동화·편집자 = +쓰기 37 · 관리자 = +관리 4", () => {
     expect(names(remote("reviewer"))).toEqual(sorted(REMOTE_READ));
     expect(names(remote("automation"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE]));
     expect(names(remote("editor"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE]));
     expect(names(remote("admin"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE, ...ADMIN]));
-    expect([REMOTE_READ.length, REMOTE_ADD.length + REMOTE_CHANGE.length]).toEqual([24, 36]);
+    expect([REMOTE_READ.length, REMOTE_ADD.length + REMOTE_CHANGE.length]).toEqual([24, 37]);
     // 역할 상한(기본 편집자)을 씌우면 관리자도 관리 도구가 안 보인다
     expect(names(remote(core.mcpActor({ kind: "user", id: "a", role: "admin" }).role))).not.toContain("delete_service");
   });

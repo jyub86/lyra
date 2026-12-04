@@ -32,13 +32,18 @@ const EXTRA = [
 // 원본은 **core/lib/element-match.js 하나뿐**이고 이 사본은 생성물이다(직접 고치지 말 것).
 // Bun 번들러가 같은 파일을 "모듈"이자 "임베드 자산"으로 동시에 다룰 수 없어서 사본이 필요하다.
 // 이 스크립트는 빌드와 `bun run dev` 앞에서 항상 돌므로 사본이 낡을 틈이 없다.
+// 같은 이유로 주보 성구 추출(pdf-refs-core.js + bible-ref.js)도 사본을 둔다 — 클라우드 편집기는 브라우저의
+// pdf.js로 같은 규칙을 돌린다(설계 3.5: 서버에는 pdf.js·poppler가 없다).
+const SHARED_COPIES = ["element-match.js", "pdf-refs-core.js", "bible-ref.js"];
 function syncSharedRule() {
-  const src = join(ROOT, "core/lib/element-match.js");
-  const dst = join(ROOT, "client/shared/element-match.js");
-  const body = readFileSync(src, "utf8");
-  const head = "// ⚠️ 자동 생성 — core/lib/element-match.js 의 사본입니다. 원본을 고치세요.\n";
-  const next = head + body;
-  if (!existsSync(dst) || readFileSync(dst, "utf8") !== next) writeFileSync(dst, next);
+  for (const name of SHARED_COPIES) {
+    const src = join(ROOT, "core/lib", name);
+    const dst = join(ROOT, "client/shared", name);
+    const body = readFileSync(src, "utf8");
+    const head = `// ⚠️ 자동 생성 — core/lib/${name} 의 사본입니다. 원본을 고치세요.\n`;
+    const next = head + body;
+    if (!existsSync(dst) || readFileSync(dst, "utf8") !== next) writeFileSync(dst, next);
+  }
 }
 syncSharedRule();
 

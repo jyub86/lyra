@@ -30,6 +30,27 @@ for (const [src, dst] of TREES) {
   cpSync(from, join(OUT, dst), { recursive: true, filter: (p) => !SKIP.test(p.slice(from.length)) });
 }
 copyFileSync(join(ROOT, "client/editor/index.html"), join(OUT, "index.html"));
+
+// 브라우저가 쓰는 라이브러리(설계 3.5 — 클라우드 서버에는 pdf.js·poppler가 없다): node_modules에서 그대로 복사.
+//   /vendor/pdfjs/  PDF 가져오기·주보 성구 추출·이미지 내보내기(client/shared/pdf-browser.js) — 처음 쓸 때만 내려받는다
+//   /vendor/fflate.js  .lyra 풀기·이미지 zip 만들기(편집기)
+// 버전은 루트 package.json이 정한다(설치판과 같은 pdf.js — 성구 추출 결과가 같아야 한다).
+const NM = join(ROOT, "node_modules");
+const VENDOR = [
+  ["pdfjs-dist/build/pdf.min.mjs", "vendor/pdfjs/pdf.min.mjs"],
+  ["pdfjs-dist/build/pdf.worker.min.mjs", "vendor/pdfjs/pdf.worker.min.mjs"],
+  ["pdfjs-dist/cmaps", "vendor/pdfjs/cmaps"],
+  ["pdfjs-dist/standard_fonts", "vendor/pdfjs/standard_fonts"],
+  ["pdfjs-dist/wasm", "vendor/pdfjs/wasm"],
+  ["pdfjs-dist/LICENSE", "vendor/pdfjs/LICENSE"],
+  ["fflate/esm/browser.js", "vendor/fflate.js"],
+];
+for (const [src, dst] of VENDOR) {
+  const from = join(NM, src);
+  if (!existsSync(from)) throw new Error(`없음: node_modules/${src} — 저장소 루트에서 bun install`);
+  mkdirSync(dirname(join(OUT, dst)), { recursive: true });
+  cpSync(from, join(OUT, dst), { recursive: true });
+}
 const walk = (d) => {
   for (const n of readdirSync(d)) {
     const p = join(d, n);

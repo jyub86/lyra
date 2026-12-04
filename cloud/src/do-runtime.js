@@ -105,12 +105,19 @@ function checkKey(key) {
   return k;
 }
 
-export function createR2Storage(bucket) {
+// onPut(key, {size, name}) — uploads/ 아래에 쓸 때마다 부른다(교회 DO가 media 표에 등록한다).
+export function createR2Storage(bucket, { onPut } = {}) {
   return {
     kind: "r2",
-    async put(key, data, { contentType } = {}) {
+    // 이름 = sha256(core/lib/uploads.js saveUpload가 본다). 같은 파일은 한 번만 저장된다.
+    contentAddressed: true,
+    async put(key, data, { contentType, sha256, name } = {}) {
       const k = checkKey(key);
-      const obj = await bucket.put(toR2(k), data, { httpMetadata: { contentType: contentType || mediaContentType(k) } });
+      const obj = await bucket.put(toR2(k), data, {
+        httpMetadata: { contentType: contentType || mediaContentType(k) },
+        ...(sha256 ? { sha256 } : {}),   // R2가 받은 내용의 sha256을 확인한다
+      });
+      if (onPut && k.startsWith("uploads/")) await onPut(k.slice(8), { size: obj.size, name: name ?? null, verified: sha256 ? "sha256" : null });
       return { key: k, size: obj.size };
     },
     async get(key, { range } = {}) {

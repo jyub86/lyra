@@ -1,4 +1,4 @@
-# Lyra 클라우드 — 1단계(클라우드 미리보기, 읽기 전용)
+# Lyra 클라우드 — 1단계(미리보기, 읽기 전용) · 2단계(편집 경로 준비 중)
 
 설치판(Bun 실행파일)과 **같은 Tool Registry·도구 코드**를 Cloudflare 위에서 돌린다. 설계는 `lyra-cloud-design.md` 2·3·7·8.1장.
 
@@ -30,12 +30,19 @@
 | `src/members.js` | `members`·`service_principals` 표, 역할 결정 |
 | `src/mcp.js` | 원격 MCP(`createMcpHandler` + `core/mcp-core.js`) |
 | `src/migrate-do.js` | 이전 도구가 부르는 DO 쪽 적재·확인 끝점 |
-| `src/cloud.tools.js` | 클라우드판 `content_status`·`list_fonts` |
+| `src/cloud.tools.js` | 클라우드판 `content_status`·`list_fonts`·`get_video_poster` + `create_upload`·`finish_upload`·`cancel_upload` |
+| `src/uploads.js` | media·upload_sessions 표, 올리기 주소(presigned/relay)·마치기·확인 |
+| `src/sigv4.js` | presigned URL(SigV4, WebCrypto만) |
+| `src/media-scan.js` | 옛 파일 media 행 만들기 · CRC32 채우기(DO 알람) |
+| `src/exports-do.js` · `src/exports-worker.js` | 내보내기: 1회용 토큰 · .lyra 매니페스트(DO) / PDF(Browser Run)·.lyra 스트리밍(Worker) |
+| `src/zip-stream.js` | 무압축 zip을 길이를 미리 알고 흘려 쓰기(FixedLengthStream) |
 | `migrate/migrate.js` | 이전 도구(오너의 맥에서 실행) |
 | `scripts/build-assets.js` | `client/`·`themes/`·`data/fonts` → `public/`(복사만) |
 | `scripts/deploy-config.js` | 주소를 넣은 배포 설정(`.wrangler.deploy.jsonc`, git 제외) |
 | `test/*.test.js` | 단위 시험(루트 `bun run test`에 같이 돈다) |
-| `test/e2e-local.js` | 1단계 완료 기준 45개 — `wrangler dev`에 대고 |
+| `test/e2e-local.js` | 1단계 완료 기준 53개 — `wrangler dev`(읽기 전용)에 대고 |
+| `test/e2e-write.js` | 2단계 쓰기 경로 27개 — `bun run dev:write`에 대고(합성 데이터) |
+| `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기 12개 |
 | `test/cpu-bench.mjs` | Worker·DO의 요청당 CPU를 V8(Node)에서 잰다 |
 
 ## 로컬에서 돌리기
@@ -112,10 +119,10 @@ npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8787/mcp --transport 
 비밀값은 `npx wrangler secret put`으로만: `ACCESS_TEAM_DOMAIN`(https://<팀>.cloudflareaccess.com), `ACCESS_AUD`(편집기 앱·/mcp 앱 AUD를 쉼표로),
 `LYRA_MIGRATE_TOKEN`(이전이 끝나면 `wrangler secret delete`). 순서는 PR 본문의 체크리스트를 따른다 — **Access 보호를 확인하기 전에는 실데이터를 올리지 않는다.**
 
-## 아직 아닌 것(2단계 이후)
+## 아직 아닌 것
 
-- 쓰기 도구·업로드 링크(`create_upload`/`finish_upload`)·편집기 실행 취소의 actor(지금은 `tab:<id>`로 내 변경을 찾는다 — 클라우드에선 이메일).
-- 멀티파트 특례(업로드·PDF 가져오기·내보내기)는 501. Browser Run 내보내기, 영상 정리 Cron.
+- 원격 MCP 쓰기(2단계 ③), 설치판 읽기 전용·되돌리기(④), 영상 정리 Cron(4단계).
+- 편집기 실행 취소의 actor — 지금은 `tab:<id>`로 내 변경을 찾는다(클라우드 HTTP actor는 이메일이라 3단계에서 맞춘다).
 - 예전(2025년판) MCP 클라이언트는 무상태라 `client` 이름을 못 남긴다(2026-07-28판은 요청마다 실어 와서 남는다).
 
 ## 발표 세션 · 접속자 표시(2단계 1번)
@@ -132,3 +139,62 @@ npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8787/mcp --transport 
   (보낸 쪽이 적은 `who`는 버린다). 상단바에 같은 예배를 보는 사람, 슬라이드 목록에 그 사람이 고른 장(✎ = 편집 중),
   지금 장을 남이 고치는 중이면 캔버스 위에 한 줄 안내. 덮어쓰기는 여전히 rev(`base_rev`)가 막는다.
   메시지는 행 쓰기가 없다(attachment는 메모리·Hibernation 직렬화). 휴대폰(≤767px)에서는 상단바 표시를 숨긴다.
+
+## 편집 경로 — 업로드 · 가져오기 · 내보내기(2단계 2번)
+
+서버(Worker·DO)에는 ffmpeg·LibreOffice·poppler·크롬이 없다(설계 3.5). 그래서 **바이트는 브라우저와 R2 사이에서만** 오가고,
+DO는 판단·기록만 한다. 편집기는 `whoami.local`로 클라우드인지 알고 같은 버튼이 다른 길을 탄다(`client/shared/api.js` `isCloud()`).
+
+| 기능 | 설치판 | 클라우드 |
+|---|---|---|
+| 파일 올리기 | `/api/upload`(멀티파트) | 브라우저가 sha256·CRC32 → `create_upload` → **R2에 바로 PUT** → `finish_upload` (`client/shared/cloud-media.js`) |
+| 영상 | 그대로 | **H.264 MP4만**(MP4 상자에서 코덱을 읽는다 — HEVC·WebM은 이유와 함께 거절) · 가운데 프레임을 JPEG로 떠서 대표 프레임으로 |
+| PDF·이미지 → 슬라이드 | poppler + cwebp | **pdf.js**가 쪽마다 2560px WebP(품질 90 — 설치판과 같은 값) → `add_image_slides` |
+| PPT(.pptx) | LibreOffice | "PowerPoint에서 PDF로 저장해서" 안내(설치판에서는 그대로) |
+| 주보 성구 추출 | Node pdf.js + poppler | 브라우저 pdf.js — **같은 규칙 파일**(`core/lib/pdf-refs-core.js`, `client/shared`에 생성 사본) |
+| PDF 내보내기 | 헤드리스 크롬 | **Browser Run**(`env.BROWSER.quickAction("pdf")`)이 `/export` 화면을 굽는다 |
+| 이미지 내보내기 | 크롬 → pdftoppm → cwebp | Browser Run PDF(번호 없이) → 브라우저 pdf.js가 장마다 WebP → zip |
+| .lyra 내보내기 | 서버가 zip을 굽는다 | DO 매니페스트 + Worker가 R2 본문을 **그대로 이어** 흘린다(무압축 zip, CRC32는 미리 계산) |
+| .lyra·예전 JSON 가져오기 | 서버가 푼다 | 브라우저가 풀어 첨부를 올리고(같은 파일은 건너뜀) `import_service(url_map)` |
+| 루프 영상 굽기 · PPT 라이브러리 · 상태 점검 · 업데이트 | 됨 | 설치판 전용(메뉴를 감추거나 누르면 이유를 말한다) |
+
+**올리기 주소 두 가지**(`src/uploads.js` — 클라이언트 코드는 같다):
+- `presigned`(설계 기본안): `R2_ACCOUNT_ID`·`R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`(R2 API 토큰, 버킷 하나 Object Read & Write)가 있으면
+  `<계정>.r2.cloudflarestorage.com`으로 바로. 버킷 **CORS**가 필요하다(AllowedOrigins = 편집기 주소, Methods PUT, Headers content-type,
+  **ExposeHeaders ETag**(멀티파트 조각)). R2가 전체 sha256을 확인하지 않으므로 `verified='client'`.
+- `relay`: `LYRA_UPLOAD_SECRET`만 있으면 같은 주소의 `/api/upload-relay?d=…&sig=…`(HMAC 서명·15분)로 올리고 Worker가 본문을 **버퍼링 없이**
+  R2 바인딩에 흘린다. 한 번에 올리는 파일은 `put({sha256})`로 **R2가 sha256을 확인**한다(`verified='sha256'`). CORS·API 토큰이 필요 없다.
+  요청 본문 한도(무료 100MB) 때문에 95MiB를 넘으면 50MiB 조각 멀티파트(두 방식 공통). wrangler dev는 이 방식으로 시험한다.
+
+**media 표**(설계 4.9): 올릴 때 이름·크기·길이·해상도·코덱·CRC32·대표 프레임을 적는다. 1단계에서 옮긴 파일은 DO가 처음 깰 때
+알람(`src/media-scan.js`)이 R2 목록으로 행을 만들고 CRC32를 채운다 — 실데이터 사본 588개 · 210MB에서 행 쓰기 약 1,180(한 번),
+알람 한 번에 16MB까지(네이티브 `zlib.crc32`, M1에서 64MB 3~4ms). 그 사이 .lyra 내보내기는 `409 MEDIA_PENDING`(편집기가 기다렸다 다시 묻는다).
+
+**Browser Run이 Access를 지나는 법**: 내보내기를 누르면 Worker가 DO에서 **1회용 토큰**(예배 하나 · 3분 · 해시만 저장)을 받아
+`setExtraHTTPHeaders`로 `CF-Access-Client-Id/Secret`(내보내기 전용 서비스 토큰) + `x-lyra-export-token`을 싣는다. 그 브라우저의 요청은
+DO가 멤버 표가 아니라 토큰으로 판단해 **그 예배의 `get_service`·`get_video_poster`만** 들어준다. 끝나면 토큰을 지운다.
+대표 프레임이 없는 옛 영상은 내보내기 직전에 **편집기 브라우저가 떠서 올린다**(Browser Run은 영상을 풀지 않는다).
+
+```sh
+# 쓰기 경로 시험(로컬, 합성 데이터) — 배포판은 읽기 전용 그대로
+cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write     # LYRA_READONLY 0 · relay 업로드 · 내보내기 우회
+bun run cloud/migrate/migrate.js members --url http://127.0.0.1:8787 --state <작업 폴더> --file cloud/test/dev-members.json
+bun run cloud/test/e2e-write.js --big     # 27개(100MiB 멀티파트 포함)
+bun run cloud/test/e2e-editor.js          # 12개(구글 크롬 + ffmpeg 필요)
+```
+
+실측(로컬 wrangler dev, M1 Max):
+
+| 항목 | 값 |
+|---|---|
+| PDF 내보내기 3장(로컬 크롬이 Browser Run 대신) | 첫 실행 13초(크롬 기동) · 이후 1.0~1.3초 · 브라우저 시간 726ms |
+| .lyra 스트리밍(실데이터 사본에서 첨부가 가장 큰 예배: 73개 · 98.5MB) | 0.48초 · `unzip -t` 오류 없음 · 첨부 sha256 73/73 일치 |
+| 100MiB 멀티파트(relay, 50MiB 조각 2개) | 1.1~1.4초 · 받은 파일 sha256 일치 |
+| 옛 파일 media 행·CRC32(588개 · 210MB) | 알람 여러 번 · 2초 간격 · 행 쓰기 ≈ 1,180(한 번만) |
+
+**배포 전에 오너가 할 일**(돈이 들거나 대시보드에서 눌러야 하는 것 — 이 PR은 배포판을 바꾸지 않는다):
+1. 업로드 방식 고르기: relay(`wrangler secret put LYRA_UPLOAD_SECRET` 하나) 또는 presigned(R2 API 토큰 + 버킷 CORS).
+2. PDF·이미지 내보내기: Access 서비스 토큰 하나(이름 예: `lyra-export`)를 만들고 편집기 Access 앱 정책에 **Service Auth**로 추가 →
+   `wrangler secret put LYRA_EXPORT_CLIENT_ID`·`LYRA_EXPORT_CLIENT_SECRET`. Browser Run은 무료 플랜 하루 10분 · 10초에 1번(넘으면 편집기가
+   "오늘 한도" 안내).
+3. 스테이징(별도 Worker·DO·버킷·Access 앱)에서 Browser Run이 Access를 실제로 지나는지 한 번 확인 — 로컬에서는 Access가 없어 확인할 수 없다.

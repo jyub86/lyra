@@ -10,6 +10,7 @@ import { findPoppler } from "./poppler.js";
 import { getCachedImages, putCachedImages, isCached } from "./render-cache.js";
 import { pngBuffersToWebp } from "./webp.js";
 import { dataPath } from "./paths.js";
+import { imageSlide } from "./image-slide.js";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
 const OFFICE_EXT = new Set([".pptx", ".ppt", ".odp", ".key", ".pdfx"]); // presentation docs LibreOffice can read
@@ -153,12 +154,6 @@ async function officeToPdf(filename, bytes) {
   }
 }
 
-function imageSlide(url) {
-  return {
-    background: { type: "color", value: "#000000" },
-    elements: [{ type: "image", x: 0, y: 0, w: 1, h: 1, fit: "contain", url }],
-  };
-}
 
 // PDF 바이트 → 페이지별 PNG 버퍼 배열(순서대로). 저장/캐시 결정은 호출자 몫.
 async function pdfBytesToPngBuffers(bytes) {

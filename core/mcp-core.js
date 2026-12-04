@@ -36,8 +36,8 @@ function probeCtx({ role, local, readonly }) {
 }
 
 // 원격 MCP용 actor — 역할 상한을 씌운다(관리자라도 MCP로는 관리 도구를 못 부른다. 기본 = 편집자).
-export function mcpActor({ kind, id, role, client = null }, { maxRole = "editor" } = {}) {
-  return { kind, id, role: capRole(role, maxRole), via: "mcp", client };
+export function mcpActor({ kind, id, role, client = null, expires_on }, { maxRole = "editor" } = {}) {
+  return { kind, id, role: capRole(role, maxRole), via: "mcp", client, ...(expires_on ? { expires_on } : {}) };
 }
 
 // tools/list — 이름순 고정(사양 권고: 결정적 순서 → 클라이언트·프롬프트 캐시 적중).

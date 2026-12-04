@@ -3,4 +3,4 @@ public/
 dist/
 .wrangler/
 .dev.vars
-.wrangler.deploy.jsonc
+.wrangler.*.jsonc

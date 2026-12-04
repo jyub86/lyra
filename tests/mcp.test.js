@@ -143,6 +143,58 @@ describe("actor · 역할 검사 (execute 한 곳)", () => {
   });
 });
 
+describe("자동화 역할 — 자기가 만든 예배에서만 장을 지운다 (설계 3.7.3)", () => {
+  const bot = { kind: "bot", id: "bot:weekly-bulletin", role: "automation", via: "mcp", client: "claude-code" };
+  const otherBot = { kind: "bot", id: "bot:other", role: "automation", via: "mcp", client: null };
+
+  test("created_by = 주체(경로·클라이언트 없이) — create_service · duplicate_service · import_service", async () => {
+    const { service_id } = await call(bot, "create_service", { title: "zz 봇", date: "2030-02-01", worship_part: "1부" });
+    expect(db.get("SELECT created_by, updated_by FROM services WHERE id = ?", service_id))
+      .toEqual({ created_by: "bot:weekly-bulletin", updated_by: "bot:weekly-bulletin (claude-code)" });
+    const dup = await call(user("editor"), "duplicate_service", { service_id });
+    expect(db.get("SELECT created_by FROM services WHERE id = ?", dup.service_id).created_by).toBe("kim@example.org");
+    const { service_id: local } = await call("tab:T9", "create_service", { title: "zz 탭", date: "2030-02-01", worship_part: "1부" });
+    expect(db.get("SELECT created_by FROM services WHERE id = ?", local).created_by).toBe("tab:T9");
+    for (const id of [service_id, dup.service_id, local]) await call(null, "delete_service", { service_id: id });
+  });
+
+  test("봇: 자기 예배는 지우고, 남의 예배(사람·다른 봇·예전 행)는 FORBIDDEN — 편집자는 그대로", async () => {
+    const own = (await call(bot, "create_service", { title: "zz 봇 것", date: "2030-02-02", worship_part: "1부" })).service_id;
+    const theirs = (await call(user("editor"), "create_service", { title: "zz 사람 것", date: "2030-02-02", worship_part: "1부" })).service_id;
+    const s1 = (await call(bot, "add_slide", { service_id: own, elements: [] })).slide_id;
+    const s2 = (await call(bot, "add_slide", { service_id: theirs, elements: [] })).slide_id;   // 추가는 된다
+    expect(await call(bot, "remove_slide", { slide_id: s1 })).toEqual({ ok: true });
+    const e = await rejects(call(bot, "remove_slide", { slide_id: s2 }));
+    expect(e.code).toBe("FORBIDDEN");
+    expect(e.message).toContain("자기가 만든 예배");
+    expect(db.get("SELECT id FROM slides WHERE id = ?", s2)).not.toBeNull();
+    expect((await rejects(call(otherBot, "remove_slide", { slide_id: s2 }))).code).toBe("FORBIDDEN");
+    // created_by가 없는 예배(예전·이전한 행)도 봇에게는 남의 것
+    db.run("UPDATE services SET created_by = NULL WHERE id = ?", own);
+    const s3 = (await call(bot, "add_slide", { service_id: own, elements: [] })).slide_id;
+    expect((await rejects(call(bot, "remove_slide", { slide_id: s3 }))).code).toBe("FORBIDDEN");
+    // 편집자·설치판은 어디서나
+    expect(await call(user("editor", "lee@example.org"), "remove_slide", { slide_id: s2 })).toEqual({ ok: true });
+    expect(await call(null, "remove_slide", { slide_id: s3 })).toEqual({ ok: true });
+    for (const id of [own, theirs]) await call(null, "delete_service", { service_id: id });
+  });
+});
+
+describe("whoami — 서비스 토큰 만료 알림 (설계 3.7.8)", () => {
+  const soon = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+  test("30일 안이면 warning, 멀면 날짜만, 사람은 아무것도", async () => {
+    const near = await call({ kind: "bot", id: "bot:weekly-bulletin", role: "automation", via: "mcp", client: null, expires_on: soon(10) }, "whoami");
+    expect(near).toMatchObject({ expires_on: soon(10), expires_in_days: 10 });
+    expect(near.warning).toContain("10일 뒤");
+    const far = await call({ kind: "bot", id: "bot:weekly-bulletin", role: "automation", via: "mcp", client: null, expires_on: soon(200) }, "whoami");
+    expect(far.expires_in_days).toBe(200);
+    expect(far.warning).toBeUndefined();
+    const me = await call(user("editor"), "whoami");
+    expect(me.expires_on).toBeUndefined();
+    expect(core.mcpActor({ kind: "bot", id: "b", role: "automation", expires_on: "2099-01-01" }).expires_on).toBe("2099-01-01");
+  });
+});
+
 describe("mcp-core listTools (역할별 스냅샷)", () => {
   const remote = (role) => core.listTools({ role, surface: "remote" });
 

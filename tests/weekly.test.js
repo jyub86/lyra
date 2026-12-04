@@ -78,6 +78,8 @@ describe("build_weekly_service", () => {
     expect(svc.theme_overrides).toEqual({ accent: "#ffcc00" });
     expect(svc.slides.length).toBe(dry.total);
     expect(svc.slides.every((s) => s.updated_by === "bot:weekly-bulletin (MCP)")).toBe(true);
+    // 봇이 만든 예배 — 자동화 역할이 장을 지울 수 있는 유일한 예배(설계 3.7.3)
+    expect(svc.created_by).toBe("bot:weekly-bulletin");
     // 찬송 가사 장에는 Base의 가사 디자인과 영상 배경이 입혀진다(번호 없는 2번 찬송은 만들지 못하고 TODO)
     const lyrics = svc.slides.filter((s) => s.elements.some((e) => e.type === "hymn"));
     expect(lyrics.length).toBe(r.blocks.hymn1);

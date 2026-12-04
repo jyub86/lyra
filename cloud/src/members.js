@@ -37,7 +37,7 @@ export function resolveActor(db, identity, { via = null, today = new Date().toIS
     const row = db.get("SELECT client_id, name, role, expires_on FROM service_principals WHERE client_id = ?", String(identity.id));
     if (!row || !ROLES.includes(row.role)) throw new NotMember("등록되지 않은 서비스 토큰입니다");
     if (row.expires_on && row.expires_on < today) throw new NotMember(`서비스 토큰 등록이 만료됐습니다(${row.expires_on})`);
-    return { kind: "bot", id: row.name, role: row.role, via, client: null };
+    return { kind: "bot", id: row.name, role: row.role, via, client: null, expires_on: row.expires_on ?? null };
   }
   throw new NotMember("알 수 없는 신원 종류입니다");
 }

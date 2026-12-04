@@ -5,6 +5,9 @@
 //   /uploads/<sha256>.<ext>           → Access JWT 확인 → R2 media/<sha256>.<ext> (Range · 불변 캐시)
 //   /uploads/posters/<sha256>.jpg     → R2 posters/<sha256>.jpg (영상 대표 프레임 — 브라우저가 업로드 때 만든다)
 //   /api/upload-relay                 → 서명된 올리기 주소 → 본문을 그대로 R2에(uploads.js — R2 API 토큰이 없을 때·로컬)
+//   /api/download                     → 서명된 내려받기 링크(get_download_link) → .lyra 스트림 또는 미디어 파일
+//                                       (이 둘은 서명이 곧 인증이다 — Access JWT를 보지 않는다. Access를 우회해 curl로
+//                                        쓰려면 이 경로에 Bypass 앱이 필요하다: cloud/README.md)
 //   /api/export/pdf · /api/export/package → 내보내기(exports-worker.js — 바이트는 Worker가 흘린다)
 //   /_migrate/*                       → 이전 도구 전용(LYRA_MIGRATE_TOKEN이 있을 때만 열린다)
 //
@@ -12,7 +15,7 @@
 // Worker가 하는 일은 JWT 서명 확인(WebCrypto, 키는 모듈 메모리에 캐시) + 헤더 정리 + 전달뿐이다.
 import { AccessError, devIdentity, verifyAccessJwt } from "./access.js";
 import { mediaContentType } from "./media.js";
-import { verifyRelay } from "./uploads.js";
+import { verifyRelay, verifyDownload } from "./uploads.js";
 import { exportPdf, streamPackage, json as jsonRes } from "./exports-worker.js";
 
 export { Church } from "./church.js";
@@ -160,7 +163,7 @@ async function migrateMedia(request, env, url) {
 async function relayUpload(request, env, url) {
   if (request.method !== "PUT") return jsonRes({ error: "PUT만 됩니다" }, 405);
   const p = await verifyRelay(env.LYRA_UPLOAD_SECRET, url.searchParams.get("d"), url.searchParams.get("sig"));
-  if (!p) return jsonRes({ error: "올리기 주소가 맞지 않거나 만료됐습니다(15분)", code: "EXPIRED" }, 403);
+  if (!p || p.t === "dl") return jsonRes({ error: "올리기 주소가 맞지 않거나 만료됐습니다(15분)", code: "EXPIRED" }, 403);
   const len = Number(request.headers.get("content-length"));
   if (!request.body || !Number.isInteger(len) || len !== p.size) {
     return jsonRes({ error: `크기가 다릅니다(content-length ${request.headers.get("content-length")} ≠ ${p.size})`, code: "INVALID_INPUT" }, 400);
@@ -178,6 +181,34 @@ async function relayUpload(request, env, url) {
   } catch (e) {
     return jsonRes({ error: `R2에 쓰지 못했습니다: ${e.message}`, code: "UPLOAD_FAILED" }, 502);
   }
+}
+
+// ── /api/download — get_download_link가 만든 서명 링크(15분) ─────────────────────────────────────
+//   kind "package": 링크를 만든 사람의 신원으로 DO에 매니페스트를 다시 묻는다(그 사이 멤버에서 빠졌으면 거절된다).
+//   kind "media":   R2 media/<sha256>.<ext>를 첨부 파일로.
+async function download(request, env, url, ctx) {
+  if (request.method !== "GET") return jsonRes({ error: "GET만 됩니다" }, 405);
+  const p = await verifyDownload(env.LYRA_UPLOAD_SECRET, url.searchParams.get("d"), url.searchParams.get("sig"));
+  if (!p) return jsonRes({ error: "링크가 맞지 않거나 만료됐습니다(15분) — get_download_link로 새로 받으세요", code: "EXPIRED" }, 403);
+  if (p.kind === "media") {
+    if (!MEDIA_NAME.test(p.name || "")) return jsonRes({ error: "잘못된 링크입니다" }, 400);
+    const obj = await env.MEDIA.get(`media/${p.name}`);
+    if (!obj) return jsonRes({ error: "파일이 없습니다" }, 404);
+    const headers = new Headers({ "content-length": String(obj.size), "cache-control": "no-store", "x-content-type-options": "nosniff" });
+    obj.writeHttpMetadata(headers);
+    if (!headers.has("content-type")) headers.set("content-type", mediaContentType(p.name));
+    const fname = String(p.filename || p.name).replace(/["\\\r\n]/g, "_");
+    headers.set("content-disposition", `attachment; filename="${p.name}"; filename*=UTF-8''${encodeURIComponent(fname)}`);
+    return new Response(obj.body, { headers });
+  }
+  if (p.kind === "package") {
+    const askDo = internalAsk(env, p.who, url.origin);
+    const m = await askDo("/api/_export/package", { service_id: p.service_id, include_assets: p.include_assets !== false });
+    if (!m.ok) return m.res;
+    try { return streamPackage(m.body, env.MEDIA, (pr) => ctx?.waitUntil?.(pr)); }
+    catch (e) { return jsonRes({ error: e.message, code: "EXPORT_FAILED" }, 413); }
+  }
+  return jsonRes({ error: "잘못된 링크입니다" }, 400);
 }
 
 // DO 내부 호출(내보내기) — 신원은 그대로, x-lyra-internal로 표시. 결과 JSON을 읽는다.
@@ -200,6 +231,10 @@ export default {
     const routed = p.startsWith("/api/") || p === "/ws" || p === "/mcp" || p.startsWith("/uploads/") || p.startsWith("/_migrate/");
     if (!routed) return new Response("not found", { status: 404 });
 
+    // 서명 링크 — 서명이 인증이다(Access를 지나지 않는 curl도 쓸 수 있게).
+    if (p === "/api/upload-relay") return relayUpload(request, env, url);
+    if (p === "/api/download") return download(request, env, url, ctx);
+
     let identity;
     try {
       identity = await authenticate(request, env);
@@ -209,7 +244,6 @@ export default {
     }
 
     if (p.startsWith("/uploads/")) return serveMedia(request, env, p.slice("/uploads/".length));
-    if (p === "/api/upload-relay") return relayUpload(request, env, url);
     // 내부 경로는 밖에서 못 부른다(Worker가 DO에 직접 붙이는 것만).
     if (p.startsWith("/api/_")) return jsonRes({ error: "not found" }, 404);
     if (request.method === "POST" && (p === "/api/export/pdf" || p === "/api/export/package")) {

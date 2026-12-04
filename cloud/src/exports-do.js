@@ -7,7 +7,7 @@
 //     ④ 끝나면 Worker가 토큰을 지운다(실패해도 3분 뒤 만료).
 //   .lyra: DO가 매니페스트(service.json + 첨부 목록·크기·CRC32)를 만들고 Worker가 R2 본문을 이어 붙인다.
 import { execute } from "../../core/tools/registry.js";
-import { mediaKeyOf } from "./uploads.js";
+import { mediaKeyOf, kindOf } from "./uploads.js";
 
 export const EXPORT_SQL = `
 CREATE TABLE IF NOT EXISTS export_tokens (
@@ -54,12 +54,33 @@ const safeName = (s) => String(s || "service").replace(/[\\/:*?"<>|]/g, "_").rep
  * crc32가 아직 없는 첨부가 있으면 pending에 담는다(호출자가 알람을 걸고 "잠시 후 다시"로 답한다).
  */
 export async function packageManifest(ctx, { service_id, include_assets = true }) {
-  const payload = await execute("export_service", { service_id, assets: false }, ctx);
+  // 첨부 크기는 media 표가 이미 안다 — export_service가 첨부마다 R2 head를 부르면(스테이징 실측: 73개 7초,
+  // 515개는 한 번의 DO 요청에서 R2 호출이 1,000개를 넘어 실패) 느리고 호출 한도에 걸린다.
+  // 표에 없는 것만 R2에 묻고, 같은 키는 한 번만 묻는다(아래 행 만들기에서도 다시 묻지 않게).
+  const asked = new Map();
+  const storage = Object.create(ctx.storage);
+  storage.head = async (k) => {
+    const name = String(k).replace(/^uploads\//, "");
+    const row = ctx.db.get("SELECT bytes FROM media WHERE key = ? AND status = 'active'", name);
+    if (row) return { size: row.bytes };
+    if (!asked.has(name)) asked.set(name, await ctx.storage.head(`uploads/${name}`));
+    return asked.get(name);
+  };
+  const payload = await execute("export_service", { service_id, assets: false }, { ...ctx, storage });
   const refs = payload.asset_refs || [];
   const entries = [], skipped = [], pending = [];
   for (const r of refs) {
     const key = mediaKeyOf(r.url);
-    const row = key ? ctx.db.get("SELECT bytes, crc32, status FROM media WHERE key = ?", key) : null;
+    let row = key ? ctx.db.get("SELECT bytes, crc32, status FROM media WHERE key = ?", key) : null;
+    if (key && !row) {
+      // R2에는 있는데 행이 없다(이전 도구가 R2에 바로 올린 뒤 DO가 이미 목록을 훑은 경우) — 지금 행을 만들고 CRC32를 기다린다.
+      const head = await storage.head(key);
+      if (head) {
+        ctx.db.run("INSERT OR IGNORE INTO media (key, kind, bytes, verified, uploaded_at) VALUES (?,?,?,?,?)",
+          key, kindOf(key), head.size, "migrated", (head.uploaded ? new Date(head.uploaded) : new Date()).toISOString());
+        row = { bytes: head.size, crc32: null, status: "active" };
+      }
+    }
     if (!key || !row || row.status !== "active" || r.bytes == null) { skipped.push({ url: r.url, reason: "파일 없음" }); continue; }
     r.sha256 = key.slice(0, 64);
     r.bytes = r.bytes ?? row.bytes;

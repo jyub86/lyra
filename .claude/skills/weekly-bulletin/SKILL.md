@@ -8,8 +8,20 @@ description: 교회 홈페이지(Supabase)에 올라온 주보로 이번 주 주
 매주 금요일 홈페이지에 올라오는 주보(교회소식)를 받아 그 주 예배 덱을 만든다.
 **해석(주보 읽기)은 네가 하고, 조립은 스크립트가 결정적으로 한다.** 순서를 바꾸지 말 것.
 
-전제: 이 스킬은 `/Users/jisubpark/code/lyra`에서 실행한다. 실사용 DB·uploads가 거기 있다.
+전제: 이 스킬은 `/Users/jisubpark/code/lyra`에서 실행한다. 주보 PDF·크롭 이미지·스펙은 거기 `data/bulletins/`에 둔다.
 (`~/orca/workspaces/lyra/*` 워크트리에는 빈 DB가 따로 있어서 거기서 돌리면 조용히 아무것도 안 된다.)
+
+## 0. 대상 정하기 — 클라우드 / 설치판
+
+```bash
+bun run scripts/lyra-remote.js target     # cloud | local  (LYRA_TARGET 또는 ~/.config/lyra/target)
+```
+
+- **cloud**(클라우드가 원본이 된 뒤): 예배는 클라우드 Lyra에 만든다. 도구는 **원격 MCP `lyra`**(`mcp__lyra__*`)로 부른다.
+  **맨 먼저 `mcp__lyra__whoami`를 부른다** — 역할이 `automation`이 아니거나 `readonly: true`거나 오류(401/403)면
+  **아무것도 하지 말고 그대로 실패로 보고한다**(토큰 만료·등록 문제는 사람이 고쳐야 한다). `warning`이 있으면 보고에 옮긴다.
+- **local**(전환 전, 또는 클라우드에서 되돌렸을 때): 예전 그대로 설치판 DB에 만든다(아래 "local" 표시 명령).
+- 사용자가 대상을 말했거나(cron이 프롬프트에 적는다) 위 명령 결과가 있으면 그것을 따른다. 둘이 다르면 **묻는다**.
 
 ## 1. 주보 받기
 
@@ -22,7 +34,8 @@ cd /Users/jisubpark/code/lyra && bun run scripts/fetch-bulletin.js
 **모든 내용은 PDF(주보)가 기준이다.** `meta.json`의 `content`는 사람이 홈페이지에 따로 적는 것이라
 주보와 어긋날 수 있다 — 참고·교차확인용으로만 보고, 어긋나면 **PDF를 따른다.**
 
-이미 만든 주라면 `list_services`에 `<날짜> 주일오전예배`가 있는지 먼저 확인하고, 있으면 중복 생성하지 말고 사용자에게 알린다.
+이미 만든 주라면 `list_services`에 `<날짜> 주일오전예배`가 있는지 먼저 확인하고, 있으면 중복 생성하지 말고 사용자에게 알린다
+(cloud = `mcp__lyra__list_services`, local = `bun run cli call list_services`).
 
 ## 2. 주보 읽기
 
@@ -66,16 +79,34 @@ pdftoppm -png -r 200 -f 2 -l 2 -x <X> -y 0 -W <W> -H <H> bulletin.pdf right
 pdftoppm -png -r 400 -f 2 -l 2 -x <X*2> -y <Y*2> -W <W*2> -H <H*2> bulletin.pdf table
 ```
 
-잘라낸 뒤 **Read로 확인**하고 스펙의 해당 광고에 `"image": "<절대경로>"`로 넣는다.
+잘라낸 뒤 **Read로 확인**하고 스펙의 해당 광고에 넣는다.
+
+- **local**: `"image": "<절대경로>"` 그대로(빌드 스크립트가 올린다).
+- **cloud**: 먼저 올리고 돌려받은 url을 넣는다 — `"image": "/uploads/<sha256>.png"`.
+
+  ```bash
+  bun run scripts/lyra-remote.js upload data/bulletins/<날짜>/table.png   # → {"file":…,"url":"/uploads/<sha256>.png"}
+  ```
+
+  (create_upload → PUT → finish_upload를 대신 한다. 같은 파일은 다시 올리지 않는다. 서비스 토큰은 키체인에서
+  꺼내 쓰며 화면에 찍히지 않는다. 실패하면 종료코드 ≠ 0 — 그대로 보고한다.)
 
 ## 4. 스펙 작성 → 빌드
 
 `data/bulletins/<날짜>/spec.json` 으로 저장한 뒤:
 
+**local**
 ```bash
 bun run scripts/build-weekly-service.js data/bulletins/<날짜>/spec.json --dry-run   # 먼저 확인
 bun run scripts/build-weekly-service.js data/bulletins/<날짜>/spec.json             # 실제 생성
 ```
+
+**cloud** — 같은 도구를 원격 MCP로 부른다(스펙 JSON을 그대로 `spec`에):
+1. `mcp__lyra__build_weekly_service({ spec, dry_run: true })` — 결과의 edits·blocks·todo·warnings를 확인
+   (Base는 클라우드 설정 `weekly_base_service_id`, 없으면 `base_service_id`를 준다)
+2. 문제가 없으면 `mcp__lyra__build_weekly_service({ spec })` — 새 예배 id·`total`(장수)을 받는다
+3. `mcp__lyra__get_service_outline({ service_id })`로 장수가 dry_run과 같은지 확인한다
+   (같은 도구라 결과 형식이 아래 설명과 같다. 출력 줄 대신 결과 JSON의 edits·announcements·todo를 보고에 쓴다.)
 
 스펙 예시는 `scripts/spec.example.json`. `announcements`는 주보 교회소식의 번호 순서를 그대로 따른다.
 
@@ -89,7 +120,8 @@ Base 백업은 `data/base-backups/` 파일이 아니라 DB의 스냅샷 표에 �
 바뀌어도(악보 이미지 → 가사 텍스트처럼) 안 깨진다.
 
 `--dry-run`이 "Base에서 ... 못 찾음"으로 실패하면 Base 구조가 바뀐 것이다. 임의로 고치지 말고
-`bun run cli call get_service_snapshots --json '{"service_id":"<Base id>"}'`로 최근 스냅샷과 비교해 **사용자에게 물어본다**
+`get_service_snapshots({service_id: "<Base id>"})`(local = `bun run cli call get_service_snapshots --json '{"service_id":"<Base id>"}'`,
+cloud = `mcp__lyra__get_service_snapshots`)로 최근 스냅샷과 비교해 **사용자에게 물어본다**
 — 사용자가 직접 Base를 손보는 일이 잦다(장수는 고정이 아니다). (2026-12 이전 백업은 `data/base-backups/`에 남아 있다.)
 
 ## 5. 보고
@@ -103,6 +135,12 @@ Base 백업은 `data/base-backups/` 파일이 아니라 DB의 스냅샷 표에 �
 
 주보에 있는데 Base에 자리가 없는 항목은 임의로 넣지 말고 **물어본다.** 단 **교우동정은 예외** —
 묻지 말고 생략한다(위 2절).
+
+## 클라우드에서 하지 않는 것
+
+- 예배·장 삭제: 자동화 역할은 **자기가 만든 예배**에서만 장을 지울 수 있고, 예배 삭제는 아예 못 한다. 지난주 예배를
+  정리하거나 Base를 고치는 일은 사람이 편집기에서 한다.
+- 쓰기는 분당 60회까지(build_weekly_service는 한 번이면 된다). 모든 쓰기는 `mcp_log`에 남는다.
 
 ## 편집기 탭은 열어 둬도 된다
 

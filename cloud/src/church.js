@@ -23,6 +23,8 @@ import { roleAllows } from "../../core/tools/access.js";
 import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { EXPORT_SQL, EXPORT_TOOLS, mintExportToken, readExportToken, dropExportToken, packageManifest } from "./exports-do.js";
 import { scanMedia, crc32Native } from "./media-scan.js";
+import { MCP_LOG_SQL, createMcpGuard } from "./mcp-guard.js";
+import { signDownload } from "./uploads.js";
 
 const readonlyFrom = (v) => !!v && !/^(0|false|no|off)$/i.test(String(v).trim());
 
@@ -61,6 +63,7 @@ export class Church extends DurableObject {
     this.db.exec(DO_SQL);
     this.db.exec(UPLOAD_SQL);
     this.db.exec(EXPORT_SQL);
+    this.db.exec(MCP_LOG_SQL);
     await loadTools();
     // loadTools는 격리 공간당 한 번만 시드한다 — 이 객체의 DB에도 확실히(INSERT OR IGNORE라 이미 있으면 쓰지 않는다).
     seedBuiltins(this.db, get);
@@ -72,20 +75,29 @@ export class Church extends DurableObject {
     });
     // media 표가 R2와 어긋나 있으면(첫 배포·이전 직후) 알람으로 조금씩 채운다.
     if (this.mediaScanNeeded()) await this.kickMediaScan();
+    // 원격 MCP 쓰기의 안전장치(쓰기 속도 제한·mcp_log) — 읽기 전용이면 쓰기 자체가 없으므로 두지 않는다.
+    this.mcpGuard = this.readonly ? null : createMcpGuard({ db: this.db });
     this.mcp = createChurchMcp({
-      makeCtx: (actor) => this.ctx_(actor, null),
+      makeCtx: (actor, origin, identity) => this.ctx_(actor, null, { publicOrigin: origin, identity }),
       readonly: this.readonly,
+      guard: this.mcpGuard,
       allowedHostnames: this.env.LYRA_HOSTNAME ? [this.env.LYRA_HOSTNAME] : undefined,
       allowedOriginHostnames: this.env.LYRA_HOSTNAME ? [this.env.LYRA_HOSTNAME] : undefined,
     });
   }
 
   // Registry 호출 문맥 — 런타임 전역 대신 이 객체의 것을 명시적으로 넘긴다.
-  ctx_(actor, origin) {
+  //   publicOrigin = 요청이 들어온 주소(https://<호스트>) — 셸(curl)에 줄 주소를 절대 주소로 만든다.
+  //   identity     = Worker가 확인한 원래 신원({kind, id}) — 내려받기 링크가 나중에 같은 신원으로 DO에 다시 묻는다.
+  ctx_(actor, origin, { publicOrigin = null, identity = null } = {}) {
+    const secret = this.env.LYRA_UPLOAD_SECRET;
     return makeCtx({
       db: this.db, storage: this.storage, events: this.events, present: this.presentStore, local: false, readonly: this.readonly, actor, origin,
       // 클라우드 전용 도구(cloud.tools.js)가 쓰는 것 — 설치판 도구는 보지 않는다.
-      cloud: { uploads: this.uploads, kickMediaScan: () => this.kickMediaScan() },
+      cloud: {
+        uploads: this.uploads, kickMediaScan: () => this.kickMediaScan(), publicOrigin, identity,
+        signDownload: secret ? (payload) => signDownload(secret, payload) : null,
+      },
     });
   }
 
@@ -196,12 +208,12 @@ export class Church extends DurableObject {
 
     if (p === "/mcp") {
       // 역할 상한(기본 편집자) — 관리자라도 MCP로는 관리 도구를 못 부른다(설계 3.7.3).
-      return this.mcp.fetch(request, mcpActor(actor, { maxRole: this.maxMcpRole() }));
+      return this.mcp.fetch(request, mcpActor(actor, { maxRole: this.maxMcpRole() }), identity);
     }
 
     if (p.startsWith("/api/")) {
       const origin = request.headers.get("x-lyra-client") || null;
-      const res = await handleToolRoute(request, url, () => this.ctx_(actor, origin));
+      const res = await handleToolRoute(request, url, () => this.ctx_(actor, origin, { publicOrigin: url.origin, identity }));
       if (res) return res;
       // 설치판의 멀티파트 특례(/api/upload · /api/import · /api/import-service · /api/bible-refs/extract ·
       // /api/export/images)는 클라우드에 없다 — 편집기가 브라우저에서 한다(바로 올리기 · pdf.js · 내보낸 PDF 쪼개기).

@@ -45,6 +45,11 @@
 >   (whoami — 실패하면 Claude를 안 부르고 알림, 종료코드 3 인증·4 연결·5 역할/모드) → `claude -p --mcp-config ~/.config/lyra/mcp-cloud.json
 >   --strict-mcp-config`. 서비스 토큰은 키체인 → headersHelper(값을 찍지 않는다). local = 예전 경로 그대로. 스킬은 대상별로
 >   업로드(`lyra-remote.js upload`)·`mcp__lyra__build_weekly_service`(dry_run 먼저)를 고른다. 설정법은 `cloud/README.md`.
+> - **스테이징 실측**(별도 Worker·DO·버킷·Access 앱, 합성 데이터, Workers 무료 플랜 — 표는 `cloud/README.md`): Browser Run PDF가 Access를
+>   통과(25쪽 6.8초, 한글 정상), 첫 배포 media 스캔 591개·214MB = 알람 13번·알람당 DO CPU 64~190ms, .lyra 73개·105MB = Worker CPU 41~84ms,
+>   515개 = 528ms — **모두 끊기지 않았지만** Worker 10ms(문서)를 넘는다 → Free/Paid 결정 자료. `/uploads`는 크기와 무관하게 0~2ms.
+>   매니페스트는 media 표로 크기를 읽는다(R2 head를 첨부마다 부르면 515개에서 DO 요청당 R2 호출 1,000개를 넘어 실패했다).
+>   `scripts/deploy-config.js --staging` → `.wrangler.staging.jsonc`(git 제외 규칙 `.wrangler.*.jsonc`).
 > - `lyra-remote.js`의 멀티파트 조각은 **메모리로 읽어** 보낸다(`Bun.file().slice()`를 그대로 body로 주면 wrangler dev에서 멈췄다).
 > - 테스트: `bun run test` 145개, `cloud/test/mcp-guard.test.js`(한도·로그·정리·서명 분리), `cloud/test/e2e-mcp.js` 31개(dev:write — 역할별 목록·
 >   쓰기 → WebSocket changed·봇 삭제 규칙·서명 PUT·원격 dry_run = 설치판 래퍼 dry_run·실제 생성·내려받기 링크·로그·상한·61번째 거절).

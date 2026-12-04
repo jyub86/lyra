@@ -287,3 +287,29 @@ bun run cloud/test/e2e-mcp.js       # 31개
 | `lyra-remote.js upload` 100MiB(relay 멀티파트) | 약 1초 · sha256 일치 |
 
 Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략값이다. DO의 실제 CPU는 스테이징 Workers Logs로 잰다.
+
+## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
+
+운영과 섞이지 않는 별도 Worker(`lyra-staging`) · 그 Worker의 DO · R2 버킷(`lyra-staging-media`) · 자기 Access 앱(오너 이메일 +
+서비스 토큰 2개: 내보내기용 · 시험용)에서 쟀다. 설정 만들기: `bun run scripts/deploy-config.js <스테이징 주소> --staging`
+(→ `.wrangler.staging.jsonc`, git 제외) → `npx wrangler deploy --config .wrangler.staging.jsonc`. 비밀값은 키체인에서 `wrangler secret put`으로만.
+CPU는 `wrangler tail --format json`의 `cpuTime`(호출마다 ms 정수). 계정은 **Workers 무료 플랜**(유료 구독 없음)이다.
+
+| 항목 | 결과 |
+|---|---|
+| Access 없이 접속 | 302 → Access 로그인(편집기·`/mcp`·`/api/download` 모두) |
+| 내보내기 토큰으로 일반 도구 | 403 — DO가 1회용 내보내기 토큰이 있을 때만 그 예배의 읽기 2개를 허용 |
+| **Browser Run PDF(Access 통과)** | 200 · 25쪽 · 전체 6.8초(브라우저 4.25초) · 한글 정상(Noto Sans KR 웹폰트 + Noto CJK) · Worker CPU 2ms · DO 0~3ms |
+| 원격 MCP 봇(서비스 토큰 → headersHelper → 키체인) | `lyra-remote.js check` 통과 · 업로드 0.7초 · `build_weekly_service` dry_run 211ms / 실제 43장 399ms(DO CPU 9 / **11ms**) · 남의 예배 `remove_slide` FORBIDDEN |
+| `/uploads` 영상 28MB 전체 · Range 1MB | Worker CPU 0~2ms(R2 본문을 그대로 돌려줘 JS를 안 거친다) |
+| **첫 배포 media 스캔**(R2 591개 · 214MB, 새 DO) | 알람 13번 · 알람당 DO CPU **64~190ms** · 합 ≈1.6초 · 벽시계 약 2.5분 · 행 쓰기 ≈1,180 · 모두 `ok` |
+| .lyra 73개 · 105MB(실데이터 최대 예배 모양) | 첫 바이트 0.25초 · 10.5초 · `unzip -t` 깨끗 · **Worker CPU 41~84ms**(4번 모두 `ok`) |
+| .lyra 515개 · 110MB(극단 — 작은 파일 많음) | 첫 바이트 0.14초 · 65초 · Worker CPU **528ms**(`ok`) — 항목당 R2 get·파이프 준비 ≈1ms |
+
+읽을 점:
+- **무료 플랜인데 10ms를 넘은 호출이 끊기지 않았다**(DO 알람 최대 239ms, Worker 최대 528ms, 모두 `outcome: ok`). 문서상 무료 Worker는 요청당 10ms,
+  DO는 호출(요청·알람)당 30초다. DO 쪽은 문서대로이고, Worker의 .lyra 스트리밍은 **계약상 한도를 넘는다** — 지금 끊지 않는다고 앞으로도
+  그렇다는 보장은 없다. 실데이터 최대 예배(73개)에서 40~85ms. 유료($5/월)면 기본 30초라 문제없다 → 전환 전 Free/Paid 결정 자료.
+- R2 본문을 그대로 돌려주는 `/uploads`는 크기와 무관하게 0~2ms다. CPU는 **zip을 이어 붙이는 .lyra 내보내기**에서만 든다.
+- 고친 것: .lyra 매니페스트가 첨부마다 R2 `head`를 불러 73개에 7초, 515개는 한 DO 요청의 R2 호출이 1,000개를 넘어 실패했다 →
+  media 표에서 크기를 읽고 모르는 키만 한 번 묻는다(첫 바이트 7초 → 0.25초, 515개 100초+실패 → 0.14초).

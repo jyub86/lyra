@@ -263,17 +263,23 @@ describe("내보내기(DO 쪽)", () => {
     expect(mediaKeyOf(`/uploads/${k1}?v=1`)).toBe(k1);
   });
 
-  test(".lyra 매니페스트: R2에만 있고 media 행이 없는 파일(스캔 뒤에 옮겨진 것)은 그 자리에서 행을 만들고 pending", async () => {
+  test(".lyra 매니페스트: R2에만 있고 media 행이 없는 파일(스캔 뒤에 옮겨진 것)은 그 자리에서 행을 만들고 pending · R2 head는 모르는 키만 한 번씩", async () => {
     const db = freshDb();
-    const k3 = `${"3".repeat(64)}.png`, gone = `${"4".repeat(64)}.png`;
+    const k3 = `${"3".repeat(64)}.png`, gone = `${"4".repeat(64)}.png`, known = `${"5".repeat(64)}.png`;
+    db.run("INSERT INTO media (key, kind, bytes, crc32, status) VALUES (?,?,?,?,?)", known, "image", 7, 99, "active");
     const { reg } = await setup();
-    const r2 = new Map([[`uploads/${k3}`, { size: 33, uploaded: new Date("2026-11-01T00:00:00Z") }]]);
-    const ctx = { db, storage: { async head(key) { return r2.get(key) ?? null; } }, local: false, events: { publish() {} },
+    const r2 = new Map([[`uploads/${k3}`, { size: 33, uploaded: new Date("2026-11-01T00:00:00Z") }], [`uploads/${known}`, { size: 7 }]]);
+    const heads = [];
+    const ctx = { db, storage: { async head(key) { heads.push(key); return r2.get(key) ?? null; } }, local: false, events: { publish() {} },
       actor: { kind: "user", id: "kim@example.org", role: "admin" } };
     const svc = await reg.execute("create_service", { title: "합성", date: "2026-12-06", worship_part: "1부" }, ctx);
     await reg.execute("add_slide", { service_id: svc.service_id, elements: [
-      { type: "image", url: `/uploads/${k3}`, x: 0, y: 0, w: 0.5, h: 1 }, { type: "image", url: `/uploads/${gone}`, x: 0.5, y: 0, w: 0.5, h: 1 }] }, ctx);
+      { type: "image", url: `/uploads/${k3}`, x: 0, y: 0, w: 0.5, h: 1 }, { type: "image", url: `/uploads/${gone}`, x: 0.5, y: 0, w: 0.5, h: 1 },
+      { type: "image", url: `/uploads/${known}`, x: 0, y: 0, w: 0.1, h: 0.1 }] }, ctx);
+    heads.length = 0;
     const m = await packageManifest(ctx, { service_id: svc.service_id });
+    expect(heads.sort()).toEqual([`uploads/${k3}`, `uploads/${gone}`].sort());   // 표에 있는 known은 R2에 묻지 않는다
+    expect(m.entries.map((e) => e.name)).toEqual([`assets/${known}`]);
     expect(m.pending).toEqual([k3]);          // 예전에는 "파일 없음"으로 조용히 빠졌다
     expect(m.skipped.map((x) => x.url)).toEqual([`/uploads/${gone}`]);
     expect(db.get("SELECT kind, bytes, verified, status, uploaded_at FROM media WHERE key = ?", k3))

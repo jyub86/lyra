@@ -16,6 +16,8 @@
     <select id="service-select" title="예배 순서 선택"></select>
     <!-- 지금 발표 중인 슬라이드 — 어느 화면에 있든 보이게 상단바에. 누르면 그 장으로 이동 -->
     <button id="presenting-now" class="presenting-now" hidden></button>
+    <!-- 이 예배를 함께 보는 사람(접속자 표시 — 잠그지 않는 소프트 표시) -->
+    <span id="presence" class="presence" hidden></span>
     <!-- 새 버전 알림. ⚙예배 메뉴 맨 아래(스크롤 732px 지점)에만 두었더니 아무도 못 봤다 →
          새 버전이 있을 때만 상단바에 직접 띄운다. 평소엔 숨어 있어 자리를 안 먹는다. -->
     <button id="update-btn" class="update-btn" hidden></button>
@@ -82,7 +84,8 @@
 
     <!-- 좁은 화면(아이패드 세로 등)에서 속성 패널을 서랍으로 여닫는다 -->
     <button id="props-toggle" class="props-toggle" title="속성 패널 열기/닫기" aria-label="속성 패널">⚙</button>
-    <a id="open-presenter" class="present-btn" href="/presenter" target="_blank" rel="noopener">▶ 발표</a>
+    <!-- ▶ 발표 = 발표 세션 시작(/presenter/?start=<예배>). 편집기에서 예배를 바꾸는 것만으로는 발표가 바뀌지 않는다 -->
+    <a id="open-presenter" class="present-btn" href="/presenter/" target="_blank" rel="noopener" title="이 예배로 발표 시작(발표 창 열기)">▶ 발표</a>
   </header>
 
   <!-- ===== 편집(단일) 뷰 ===== -->
@@ -113,6 +116,7 @@
         <button data-add="reading" title="교독문 요소" aria-label="교독문 요소">📜</button>
         <input id="el-image-file" type="file" accept="image/*" hidden />
       </div>
+      <div id="peer-note" class="peer-note" hidden></div>
       <div class="canvas-wrap"><div id="preview" class="slide-layers"></div></div>
       <div id="canvas-bar" class="canvas-bar">
         <button id="undo-btn" title="실행 취소 (⌘/Ctrl+Z)" disabled>↶</button>

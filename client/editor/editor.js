@@ -91,7 +91,7 @@ const slides = () => state.service?.slides || [];
 // 발표 화면과 같은 WebSocket present 이벤트를 따라가며, 현재 편집 중인 예배가
 // 발표 중인 예배와 같을 때만 해당 슬라이드에 .presenting 표시를 붙인다.
 // live=false(발표 화면이 모두 닫힘)이면 어떤 슬라이드도 발표 중이 아니다.
-const present = { service_id: null, index: 0, live: false };
+const present = { service_id: null, index: 0, live: false, started_by: null, started_at: null };
 function presentingSlideId() {
   if (!present.live || !state.service || present.service_id !== state.serviceId) return null;
   return slides()[present.index]?.id ?? null;
@@ -110,6 +110,14 @@ function updatePresentingBadge(id) {
   const btn = $("presenting-now");
   if (!btn) return;
   if (!present.live) { btn.hidden = true; return; }
+  updatePresentingBadgeText(btn, id);
+  // 누가·언제 발표를 시작했나(발표 세션) — 마우스를 올리면 보인다.
+  if (present.started_by || present.started_at) {
+    const at = present.started_at ? new Date(present.started_at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
+    btn.title += ` · 시작: ${[peerLabel(present.started_by), at].filter(Boolean).join(" ")}`;
+  }
+}
+function updatePresentingBadgeText(btn, id) {
   btn.hidden = false;
   const otherService = present.service_id && present.service_id !== state.serviceId;
   btn.classList.toggle("other", !!otherService);
@@ -146,19 +154,108 @@ async function goToPresenting() {
 }
 function connectPresentWs() {
   const ws = new WebSocket(wsUrl("/ws?role=editor"));
+  presenceWs = ws;
+  ws.onopen = () => syncPresence(true);
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     // 다른 사람/다른 기기(또는 CLI·MCP)가 내용을 바꿈 → 새로고침 없이 반영.
     // 내가 만든 변경(origin === 내 탭)은 이미 화면에 반영돼 있으니 무시.
     if (m.type === "changed") { if (m.origin !== CLIENT_ID) onRemoteChange(); return; }
+    if (m.type === "presence") { onPresence(m.list); return; }
     if (m.type !== "present") return;
     if ("service_id" in m) present.service_id = m.service_id;
     if (typeof m.index === "number") present.index = m.index;
     if ("live" in m) present.live = !!m.live;
+    if ("started_by" in m) present.started_by = m.started_by;
+    if ("started_at" in m) present.started_at = m.started_at;
     updatePresentingMarker();
   };
-  ws.onclose = () => setTimeout(connectPresentWs, 1000);   // 자동 재연결
+  ws.onclose = () => {
+    if (presenceWs === ws) { presenceWs = null; sentPresence = ""; onPresence([]); }
+    setTimeout(connectPresentWs, 1000);   // 자동 재연결
+  };
 }
+
+// ===== 접속자 표시 (설계 3.3) =====
+// 같은 예배를 보는 다른 편집기, 그 사람이 고른 슬라이드, "✎ 편집 중"을 보여 준다. **소프트 표시**일 뿐
+// 잠그지 않는다(끊긴 잠금이 예배 직전 발목을 잡는다) — 덮어쓰기는 rev(base_rev)가 막는다.
+// 보내는 것: 지금 예배·고른 슬라이드·편집 중 여부·기기 이름. 1.5초마다 비교해 **바뀌었을 때만** 보낸다.
+// 누구인지는 서버가 붙인다(클라우드 = 로그인 이메일, 설치판 = 로그인이 없어 기기 이름으로 보인다).
+let presenceWs = null;
+let sentPresence = "";
+let peers = [];   // 나(이 탭)를 뺀 접속자
+function deviceName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+  if (/Android/.test(ua)) return /Mobile/.test(ua) ? "Android 폰" : "Android 태블릿";
+  if (/Windows/.test(ua)) return "Windows PC";
+  if (/Macintosh/.test(ua)) return "Mac";
+  return "다른 화면";
+}
+const DEVICE = deviceName();
+function myPresence() {
+  return {
+    type: "presence", tab: CLIENT_ID, service_id: state.serviceId || null,
+    slide_id: state.editingTemplate ? null : state.selected || null,
+    editing: !!(state.inlineEdit != null || draggingEls > 0 || (isTypingTarget() && state.selected)),
+    device: DEVICE,
+  };
+}
+function syncPresence(force = false) {
+  if (!presenceWs || presenceWs.readyState !== 1) return;
+  const m = JSON.stringify(myPresence());
+  if (!force && m === sentPresence) return;
+  sentPresence = m;
+  try { presenceWs.send(m); } catch {}
+}
+// 이메일은 @ 앞만, 봇은 🤖, 설치판(로그인 없음)은 기기 이름.
+function peerLabel(who, device) {
+  if (who && typeof who === "string") {
+    if (/^tab:|^cli$|^mcp$|^http$/.test(who)) return device || "";
+    return who.replace(/^bot:/, "🤖 ").replace(/ \(.*\)$/, "").split("@")[0];
+  }
+  return device || "다른 화면";
+}
+function onPresence(list) {
+  peers = (Array.isArray(list) ? list : []).filter((p) => p.tab !== CLIENT_ID);
+  updatePeerMarkers();
+}
+// 리스트·타일 썸네일에 이름표, 상단바에 같은 예배를 보는 사람, 캔버스 위에 "편집 중" 안내.
+function updatePeerMarkers() {
+  const here = peers.filter((p) => p.service_id && p.service_id === state.serviceId);
+  const box = $("presence");
+  if (box) {
+    box.replaceChildren();
+    box.hidden = !here.length;
+    for (const p of here.slice(0, 4)) {
+      const chip = elx("span", "peer-chip" + (p.editing ? " editing" : ""), peerLabel(p.who, p.device));
+      const i = slides().findIndex((s) => s.id === p.slide_id);
+      chip.title = `${peerLabel(p.who, p.device)} — ${p.editing ? "편집 중" : "보는 중"}${i >= 0 ? ` (${i + 1}번 슬라이드)` : ""}`;
+      box.appendChild(chip);
+    }
+    if (here.length > 4) box.appendChild(elx("span", "peer-chip more", `+${here.length - 4}`));
+    const elsewhere = peers.length - here.length;
+    box.title = `이 예배를 함께 보는 사람 ${here.length}명${elsewhere > 0 ? ` · 다른 예배 ${elsewhere}명` : ""}`;
+  }
+  for (const n of document.querySelectorAll(".peer-mark")) n.remove();
+  const bySlide = new Map();
+  for (const p of here) if (p.slide_id) { if (!bySlide.has(p.slide_id)) bySlide.set(p.slide_id, []); bySlide.get(p.slide_id).push(p); }
+  for (const [id, ps] of bySlide) {
+    const editing = ps.filter((p) => p.editing);
+    const text = (editing.length ? "✎ " : "") + ps.map((p) => peerLabel(p.who, p.device)).join(", ");
+    for (const n of document.querySelectorAll(`.slide-row[data-id="${id}"] .thumb, .tile[data-id="${id}"] .thumb`)) {
+      n.appendChild(elx("span", "peer-mark" + (editing.length ? " editing" : ""), text));
+    }
+  }
+  const note = $("peer-note");
+  if (note) {
+    const ed = here.filter((p) => p.editing && p.slide_id && p.slide_id === state.selected && !state.editingTemplate);
+    note.hidden = !ed.length;
+    note.textContent = ed.length ? `✎ ${ed.map((p) => peerLabel(p.who, p.device)).join(", ")} 님이 이 슬라이드를 고치는 중입니다 — 같은 곳을 고치면 나중에 저장한 쪽이 거절될 수 있어요` : "";
+  }
+}
+setInterval(() => syncPresence(), 1500);
 
 // ===== 다른 곳의 변경을 반영 (둘이서 동시 편집) =====
 // 지금 내가 뭔가 붙잡고 있는 중인지 — 이 동안 화면을 다시 그리면 작업이 날아간다.
@@ -427,9 +524,31 @@ async function selectService(id) {
   undoLog.reset(slides());   // 새 예배 → 실행취소 기록 초기화(현재 상태를 기준으로)
   updateUndoButtons();
   render();
-  // 발표 화면 동기화: 현재 편집 중인 예배를 발표 대상으로(다르면 첫 슬라이드로, 같으면 유지).
-  // 새 세션을 열면 발표 화면 재오픈·새로고침도 이 예배를 따라온다.
-  callTool("present_set_service", { service_id: id }).catch(() => {});
+  // ★ 예배를 열거나 바꾸는 것은 발표 화면에 아무 영향이 없다(설계 3.4 발표 세션 분리).
+  //   예전엔 여기서 present_set_service를 불러, 여러 곳에서 편집하면 발표 화면이 엉뚱한 예배로 넘어갔다.
+  //   발표할 예배는 ▶ 발표(present_start)로만 바뀐다 — 링크만 이 예배로 맞춰 둔다.
+  $("open-presenter").href = presenterUrl(id);
+  syncPresence();
+}
+
+// ▶ 발표 = 발표 세션 시작. 발표 화면이 /presenter/?start=<예배>로 열리며 present_start를 부른다.
+const presenterUrl = (id) => (id ? `/presenter/?start=${encodeURIComponent(id)}` : "/presenter/");
+function serviceName(id) {
+  const s = state.services.find((x) => x.id === id);
+  return s ? `${s.date} ${s.worship_part} · ${s.title}` : "다른 예배";
+}
+// 다른 예배가 지금 발표 화면에 나가고 있으면 먼저 묻는다(예배 중 실수로 바꾸지 않게).
+function confirmSwitchPresentation() {
+  if (!present.live || !present.service_id || present.service_id === state.serviceId) return true;
+  return confirm(`지금 발표 화면에는 다른 예배(${serviceName(present.service_id)})가 나가고 있습니다.\n\n` +
+    "발표를 이 예배로 바꿀까요? 발표 화면이 이 예배로 넘어갑니다.");
+}
+function wirePresentButton() {
+  const a = $("open-presenter");
+  a.onclick = (e) => {
+    a.href = presenterUrl(state.serviceId);   // 링크를 연 직후에 쓰인다(기본 동작은 핸들러 뒤)
+    if (!confirmSwitchPresentation()) e.preventDefault();
+  };
 }
 
 // ===== 실행취소 / 다시실행 (⌘/Ctrl+Z · ⌘/Ctrl+Shift+Z) =====
@@ -538,6 +657,8 @@ function render() {
   if (state.mode === "tiles") renderTiles();
   else { renderList(); renderPreview(); renderInspector(); renderDesignPanel(); renderTemplatePanel(); }
   updatePresentingBadge(presentingSlideId());   // 예배를 바꿔도 상단바 표시가 따라오게
+  updatePeerMarkers();                           // 다시 그린 목록에 접속자 이름표를 다시 붙인다
+  syncPresence();                                // 고른 슬라이드가 바뀌었으면 알린다(같으면 안 보낸다)
 }
 
 // The slide the canvas/design editor is operating on: the template draft while
@@ -2556,8 +2677,14 @@ async function duplicateService() {
   toast("다른 이름으로 저장됨");
 }
 async function presentIndex(i) {
-  try { await callTool("present_goto", { service_id: state.serviceId, page_index: i }); msg("add-msg", "발표 화면으로 전송"); }
-  catch (e) { msg("add-msg", e.message, true); }
+  // 발표 화면이 다른 예배를 보여 주고 있으면 확인을 받은 뒤 이 예배로 새 세션(present_start).
+  if (!confirmSwitchPresentation()) return;
+  const switching = present.service_id !== state.serviceId;
+  try {
+    if (switching) await callTool("present_start", { service_id: state.serviceId, page_index: i });
+    else await callTool("present_goto", { service_id: state.serviceId, page_index: i });
+    msg("add-msg", "발표 화면으로 전송");
+  } catch (e) { msg("add-msg", e.message, true); }
 }
 function presentHere() {
   const i = slides().findIndex((s) => s.id === state.selected);
@@ -3973,7 +4100,8 @@ function init() {
   loadBackgrounds();
   loadNetwork();
   loadVersion();
-  connectPresentWs();   // 발표 위치를 따라가 리스트·타일에 "발표중" 표시
+  wirePresentButton();  // ▶ 발표 = 발표 세션 시작(다른 예배가 나가는 중이면 확인)
+  connectPresentWs();   // 발표 위치를 따라가 리스트·타일에 "발표중" 표시 + 접속자 표시
 }
 
 init();

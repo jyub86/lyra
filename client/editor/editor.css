@@ -60,6 +60,21 @@ a { color: var(--accent); text-decoration: none; }
 }
 .presenting-now:hover { background: #e23b3b; color: #fff; border-color: #e23b3b; }
 .presenting-now.other { color: var(--muted); border-color: var(--line); background: var(--panel2); animation: none; }
+/* 접속자 표시 — 같은 예배를 보는 사람(상단바), 그 사람이 고른 슬라이드(썸네일 이름표), 편집 중 안내(캔버스 위) */
+.presence { display: inline-flex; gap: 4px; align-items: center; min-width: 0; overflow: hidden; }
+.peer-chip { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel2); color: var(--muted); white-space: nowrap; max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+.peer-chip.editing { border-color: #e0a526; color: #f2c15b; }
+.peer-chip.more { max-width: none; }
+.slide-row .thumb, .tile .thumb { position: relative; }
+.peer-mark {
+  position: absolute; right: 3px; bottom: 3px; z-index: 2; max-width: calc(100% - 6px);
+  font-size: 9px; line-height: 1.4; padding: 1px 5px; border-radius: 999px;
+  background: rgba(20, 24, 36, .85); color: #c8d3f5; border: 1px solid rgba(122, 162, 247, .6);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.peer-mark.editing { color: #f2c15b; border-color: #e0a526; }
+.tile .peer-mark { font-size: 11px; right: 6px; bottom: 6px; padding: 2px 8px; }
+.peer-note { margin: 6px 10px 0; padding: 6px 10px; border-radius: 6px; font-size: 12px; background: rgba(224, 165, 38, .12); border: 1px solid #e0a526; color: #f2c15b; }
 .present-btn { background: var(--accent); color: #0b0e14 !important; font-weight: 700; padding: 7px 12px; border-radius: 6px; }
 .present-btn:hover { filter: brightness(1.06); }
 
@@ -555,6 +570,8 @@ button:disabled:hover { border-color: var(--line); }
 /* --- 휴대폰: 한 번에 한 화면. 아래 탭으로 순서/편집/속성 전환 --- */
 @media (max-width: 767px) {
   .layout { grid-template-columns: 1fr; }
+  /* 휴대폰 상단바는 좁다 — 사람 이름 대신 썸네일 이름표·캔버스 안내만 남긴다 */
+  .presence { display: none !important; }
   /* 탭 높이만큼 본문을 띄워 마지막 항목이 가리지 않게 */
   .layout, .tiles-view { padding-bottom: 52px; }
 

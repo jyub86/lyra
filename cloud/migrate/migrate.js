@@ -258,8 +258,8 @@ export function makeClient(base, env = process.env) {
 
 // ── 계획 ──────────────────────────────────────────────────────────────────────
 // 행 쓰기 추정(실제는 DO가 돌려주는 rowsWritten으로 장부에 적는다): 표 1 + 인덱스마다 1(+AUTOINCREMENT 갱신 약 0.06).
-// FTS 가상 표는 workerd 실측(wrangler dev, 실데이터 사본)에서 **행당 1**로 셌다 — 내부 표(%_content·%_data) 쓰기는
-// rowsWritten에 따로 잡히지 않았다. 배포 첫날 대시보드의 행 쓰기와 대조해 확정한다(cloud/README.md).
+// FTS 가상 표는 **행당 1**이다 — 내부 표(%_content·%_data) 쓰기는 rowsWritten에 따로 잡히지 않는다.
+// workerd 실측(wrangler dev)에 이어 배포판 이전(2026-12-04)에서 Cloudflare 분석과 장부가 맞아 확정했다(cloud/README.md).
 // run은 표마다 관측값으로 바로 갈아 끼운다.
 export function estimatePerRow(src, table) {
   if (FTS.has(table)) return 1.1;

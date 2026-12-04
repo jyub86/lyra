@@ -74,6 +74,24 @@ export function createDoDb(storage) {
   };
 }
 
+// ── 발표 상태 저장소 (present.tools.js의 ctx.present) ─────────────────────────────────
+// DO는 WebSocket을 쥔 채 메모리에서 내려갈 수 있다(Hibernation). 발표 상태를 모듈 변수에만 두면 그때 epoch가
+// 바뀌어, 발표 화면이 "서버가 재시작됐다"고 보고 방금 온 휴대폰 리모컨 명령을 자기 위치로 덮어쓴다.
+// → SQLite 한 행에 둔다(넘길 때마다 행 쓰기 1개 — 일요일 수백 행, 하루 한도 10만과 무관).
+export const DO_SQL = `CREATE TABLE IF NOT EXISTS present_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);`;
+
+export function createPresentStore(db) {
+  return {
+    load() {
+      const r = db.get("SELECT v FROM present_state WHERE k = 'current'");
+      try { return r ? JSON.parse(r.v) : null; } catch { return null; }
+    },
+    save(st) {
+      db.run("INSERT INTO present_state (k, v) VALUES ('current', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", JSON.stringify(st));
+    },
+  };
+}
+
 // ── R2 저장소 ────────────────────────────────────────────────────────────────────
 // 앱 키 "uploads/<이름>" ↔ R2 "media/<이름>". 그 밖(exports/…, render-cache/…)은 그대로.
 const toR2 = (key) => (key.startsWith("uploads/") ? `media/${key.slice(8)}` : key);

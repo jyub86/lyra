@@ -494,11 +494,22 @@ for (const ev of ["keydown", "pointerdown"]) {
 }
 
 async function init() {
+  // ▶ 발표(편집기)는 /presenter/?start=<예배 id>로 연다 = 발표 세션 시작(설계 3.4). 편집기에서 예배를 열거나
+  // 바꾸는 것만으로는 발표가 바뀌지 않는다 — 바뀌는 곳은 여기(present_start)뿐이다.
+  // 주소에서 start를 바로 지운다: 예배 중 이 창을 새로 고쳐도 세션을 다시 시작하지(1장으로 돌아가지) 않게.
+  const start = new URLSearchParams(location.search).get("start");
+  let started = false;
+  if (start) {
+    history.replaceState(null, "", location.pathname);
+    started = !!(await callTool("present_start", { service_id: start }).catch(() => null));
+  }
   const ps = await callTool("get_presentation_state").catch(() => ({}));
   noteSeq(ps);                             // 서버 epoch·seq — 이후 따라잡기·에코를 거르는 기준
-  state.index = ps.index || 0;
-  state.blackout = !!ps.blackout;
-  await loadService(ps.service_id);
+  // 시작을 서버에 알리지 못했어도(오프라인·권한) 고른 예배는 띄운다.
+  const own = start && !started;
+  state.index = own ? 0 : ps.index || 0;
+  state.blackout = own ? false : !!ps.blackout;
+  await loadService(own ? start : ps.service_id);
   renderNow();
   connectWs();
   keepAwake();   // 발표 중 화면이 꺼지거나 잠기지 않게

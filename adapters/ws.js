@@ -1,7 +1,9 @@
-// WebSocket 어댑터 (발표 동기화) — design §13.
+// WebSocket 어댑터 (발표 동기화 · 접속자 표시) — design §13. 설치판(Bun) 서버 전용.
 // Bridges the present_* tools (which publish on the event bus) to presenter clients.
 // Tools stay transport-agnostic; this is the only place that knows about sockets.
-import { EPOCH } from "../core/tools/present.tools.js";
+// (클라우드는 같은 일을 교회 Durable Object가 한다 — cloud/src/church.js)
+import { loadPresentState } from "../core/tools/present.tools.js";
+import { readPresence, presenceList } from "../core/lib/presence.js";
 
 const TOPIC = "present";
 const clients = new Set();
@@ -9,7 +11,8 @@ const clients = new Set();
 // 표시를 켜고 끈다. 발표 화면을 닫으면 live=false로 브로드캐스트된다.
 // seq/epoch = 발표 상태 순서 번호(present.tools.js 참고). 새 연결은 지금 값을 받아
 // 서버가 재시작됐는지(epoch가 다른지) 알 수 있다.
-let lastState = { action: "init", index: 0, blackout: false, service_id: null, live: false, seq: 0, epoch: EPOCH };
+let lastState = null;   // 첫 연결 때 발표 상태 저장소에서 읽는다
+const state = () => (lastState ??= { action: "init", ...loadPresentState({}), live: false });
 let presenters = 0;
 let darkTimer = null;   // 발표 화면 새로고침(잠깐 끊김)에 깜박이지 않도록 유예 타이머
 
@@ -21,9 +24,17 @@ export function broadcast(obj) {
 }
 
 function setLive(live) {
-  if (lastState.live === live) return;
-  lastState = { ...lastState, live };
+  if (state().live === live) return;
+  lastState = { ...state(), live };
   broadcast({ type: "present", ...lastState });
+}
+
+// 접속자 표시 — 편집기 소켓마다 마지막으로 보낸 값(설치판에는 로그인이 없어 who는 없다 → 기기 이름으로 보인다).
+function presenceNow() {
+  return presenceList([...clients].map((ws) => ws.data?.presence).filter(Boolean));
+}
+function sendPresence() {
+  broadcast({ type: "presence", list: presenceNow() });
 }
 
 // Bun.serve websocket handlers.
@@ -33,12 +44,14 @@ export const websocket = {
     if (ws.data?.role === "presenter") {
       presenters++;
       clearTimeout(darkTimer); darkTimer = null;   // 재접속 → "발표 꺼짐" 예약 취소
-      if (!lastState.live) setLive(true);           // 첫 발표 화면 → live 통지
+      if (!state().live) setLive(true);             // 첫 발표 화면 → live 통지
     }
-    ws.send(JSON.stringify({ type: "present", ...lastState, live: presenters > 0 })); // catch new clients up
+    ws.send(JSON.stringify({ type: "present", ...state(), live: presenters > 0 })); // catch new clients up
+    if (ws.data?.role !== "presenter") ws.send(JSON.stringify({ type: "presence", list: presenceNow() }));
   },
   close(ws) {
     clients.delete(ws);
+    if (ws.data?.presence) sendPresence();
     if (ws.data?.role === "presenter") {
       presenters = Math.max(0, presenters - 1);
       if (presenters === 0) {
@@ -48,17 +61,23 @@ export const websocket = {
       }
     }
   },
-  message() {
-    // Presenter is a passive follower for now; control flows via present_* tools.
+  message(ws, text) {
+    // 발표 화면은 따라가기만 한다 — 조작은 present_* 도구(HTTP)로 온다. 편집기는 접속자 표시만 보낸다.
+    if (ws.data?.role === "presenter") return;
+    const p = readPresence(typeof text === "string" ? text : new TextDecoder().decode(text));
+    if (!p) return;
+    if (!ws.data) return;   // 서버가 upgrade에서 항상 객체를 붙인다
+    ws.data.presence = { ...p, who: null, at: new Date().toISOString() };
+    sendPresence();
   },
 };
 
 // 이벤트 버스 → 소켓. 서버가 시작할 때 한 번 부른다(런타임의 events를 넘긴다).
 export function wireWebSocketEvents(events) {
   // present_* tools publish the full current state here.
-  events.subscribe(TOPIC, (state) => {
-    const { origin, nonce, ...rest } = state || {};
-    lastState = { ...lastState, ...rest, live: presenters > 0 };
+  events.subscribe(TOPIC, (st) => {
+    const { origin, nonce, ...rest } = st || {};
+    lastState = { ...state(), ...rest, live: presenters > 0 };
     // origin·nonce는 이번 명령에만 붙는다(새로 붙는 연결의 따라잡기 메시지에는 넣지 않는다).
     broadcast({ type: "present", ...lastState, origin: origin ?? null, nonce: nonce ?? null });
   });

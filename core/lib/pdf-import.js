@@ -183,8 +183,10 @@ async function pdfBytesToPngBuffers(bytes) {
 }
 
 // 페이지 이미지 버퍼들을 uploads에 저장(ext=".png"|".webp")하고 URL 배열 반환.
-async function saveImages(buffers, ext) {
-  return await Promise.all(buffers.map((buf) => saveUpload("slide" + ext, buf).then((r) => r.url)));
+// storage = 런타임 저장소(ctx.storage). v4.21에서 saveUpload가 저장소를 받게 바뀌었는데 여기만
+// 예전 모양(파일명, 바이트)으로 불러 가져오기가 통째로 실패했다("storage.put is not a function").
+async function saveImages(storage, buffers, ext) {
+  return await Promise.all(buffers.map((buf) => saveUpload(storage, "slide" + ext, buf).then((r) => r.url)));
 }
 
 // 파일(office/pdf) → 페이지 이미지 { ext, buffers }. office는 먼저 PDF로 변환하고,
@@ -200,14 +202,14 @@ async function renderFileToImages(filename, bytes) {
 }
 
 // 업로드 바이트 → 슬라이드 배열(캐시 없음). /api/import(브라우저 업로드)용.
-export async function fileToSlides(filename, bytes) {
+export async function fileToSlides(storage, filename, bytes) {
   const ext = "." + (filename.split(".").pop() || "").toLowerCase();
   if (OFFICE_EXT.has(ext) || ext === ".pdf") {
     const img = await renderFileToImages(filename, bytes);
-    return (await saveImages(img.buffers, img.ext)).map(imageSlide);
+    return (await saveImages(storage, img.buffers, img.ext)).map(imageSlide);
   }
   if (IMAGE_EXT.has(ext)) {
-    const { url } = await saveUpload(filename, bytes);
+    const { url } = await saveUpload(storage, filename, bytes);
     return [imageSlide(url)];
   }
   throw new Error(`지원하지 않는 형식: ${ext} (PPT/PDF/이미지). LibreOffice 미설치 시 PPT는 PDF로 내보내세요.`);
@@ -216,10 +218,10 @@ export async function fileToSlides(filename, bytes) {
 // 서버 경로 파일 → 슬라이드 배열. 렌더 캐시로 "변환"만 건너뛰고, 이미지는 항상
 // uploads(영구)에 저장해 /uploads/ 를 참조한다 → 슬라이드는 캐시 삭제와 무관하게 안전하고
 // 내보내기(export) 시 그대로 번들된다. 라이브러리·import_pdf(자주 쓰는 PPT)용.
-export async function fileToSlidesFromPath(path) {
+export async function fileToSlidesFromPath(storage, path) {
   const ext = extname(path).toLowerCase();
   if (IMAGE_EXT.has(ext)) { // 이미지는 변환 불필요 — 그대로 업로드
-    const { url } = await saveUpload(basename(path), readFileSync(path));
+    const { url } = await saveUpload(storage, basename(path), readFileSync(path));
     return [imageSlide(url)];
   }
   if (!OFFICE_EXT.has(ext) && ext !== ".pdf") {
@@ -230,7 +232,7 @@ export async function fileToSlidesFromPath(path) {
     img = await renderFileToImages(basename(path), readFileSync(path));
     putCachedImages(path, RENDER_WIDTH, img.buffers, img.ext);   // 다음을 위해 캐시
   }
-  return (await saveImages(img.buffers, img.ext)).map(imageSlide);   // 항상 uploads에 영구 저장
+  return (await saveImages(storage, img.buffers, img.ext)).map(imageSlide);   // 항상 uploads에 영구 저장
 }
 
 // 캐시만 채운다(가져오지 않음). 미리 변환(prerender)용. 이미 신선하면 렌더 생략.

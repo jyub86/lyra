@@ -64,7 +64,7 @@ export async function handleApi(req, url) {
     try {
       const c = ctx();
       if (!c.db.query("SELECT id FROM services WHERE id = ?").get(serviceId)) return json({ error: `unknown service: ${serviceId}` }, 404);
-      const slides = await fileToSlides(file.name, await file.arrayBuffer());
+      const slides = await fileToSlides(c.storage, file.name, await file.arrayBuffer());
       // 페이지별 add_slide 반복 대신 한 트랜잭션으로 일괄 삽입 + "changed" 이벤트 1회
       // (발표 화면이 매 페이지마다 전체를 다시 불러오는 것 방지).
       const slide_ids = insertSlides(c.db, serviceId, slides, position, c.actor);

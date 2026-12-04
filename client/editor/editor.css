@@ -661,3 +661,16 @@ body.touch .slide-row .row-acts button {
 }
 .update-btn:hover { filter: brightness(1.08); border-color: #2ea043; }
 .update-btn:disabled { opacity: .7; cursor: default; }
+
+/* 🔗 보기 링크 모달 */
+.vl-new { display: flex; gap: 10px; align-items: center; margin: 10px 0; }
+.vl-new .primary { flex: 1; width: auto; }
+.vl-exp { display: flex; gap: 6px; align-items: center; font-size: 13px; white-space: nowrap; }
+.vl-made { margin: 6px 0 10px; }
+.vl-url { display: flex; gap: 6px; }
+.vl-url input { flex: 1; min-width: 0; font: 12px/1.4 ui-monospace, monospace; padding: 6px 8px; }
+.vl-list { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow: auto; }
+.vl-row { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 8px; font-size: 12px; }
+.vl-row .vl-meta { color: var(--muted, #9aa); }
+.vl-row.off { opacity: .55; }
+.vl-row input[type=date] { font-size: 12px; }

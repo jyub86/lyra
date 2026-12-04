@@ -7,7 +7,11 @@
   ──▶ Worker(src/worker.js): 정적 자산 · Access JWT 확인 · 라우팅 (본문은 읽지 않는다)
         /api/* · /ws · /mcp  ──▶ 교회 Durable Object(src/church.js): SQLite + Registry + WebSocket 방 + 원격 MCP
         /uploads/<sha256>.<ext> ──▶ R2 media/<sha256>.<ext> (Range · 불변 캐시)
+        /v/<토큰>[/data | /m/<sha256>.<ext>] ──▶ 공개 보기 링크(로그인 없음 · 이 경로만 Access Bypass) → DO가 토큰·허용 목록 판단 → R2
 ```
+
+- **클라우드에는 내보내기가 없다**(오너 결정 2026-12-04): PDF·이미지·`.lyra` 내보내기는 설치판에서만. 보여 줄 때는 공개 보기 링크.
+- **Workers 무료 플랜**에 맞춘다: 클라우드 경로의 어떤 요청도 Worker CPU 10ms를 넘지 않는다(아래 스테이징 실측).
 
 - **읽기 전용**(`LYRA_READONLY="1"`): 쓰기 도구는 Registry의 `execute()`가 `READONLY`로 거절한다. 발표 넘기기(`present_*`)만 된다.
 - **역할**: Worker는 JWT에서 **누구인지**(이메일 또는 서비스 토큰 Client ID)만 뽑아 `x-lyra-actor`로 넘기고(밖에서 온 같은 헤더는 지운다),
@@ -31,21 +35,22 @@
 | `src/mcp.js` | 원격 MCP(`createMcpHandler` + `core/mcp-core.js`) · 쓰기 전후에 `mcp-guard` |
 | `src/mcp-guard.js` | 원격 MCP 쓰기 한도(행위자별 분당 60회) · `mcp_log` 표 |
 | `src/migrate-do.js` | 이전 도구가 부르는 DO 쪽 적재·확인 끝점 |
-| `src/cloud.tools.js` | 클라우드판 `content_status`·`list_fonts`·`get_video_poster` + `create_upload`·`finish_upload`·`cancel_upload` + `get_download_link`·`set_mcp_max_role`·`list_mcp_log` |
+| `src/cloud.tools.js` | 클라우드판 `content_status`·`list_fonts`·`get_video_poster` + `create_upload`·`finish_upload`·`cancel_upload` + `get_download_link`(미디어만) + 보기 링크 4개(`create_view_link`·`list_view_links`·`update_view_link`·`revoke_view_link`, 편집자 이상) + `set_mcp_max_role`·`list_mcp_log` |
 | `src/uploads.js` | media·upload_sessions 표, 올리기 주소(presigned/relay)·마치기·확인 |
 | `src/sigv4.js` | presigned URL(SigV4, WebCrypto만) |
-| `src/media-scan.js` | 옛 파일 media 행 만들기 · CRC32 채우기(DO 알람) |
-| `src/exports-do.js` · `src/exports-worker.js` | 내보내기: 1회용 토큰 · .lyra 매니페스트(DO) / PDF(Browser Run)·.lyra 스트리밍(Worker) |
-| `src/zip-stream.js` | 무압축 zip을 길이를 미리 알고 흘려 쓰기(FixedLengthStream) |
+| `src/media-scan.js` | 옛 파일 media 행 만들기(DO 알람, R2 목록 100개씩 — 알람당 CPU 3~6ms) |
+| `src/view-links.js` | 공개 보기 링크: 토큰(해시만 저장)·만료·취소 · 보이는 장만 담은 내용 · 미디어 허용 목록 · 하루 상한(DO) |
+| `../client/viewer/` | 보기 링크 화면(`/v/_/`로 서빙) — 같은 렌더러 · 키·탭 넘기기 · 편집 UI 없음 |
 | `migrate/migrate.js` | 이전 도구(오너의 맥에서 실행) — `plan`·`run`·`members`·`verify` + 옮기는 날 `sync`(바뀐 행만 · 지운 행 지우기) |
 | `migrate/rollback.js` | 되돌리기 — DO 덤프 + R2 → 설치판 `worship.db` + `uploads/`(클라우드에 쓰지 않는다) |
 | `scripts/build-assets.js` | `client/`·`themes/`·`data/fonts` → `public/`(복사만) |
 | `scripts/deploy-config.js` | 주소를 넣은 배포 설정(`.wrangler.deploy.jsonc`, git 제외) |
 | `test/*.test.js` | 단위 시험(루트 `bun run test`에 같이 돈다) |
-| `test/e2e-local.js` | 1단계 완료 기준 53개 — `wrangler dev`(읽기 전용)에 대고 |
-| `test/e2e-write.js` | 2단계 쓰기 경로 27개 — `bun run dev:write`에 대고(합성 데이터) |
-| `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기 12개 |
-| `test/e2e-mcp.js` | 원격 MCP 쓰기 31개 — 역할별 목록·봇·업로드·`build_weekly_service`·내려받기 링크·로그·한도(합성 데이터) |
+| `test/e2e-local.js` | 1단계 완료 기준 52개 — `wrangler dev`(읽기 전용)에 대고(성경 본문·4바이트 미디어 2개는 실데이터 사본이 있어야 통과) |
+| `test/e2e-write.js` | 2단계 쓰기 경로 26개 — `bun run dev:write`에 대고(합성 데이터 · 내보내기 경로가 404인지 포함) |
+| `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기 메뉴 없음·보기 링크(만들기·새 브라우저로 보기·넘기기·취소·검토자) 17개 |
+| `test/e2e-mcp.js` | 원격 MCP 쓰기 35개 — 역할별 목록(보기 링크 도구는 편집자만)·봇·업로드·`build_weekly_service`·내려받기 링크·보기 링크·로그·한도(합성 데이터) |
+| `test/e2e-view.js` | 공개 보기 링크 48개 — `wrangler dev`를 스스로 띄워(포트 8789) 로그인 없이 열기·숨긴 장·미디어 허용 목록·취소·만료·하루 상한·역할·헤더 |
 | `test/e2e-cutover.js` | 옮기는 날·되돌리기 18개 — wrangler dev를 읽기 전용 → 쓰기 가능으로 스스로 띄워 sync·verify·설치판 읽기 전용·이번 주 받기·rollback(합성 데이터) |
 | `../scripts/lyra-remote.js` | 주보 자동화용 셸 클라이언트(whoami 확인 · 업로드 · 도구 호출) — Claude Code와 같은 설정 파일을 읽는다 |
 | `test/cpu-bench.mjs` | Worker·DO의 요청당 CPU를 V8(Node)에서 잰다 |
@@ -146,7 +151,7 @@ npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8787/mcp --transport 
   지금 장을 남이 고치는 중이면 캔버스 위에 한 줄 안내. 덮어쓰기는 여전히 rev(`base_rev`)가 막는다.
   메시지는 행 쓰기가 없다(attachment는 메모리·Hibernation 직렬화). 휴대폰(≤767px)에서는 상단바 표시를 숨긴다.
 
-## 편집 경로 — 업로드 · 가져오기 · 내보내기(2단계 2번)
+## 편집 경로 — 업로드 · 가져오기(2단계 2번)
 
 서버(Worker·DO)에는 ffmpeg·LibreOffice·poppler·크롬이 없다(설계 3.5). 그래서 **바이트는 브라우저와 R2 사이에서만** 오가고,
 DO는 판단·기록만 한다. 편집기는 `whoami.local`로 클라우드인지 알고 같은 버튼이 다른 길을 탄다(`client/shared/api.js` `isCloud()`).
@@ -158,9 +163,7 @@ DO는 판단·기록만 한다. 편집기는 `whoami.local`로 클라우드인�
 | PDF·이미지 → 슬라이드 | poppler + cwebp | **pdf.js**가 쪽마다 2560px WebP(품질 90 — 설치판과 같은 값) → `add_image_slides` |
 | PPT(.pptx) | LibreOffice | "PowerPoint에서 PDF로 저장해서" 안내(설치판에서는 그대로) |
 | 주보 성구 추출 | Node pdf.js + poppler | 브라우저 pdf.js — **같은 규칙 파일**(`core/lib/pdf-refs-core.js`, `client/shared`에 생성 사본) |
-| PDF 내보내기 | 헤드리스 크롬 | **Browser Run**(`env.BROWSER.quickAction("pdf")`)이 `/export` 화면을 굽는다 |
-| 이미지 내보내기 | 크롬 → pdftoppm → cwebp | Browser Run PDF(번호 없이) → 브라우저 pdf.js가 장마다 WebP → zip |
-| .lyra 내보내기 | 서버가 zip을 굽는다 | DO 매니페스트 + Worker가 R2 본문을 **그대로 이어** 흘린다(무압축 zip, CRC32는 미리 계산) |
+| PDF·이미지·.lyra 내보내기 | 됨 | **없다**(오너 결정 2026-12-04) — 메뉴·`/api/export/*`(404)·MCP 도구 모두 없다. 보여 줄 때는 **공개 보기 링크**, 파일이 필요하면 설치판("이번 주 예배 받기" 사본)에서 |
 | .lyra·예전 JSON 가져오기 | 서버가 푼다 | 브라우저가 풀어 첨부를 올리고(같은 파일은 건너뜀) `import_service(url_map)` |
 | 루프 영상 굽기 · PPT 라이브러리 · 상태 점검 · 업데이트 | 됨 | 설치판 전용(메뉴를 감추거나 누르면 이유를 말한다) |
 
@@ -172,38 +175,27 @@ DO는 판단·기록만 한다. 편집기는 `whoami.local`로 클라우드인�
   R2 바인딩에 흘린다. 한 번에 올리는 파일은 `put({sha256})`로 **R2가 sha256을 확인**한다(`verified='sha256'`). CORS·API 토큰이 필요 없다.
   요청 본문 한도(무료 100MB) 때문에 95MiB를 넘으면 50MiB 조각 멀티파트(두 방식 공통). wrangler dev는 이 방식으로 시험한다.
 
-**media 표**(설계 4.9): 올릴 때 이름·크기·길이·해상도·코덱·CRC32·대표 프레임을 적는다. 1단계에서 옮긴 파일은 DO가 처음 깰 때
-알람(`src/media-scan.js`)이 R2 목록으로 행을 만들고 CRC32를 채운다 — 실데이터 사본 588개 · 210MB에서 행 쓰기 약 1,180(한 번),
-알람 한 번에 16MB까지(네이티브 `zlib.crc32`, M1에서 64MB 3~4ms). 그 사이 .lyra 내보내기는 `409 MEDIA_PENDING`(편집기가 기다렸다 다시 묻는다).
-
-**Browser Run이 Access를 지나는 법**: 내보내기를 누르면 Worker가 DO에서 **1회용 토큰**(예배 하나 · 3분 · 해시만 저장)을 받아
-`setExtraHTTPHeaders`로 `CF-Access-Client-Id/Secret`(내보내기 전용 서비스 토큰) + `x-lyra-export-token`을 싣는다. 그 브라우저의 요청은
-DO가 멤버 표가 아니라 토큰으로 판단해 **그 예배의 `get_service`·`get_video_poster`만** 들어준다. 끝나면 토큰을 지운다.
-대표 프레임이 없는 옛 영상은 내보내기 직전에 **편집기 브라우저가 떠서 올린다**(Browser Run은 영상을 풀지 않는다).
+**media 표**(설계 4.9): 올릴 때 이름·크기·길이·해상도·코덱·CRC32(브라우저가 준 값 — 기록만)·대표 프레임을 적는다. 1단계에서 옮긴 파일은
+DO가 처음 깰 때 알람(`src/media-scan.js`)이 R2 목록을 **100개씩** 읽어 행을 만든다(이어 갈 자리는 `do_meta`). 예전에는 CRC32까지 계산해
+알람당 64~190ms였다 — 클라우드 `.lyra` 내보내기를 없애 CRC32가 필요 없어졌고, 무료 플랜에 맞춰 묶음을 줄였다(스테이징 592개 = 알람 6번 · 3~6ms).
 
 ```sh
 # 쓰기 경로 시험(로컬, 합성 데이터) — 배포판은 읽기 전용 그대로
-cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write     # LYRA_READONLY 0 · relay 업로드 · 내보내기 우회
+cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write     # LYRA_READONLY 0 · relay 업로드
 bun run cloud/migrate/migrate.js members --url http://127.0.0.1:8787 --state <작업 폴더> --file cloud/test/dev-members.json
-bun run cloud/test/e2e-write.js --big     # 27개(100MiB 멀티파트 포함)
-bun run cloud/test/e2e-editor.js          # 12개(구글 크롬 + ffmpeg 필요)
+bun run cloud/test/e2e-write.js --big     # 26개(100MiB 멀티파트 포함)
+bun run cloud/test/e2e-editor.js          # 17개(구글 크롬 + ffmpeg 필요)
 ```
 
 실측(로컬 wrangler dev, M1 Max):
 
 | 항목 | 값 |
 |---|---|
-| PDF 내보내기 3장(로컬 크롬이 Browser Run 대신) | 첫 실행 13초(크롬 기동) · 이후 1.0~1.3초 · 브라우저 시간 726ms |
-| .lyra 스트리밍(실데이터 사본에서 첨부가 가장 큰 예배: 73개 · 98.5MB) | 0.48초 · `unzip -t` 오류 없음 · 첨부 sha256 73/73 일치 |
 | 100MiB 멀티파트(relay, 50MiB 조각 2개) | 1.1~1.4초 · 받은 파일 sha256 일치 |
-| 옛 파일 media 행·CRC32(588개 · 210MB) | 알람 여러 번 · 2초 간격 · 행 쓰기 ≈ 1,180(한 번만) |
+| 옛 파일 media 행(588개 · 210MB) | 알람 6번(100개씩) · 1초 간격 · 파일마다 행 하나(한 번만) |
 
 **배포 전에 오너가 할 일**(돈이 들거나 대시보드에서 눌러야 하는 것 — 이 PR은 배포판을 바꾸지 않는다):
 1. 업로드 방식 고르기: relay(`wrangler secret put LYRA_UPLOAD_SECRET` 하나) 또는 presigned(R2 API 토큰 + 버킷 CORS).
-2. PDF·이미지 내보내기: Access 서비스 토큰 하나(이름 예: `lyra-export`)를 만들고 편집기 Access 앱 정책에 **Service Auth**로 추가 →
-   `wrangler secret put LYRA_EXPORT_CLIENT_ID`·`LYRA_EXPORT_CLIENT_SECRET`. Browser Run은 무료 플랜 하루 10분 · 10초에 1번(넘으면 편집기가
-   "오늘 한도" 안내).
-3. 스테이징(별도 Worker·DO·버킷·Access 앱)에서 Browser Run이 Access를 실제로 지나는지 한 번 확인 — 로컬에서는 Access가 없어 확인할 수 없다.
 
 ## 원격 MCP 쓰기 · 주보 자동화(2단계 3번)
 
@@ -212,8 +204,9 @@ bun run cloud/test/e2e-editor.js          # 12개(구글 크롬 + ffmpeg 필요)
 | 역할(원격 MCP) | 도구 | 비고 |
 |---|---:|---|
 | reviewer(검토자) | 27 | 읽기 26 + `get_download_link` |
-| automation(주보 봇) · editor(편집자) | 67 | + 쓰기 40(설계의 쓰기 35 + `build_weekly_service`·`add_image_slides`·`create_upload`·`finish_upload`·`cancel_upload`) |
-| admin | 67 | 원격 MCP는 **상한 `mcp_max_role`(기본 editor)** 을 씌운다 — 예배 삭제·콘텐츠 재등록·설정은 편집기에서만 |
+| automation(주보 봇) | 67 | + 쓰기 40(설계의 쓰기 35 + `build_weekly_service`·`add_image_slides`·`create_upload`·`finish_upload`·`cancel_upload`) |
+| editor(편집자) | 71 | + 보기 링크 4개(`create_view_link`·`list_view_links`·`update_view_link`·`revoke_view_link` — 도구 `min_role: "editor"`라 봇·검토자 목록에 없다) |
+| admin | 71 | 원격 MCP는 **상한 `mcp_max_role`(기본 editor)** 을 씌운다 — 예배 삭제·콘텐츠 재등록·설정은 편집기에서만 |
 
 - **자동화 역할은 자기가 만든 예배에서만 장을 지운다**(`remove_slide`): `services.created_by`(새 열, 만든 행위자 — 사람은 이메일, 봇은 등록 이름 `bot:weekly-bulletin`)가
   같을 때만. 예전 예배(`created_by` 없음)·남이 만든 예배는 `FORBIDDEN`. 추가·수정은 어디서나 된다(rev가 덮어쓰기를 막는다).
@@ -223,7 +216,7 @@ bun run cloud/test/e2e-editor.js          # 12개(구글 크롬 + ffmpeg 필요)
   인자·결과 본문은 남기지 않는다(가사·광고 문구가 로그에 쌓이지 않게). 쓰기 500번마다 90일 넘은 행을 지운다. 관리자가 편집기 HTTP로
   `list_mcp_log`를 본다(원격 MCP에는 없다). 행 쓰기 = 쓰기 호출당 +1.
 - **`set_mcp_max_role(role)`**(관리자, 원격 MCP 비노출): 원격 MCP 상한을 바꾼다. reviewer로 내리면 모든 MCP 연결이 읽기만 된다(비상 스위치).
-- **`get_download_link({service_id | url, include_assets})`**(읽기): `.lyra` 패키지나 미디어 파일 하나의 **서명 링크(15분)**.
+- **`get_download_link({url})`**(읽기): 미디어 파일 하나의 **서명 링크(15분)**. 예배 패키지(`.lyra`)는 클라우드에서 만들지 않는다(`service_id`를 주면 이유와 함께 거절).
   `curl -L -o 파일 '<url>'`로 받는다. 서명이 곧 인증이라 Worker는 이 경로(`/api/download`)와 `/api/upload-relay`에서 JWT를 보지 않는다
   (서명 비밀값 = `LYRA_UPLOAD_SECRET`, 올리기 서명과 종류 `t`가 달라 서로 못 쓴다).
   ⚠️ Access는 엣지에서 먼저 막으므로 **서비스 토큰 없는 curl**로 받으려면 이 두 경로에 **Bypass Access 앱**이 필요하다(오너 결정 —
@@ -277,7 +270,7 @@ printf '{"CF-Access-Client-Id":"%s","CF-Access-Client-Secret":"%s"}' "$id" "$sec
 ```sh
 # 시험(로컬, 합성 데이터)
 cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write
-bun run cloud/test/e2e-mcp.js       # 31개
+bun run cloud/test/e2e-mcp.js       # 35개
 ```
 
 실측(로컬 wrangler dev, M1 Max, 합성 4주치):
@@ -303,7 +296,7 @@ Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략
   HTTP `list_services` → 오늘(KST) 이후 가장 가까운 날의 예배 전부 → `export_service(assets:false)` + 첨부를 `/uploads/<sha256>.<ext>`에서 **하나씩**
   (sha256 확인 · 같은 이름이 있으면 건너뜀 · 주소 그대로) → `import_service`. 같은 클라우드 예배를 다시 받으면 예전 사본을 지운다(발표 중이면 남긴다).
   대응표는 settings `cloud_mirrors`(설치판 전용 — sync·rollback이 옮기지 않는다). 상태는 `cloud_mirror_status`(토큰 값은 보이지 않는다).
-  설계는 ".lyra를 받아"였지만 첨부를 하나씩 받는 쪽을 골랐다 — `/uploads`는 Worker CPU 0~2ms, `.lyra`는 Worker가 이어 붙여 105MB에 41~84ms(아래 실측).
+  설계는 ".lyra를 받아"였지만 첨부를 하나씩 받는 쪽을 골랐다 — `/uploads`는 Worker CPU 0~2ms다(클라우드 `.lyra` 내보내기는 그 뒤 없앴다).
 - **옮기는 날 `migrate.js sync`**: 앱 표 9개(예배·장·템플릿·테마·설정·스냅샷·찬양 3)를 클라우드 덤프와 비교해 **다른 행만** `/_migrate/rows`로,
   설치판에 없는 행은 새 끝점 **`/_migrate/prune`** 으로 지운다(앱 표만 · 템플릿은 custom만 · 설정·콘텐츠 표 거절 · 예배를 지우면 그 장도).
   클라우드가 쓰기 가능이면 sync도 prune도 거절한다(`/_migrate/status`가 `readonly`를 알려 준다 · `--force`로만). 예산을 넘으면 쓰기 전에 멈춘다.
@@ -318,28 +311,40 @@ Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략
 | `bun run cloud/test/e2e-cutover.js`(wrangler dev 두 번) | 18/18 — sync 미리 보기(+2/−1) → 실제 → verify 일치 → 다시 0행 · 설치판 읽기 전용(CLI 종료코드 2) · 쓰기 가능 클라우드는 sync 거절 · 클라우드 편집 → 읽기 전용 설치판이 받기(sha256) · 다시 받기 = 사본 교체 · rollback → 설치판 서버로 3/3 예배 · 6/6 첨부 대조 |
 | 스테이징(배포 환경, 591개·214.6MB) | rollback 바탕 없이 **29초**(전부 받음) · 바탕 폴더로 **1.5초**(592개 복사 · 1개 받음) · 되돌린 폴더로 설치판 서버를 띄워 예배 4/4 · 첨부 590/590 sha256 일치 |
 
+## 공개 보기 링크 · 내보내기 없음 · 무료 플랜(2단계 5번)
+
+오너 결정(2026-12-04). 운영 순서·Bypass 앱 명령·경로 확인 표·한도는 **`docs/cloud-cutover.md` 8절**.
+
+- **보기 링크** `/v/<토큰>`: 로그인 없이 한 예배를 **보기만**(숨긴 장 빠짐 · 그 예배가 쓰는 미디어만 `/v/<토큰>/m/<sha256>.<ext>` · noindex · CSP).
+  토큰은 32바이트 난수, DO `view_links`에는 sha256만(service_id · created_by · created_at · expires_at · revoked_at). 기본 만료 = 예배일 + 14일, 취소는 즉시.
+  Worker(`src/worker.js` `view()`)는 Access JWT 없이 이 경로만 받아 DO의 `/_view/data`·`/_view/media`(헤더 `x-lyra-view`)에 묻는다. 화면은 정적 `client/viewer/`.
+  내용은 DO가 60초 기억하고 예배가 바뀌면(`changed`) 비운다. 한도: 링크별 분당 1,200(`VIEW_RATE` 바인딩) · 링크별 하루 `LYRA_VIEW_DAILY_LIMIT`(10,000) ·
+  전체 하루 `LYRA_VIEW_DAILY_TOTAL`(30,000). 도구 4개는 `min_role: "editor"`(`core/tools/registry.js` — 역할 검사 한 곳에서, MCP 목록에서도 빠진다).
+  나중에 발표 따라가기(live-follow)를 붙일 자리: 뷰어가 `/data`를 다시 읽는 구조 + 발표 상태는 DO에 있다(지금은 각자 넘긴다).
+- **내보내기 없음**: `/api/export/*` = 404, `export_service_package`는 설치판 전용(`core/tools/package-local.tools.js`), Browser Run 바인딩 없음.
+  `export_service`(JSON)는 남는다 — 설치판 "이번 주 예배 받기"와 클라우드 가져오기 흐름이 쓴다.
+- **편집 · 「발표 준비」(오프라인 캐시, 3단계)는 편집자 이상만**. 검토자 역할은 남겨 두었다(방송실 PC 토큰·MCP 읽기 전용 연결 — 존폐는 오너가 정한다).
+
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
 
 운영과 섞이지 않는 별도 Worker(`lyra-staging`) · 그 Worker의 DO · R2 버킷(`lyra-staging-media`) · 자기 Access 앱(오너 이메일 +
-서비스 토큰 2개: 내보내기용 · 시험용)에서 쟀다. 설정 만들기: `bun run scripts/deploy-config.js <스테이징 주소> --staging`
+시험용 서비스 토큰 — 내보내기용 토큰은 내보내기를 없애며 지웠다) · 보기 링크용 경로 Bypass 앱(`/v/*`)에서 쟀다. 설정 만들기: `bun run scripts/deploy-config.js <스테이징 주소> --staging`
 (→ `.wrangler.staging.jsonc`, git 제외) → `npx wrangler deploy --config .wrangler.staging.jsonc`. 비밀값은 키체인에서 `wrangler secret put`으로만.
 CPU는 `wrangler tail --format json`의 `cpuTime`(호출마다 ms 정수). 계정은 **Workers 무료 플랜**(유료 구독 없음)이다.
 
 | 항목 | 결과 |
 |---|---|
 | Access 없이 접속 | 302 → Access 로그인(편집기·`/mcp`·`/api/download` 모두) |
-| 내보내기 토큰으로 일반 도구 | 403 — DO가 1회용 내보내기 토큰이 있을 때만 그 예배의 읽기 2개를 허용 |
-| **Browser Run PDF(Access 통과)** | 200 · 25쪽 · 전체 6.8초(브라우저 4.25초) · 한글 정상(Noto Sans KR 웹폰트 + Noto CJK) · Worker CPU 2ms · DO 0~3ms |
 | 원격 MCP 봇(서비스 토큰 → headersHelper → 키체인) | `lyra-remote.js check` 통과 · 업로드 0.7초 · `build_weekly_service` dry_run 211ms / 실제 43장 399ms(DO CPU 9 / **11ms**) · 남의 예배 `remove_slide` FORBIDDEN |
 | `/uploads` 영상 28MB 전체 · Range 1MB | Worker CPU 0~2ms(R2 본문을 그대로 돌려줘 JS를 안 거친다) |
-| **첫 배포 media 스캔**(R2 591개 · 214MB, 새 DO) | 알람 13번 · 알람당 DO CPU **64~190ms** · 합 ≈1.6초 · 벽시계 약 2.5분 · 행 쓰기 ≈1,180 · 모두 `ok` |
-| .lyra 73개 · 105MB(실데이터 최대 예배 모양) | 첫 바이트 0.25초 · 10.5초 · `unzip -t` 깨끗 · **Worker CPU 41~84ms**(4번 모두 `ok`) |
-| .lyra 515개 · 110MB(극단 — 작은 파일 많음) | 첫 바이트 0.14초 · 65초 · Worker CPU **528ms**(`ok`) — 항목당 R2 get·파이프 준비 ≈1ms |
+| **첫 배포 media 스캔**(R2 592개, 새 DO) — 100개 묶음 | 알람 **6번** · 알람당 DO CPU **3~6ms** · 모두 `ok`(예전 CRC32 계산 묶음: 13번 · 64~190ms) |
+| 새 DO의 첫 요청(스키마 만들기) | DO CPU 19ms(한 번만) |
+| **보기 링크**(로그인 없이) | 화면 Worker 0~1ms · `/data` Worker 1~3ms / DO 0~3ms · 미디어 Worker 1~6ms / DO 0ms · 취소 → 108ms 뒤 410 · 경로 표는 `docs/cloud-cutover.md` 8절 |
+| 이메일 OTP(계정 전체 IdP) | 스테이징 로그인 화면에 이메일 입력 · 코드 입력 화면까지 · 틀린 코드는 거절(쿠키 없음) |
+| (예전 · 지금은 없음) Browser Run PDF · `.lyra` 스트리밍 | 25쪽 6.8초 · Worker CPU 2ms / `.lyra` 73개 105MB Worker CPU 41~84ms · 515개 528ms — Worker CPU 무료 10ms를 넘던 유일한 경로 — 오너 결정으로 뺐다 |
 
 읽을 점:
-- **무료 플랜인데 10ms를 넘은 호출이 끊기지 않았다**(DO 알람 최대 239ms, Worker 최대 528ms, 모두 `outcome: ok`). 문서상 무료 Worker는 요청당 10ms,
-  DO는 호출(요청·알람)당 30초다. DO 쪽은 문서대로이고, Worker의 .lyra 스트리밍은 **계약상 한도를 넘는다** — 지금 끊지 않는다고 앞으로도
-  그렇다는 보장은 없다. 실데이터 최대 예배(73개)에서 40~85ms. 유료($5/월)면 기본 30초라 문제없다 → 전환 전 Free/Paid 결정 자료.
-- R2 본문을 그대로 돌려주는 `/uploads`는 크기와 무관하게 0~2ms다. CPU는 **zip을 이어 붙이는 .lyra 내보내기**에서만 든다.
-- 고친 것: .lyra 매니페스트가 첨부마다 R2 `head`를 불러 73개에 7초, 515개는 한 DO 요청의 R2 호출이 1,000개를 넘어 실패했다 →
-  media 표에서 크기를 읽고 모르는 키만 한 번 묻는다(첫 바이트 7초 → 0.25초, 515개 100초+실패 → 0.14초).
+- **무료 플랜 유지(오너 결정 2026-12-04)**: 예전에 10ms를 넘던 것은 Worker의 `.lyra` 스트리밍(41~528ms)과 DO 스캔 알람(64~190ms)뿐이었다 —
+  앞의 것은 클라우드 내보내기를 없애 사라졌고, 뒤의 것은 묶음을 100개로 줄여 3~6ms다. 지금 클라우드 경로에서 Worker CPU가 10ms를 넘는 요청은 없다.
+  DO는 `build_weekly_service`(43장) 9~11ms, 새 DO 첫 요청 19ms(한 번)가 가장 크다(DO 호출당 한도는 문서상 30초).
+- R2 본문을 그대로 돌려주는 `/uploads`·보기 링크 미디어는 크기와 무관하게 0~6ms다.

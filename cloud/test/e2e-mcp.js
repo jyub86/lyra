@@ -9,7 +9,6 @@ import { mkdtempSync, readFileSync, cpSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { unzipSync } from "fflate";
 
 const BASE = (process.argv.find((a) => a.startsWith("http")) || "http://127.0.0.1:8787").replace(/\/+$/, "");
 if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(BASE)) { console.error("로컬 주소에만 돌립니다"); process.exit(2); }
@@ -77,7 +76,10 @@ const lr = await names(RV), le = await names(ED), la = await names(AD), lb = awa
 check("검토자 목록 = 읽기만", lr.length > 0 && !lr.includes("add_slide") && !lr.includes("create_upload") && lr.includes("get_download_link"), `${lr.length}개`);
 check("편집자 목록 = 읽기 + 쓰기 + 업로드·링크", NEW.every((n) => le.includes(n)) && le.includes("remove_slide"), `${le.length}개`);
 check("관리자도 MCP로는 편집자 상한(관리 도구 없음)", JSON.stringify(la) === JSON.stringify(le) && ADMIN_TOOLS.every((n) => !la.includes(n)));
-check("봇(자동화) 목록 = 편집자와 같은 쓰기", JSON.stringify(lb) === JSON.stringify(le));
+const VIEW_TOOLS = ["create_view_link", "list_view_links", "revoke_view_link", "update_view_link"];
+check("보기 링크 도구는 편집자 이상만(검토자·봇 목록에 없음)", VIEW_TOOLS.every((n) => le.includes(n) && !lr.includes(n) && !lb.includes(n)));
+check("봇(자동화) 목록 = 편집자에서 보기 링크만 뺀 같은 쓰기", JSON.stringify(lb) === JSON.stringify(le.filter((n) => !VIEW_TOOLS.includes(n))), `${lb.length}/${le.length}개`);
+check("내보내기 도구는 원격 MCP에 없다", !le.some((n) => /^export_(slide_images|review_pdf|service_package)$/.test(n)));
 check("비노출 도구(관리·발표·base64·로그)는 어느 목록에도 없다", HIDDEN.every((n) => !la.includes(n) && !lb.includes(n)));
 const init = await (await fetch(`${BASE}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...as(ED), "mcp-protocol-version": "2025-06-18" },
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "old", version: "1" } } }) })).text();
@@ -145,28 +147,22 @@ check("봇이 만든 예배(created_by) · 장마다 updated_by = 봇 (lyra-e2e)
   && svcRow.slides.every((s) => s.updated_by === "bot:weekly-bulletin (lyra-e2e)"));
 check("광고 이미지가 새 예배에 들어갔다", JSON.stringify(svcRow?.slides ?? []).includes(adUrl));
 
-// ── 5. 내려받기 링크 — 서명만으로(Access 헤더 없이) ───────────────────────────────────────
-const link = (await tool(BOT, "get_download_link", { service_id: sid })).value;
-// 처음 받을 때는 옮겨 온 파일의 CRC32 검사(알람)가 끝날 때까지 409(MEDIA_PENDING) — 편집기처럼 기다렸다 다시.
-let dl = null, pending = 0;
-for (let i = 0; link && i < 60; i++) {
-  dl = await fetch(link.url);
-  if (dl.status !== 409) break;
-  pending++;
-  await dl.arrayBuffer();
-  await Bun.sleep(1000);
-}
-let zip = null;
-if (dl?.status === 200) zip = unzipSync(new Uint8Array(await dl.arrayBuffer()));
-const svcJson = zip ? JSON.parse(new TextDecoder().decode(zip["service.json"])) : null;
-check("get_download_link(service) → .lyra(서명만)", !!svcJson && svcJson.slides?.length === cd?.total && Object.keys(zip).some((n) => n.startsWith("assets/")),
-  dl ? `${dl.status} · 파일 ${zip ? Object.keys(zip).length : 0}개 · 처음 검사 대기 ${pending}초` : "링크 없음");
+// ── 5. 내려받기 링크(미디어만 — 예배 .lyra는 클라우드에 없다) · 보기 링크 ─────────────────────────
+const svcLink = await tool(BOT, "get_download_link", { service_id: sid });
+check("get_download_link(service)는 없다(.lyra 내보내기 없음)", svcLink.isError && /url/.test(svcLink.text), svcLink.text.slice(0, 80));
 const ml = (await tool(BOT, "get_download_link", { url: adUrl })).value;
 const mb = ml ? new Uint8Array(await (await fetch(ml.url)).arrayBuffer()) : null;
-check("get_download_link(url) → 같은 바이트", !!mb && (await sha(mb)) === (await sha(img)));
-const tampered = link ? link.url.replace(/sig=([0-9a-f])/, (m, c) => `sig=${c === "0" ? "1" : "0"}`) : null;
+check("get_download_link(url) → 같은 바이트(서명만, Access 헤더 없이)", !!mb && (await sha(mb)) === (await sha(img)));
+const tampered = ml ? ml.url.replace(/sig=([0-9a-f])/, (m, c) => `sig=${c === "0" ? "1" : "0"}`) : null;
 check("서명을 바꾸면 403", tampered && (await fetch(tampered)).status === 403);
-check("검토자도 링크는 받는다(읽기)", !(await tool(RV, "get_download_link", { service_id: sid })).isError);
+check("검토자도 미디어 링크는 받는다(읽기)", !(await tool(RV, "get_download_link", { url: adUrl })).isError);
+const vlBot = await tool(BOT, "create_view_link", { service_id: sid });
+check("봇은 MCP로 보기 링크를 못 만든다(FORBIDDEN)", vlBot.isError && /FORBIDDEN/.test(vlBot.text), vlBot.text.slice(0, 80));
+const vlEd = (await tool(ED, "create_view_link", { service_id: sid })).value;
+const vlData = vlEd?.url ? await fetch(`${vlEd.url}/data`) : null;
+const visible = (outline?.slides || []).filter((x) => !x.hidden).length;
+check("편집자는 MCP로 만든다 → 로그인 없이 /data(숨긴 장 뺀 수)", vlData?.status === 200 && (await vlData.json()).slides?.length === visible, vlEd?.url ? vlEd.url.replace(/[^/]{43}$/, "<토큰>") : "");
+if (vlEd?.id) await tool(ED, "revoke_view_link", { link_id: vlEd.id });
 
 // ── 6. mcp_log · 역할 상한 설정 ─────────────────────────────────────────────────────
 const log = await api(AD, "list_mcp_log", { limit: 50 });

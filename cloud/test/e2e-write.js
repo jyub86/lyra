@@ -1,11 +1,10 @@
 #!/usr/bin/env bun
-// 2단계 ② 쓰기 경로(편집기 업로드·가져오기·내보내기)를 로컬 wrangler dev에서 한 번에 확인한다.
-//   cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write       # 읽기 전용 끔 + relay 업로드 + 내보내기 우회
+// 2단계 ② 쓰기 경로(편집기 업로드·가져오기)와 "클라우드에 내보내기 없음"을 로컬 wrangler dev에서 한 번에 확인한다.
+//   cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write       # 읽기 전용 끔 + relay 업로드
 //   bun run cloud/migrate/migrate.js members --url http://127.0.0.1:8787 --state <작업 폴더> --file cloud/test/dev-members.json
 //   bun run cloud/test/e2e-write.js [http://127.0.0.1:8787] [--big]
 // 합성 데이터만 쓴다(실데이터 없음). --big이면 100MiB 멀티파트까지(조각 2개).
 // 배포판에는 절대 돌리지 않는다 — 주소가 localhost가 아니면 바로 멈춘다.
-import { unzipSync } from "fflate";
 import * as zlib from "node:zlib";
 
 const BASE = (process.argv.find((a) => a.startsWith("http")) || "http://127.0.0.1:8787").replace(/\/+$/, "");
@@ -94,62 +93,37 @@ check("add_image_slides(2장)", ai.status === 200 && ai.body.slide_ids?.length =
 const as1 = await api(ED, "add_slide", { service_id: S, background: { type: "video", url: uv.url, loop: true, muted: true }, elements: [{ type: "text", text: "합성 가사", x: 0.1, y: 0.4, w: 0.8, h: 0.2, size: 5 }] });
 check("영상 배경 슬라이드", as1.status === 200);
 
-// ── 5. .lyra 스트리밍(첨부 CRC가 없으면 알람이 채울 때까지 409) ─────────────────────────
-async function pkg(include = true) {
-  for (let i = 0; i < 40; i++) {
-    const r = await fetch(`${BASE}/api/export/package`, { method: "POST", headers: { "content-type": "application/json", ...as(ED) }, body: JSON.stringify({ service_id: S, include_assets: include }) });
-    if (r.status !== 409) return { r, waited: i };
-    await Bun.sleep(500);
-  }
-  return { r: null, waited: 40 };
+// ── 5. 내보내기는 클라우드에 없다(오너 결정 2026-12-04 — PDF·이미지·.lyra는 설치판에서만) ─────────────
+for (const path of ["/api/export/package", "/api/export/pdf", "/api/export/images"]) {
+  const r = await fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json", ...as(ED) }, body: JSON.stringify({ service_id: S }) });
+  check(`${path} 없음(404)`, r.status === 404, String(r.status));
 }
-t0 = performance.now();
-const { r: pr, waited } = await pkg(true);
-const zip = new Uint8Array(await pr.arrayBuffer());
-check(".lyra 내려받기(content-length = 실제 길이)", pr.ok && Number(pr.headers.get("content-length")) === zip.length, `${zip.length}B · 409 ${waited}번 · ${ms(t0)} · 첨부 ${pr.headers.get("x-lyra-assets")}`);
-let files = {};
-try { files = unzipSync(zip); } catch (e) { check("zip 풀기", false, e.message); }
-const sj = files["service.json"] ? JSON.parse(new TextDecoder().decode(files["service.json"])) : {};
-check(".lyra = service.json + 첨부(R2 키 이름) · 내용 같음",
-  sj.format === "worship-service/v2" && sj.slides?.length === 3 &&
-  (await sha(files[`assets/${shaV}.mp4`] || new Uint8Array())) === shaV &&
-  (await sha(files[`assets/${u1.url.slice(9)}`] || new Uint8Array())) === u1.url.slice(9, 73),
-  Object.keys(files).join(", ").replace(/[0-9a-f]{64}/g, "<sha>"));
-check("파일명 = 날짜_부_제목.lyra", /2030-02-03_1부_합성_예배\.lyra/.test(decodeURIComponent(pr.headers.get("content-disposition"))));
-const { r: pr2 } = await pkg(false);
-const z2 = unzipSync(new Uint8Array(await pr2.arrayBuffer()));
-check("참조만 = service.json 하나 · asset_refs에 sha256", Object.keys(z2).length === 1 && JSON.parse(new TextDecoder().decode(z2["service.json"])).asset_refs.every((r) => /^[0-9a-f]{64}$/.test(r.sha256)), /_참조만/.test(decodeURIComponent(pr2.headers.get("content-disposition"))) ? "_참조만" : "?");
+const exportPage = await fetch(`${BASE}/export/?service_id=${S}`, { headers: as(ED), redirect: "manual" });
+check("굽는 화면(/export/)도 배포하지 않는다", exportPage.status === 404, String(exportPage.status));
+const dl = await api(ED, "get_download_link", { service_id: S });
+check("get_download_link는 미디어만(예배 .lyra 링크 없음)", dl.status === 400 && /url/.test(dl.body.error || ""), `${dl.status} ${dl.body.code || ""}`);
+const dlm = await api(ED, "get_download_link", { url: u1.url });
+check("get_download_link(미디어) = 15분 서명 링크", dlm.status === 200 && /\/api\/download\?/.test(dlm.body.url || ""), String(dlm.status));
+const names = (await api(ED, "whoami")).status === 200
+  ? await fetch(`${BASE}/api/tools`, { headers: as(ED) }).then((r) => r.json()).then((j) => (j.tools || j).map((t) => t.name)).catch(() => [])
+  : [];
+check("내보내기 도구가 목록에 없다", names.length > 0 && !names.some((n) => /^export_(slide_images|review_pdf|service_package)$/.test(n)), `${names.length}개`);
+const inner = await fetch(`${BASE}/api/_export/pdf-token`, { method: "POST", headers: { "content-type": "application/json", ...as(ED), "x-lyra-internal": "1" }, body: JSON.stringify({ service_id: S }) });
+check("내부 경로(/api/_*)는 밖에서 못 부른다", inner.status === 404 || inner.status === 403, String(inner.status));
 
-// ── 6. 가져오기(편집기와 같은 길: 첨부는 올리고 url_map으로) ───────────────────────────
+// ── 6. 가져오기(편집기와 같은 길: 첨부는 올리고 url_map으로) — 원본은 export_service(JSON) ─────────────
+const exj = await api(ED, "export_service", { service_id: S, assets: false });
+const sj = exj.body;
+check("export_service(JSON, 첨부 없이)는 그대로(비상 사본 받기가 쓴다)", exj.status === 200 && sj.format === "worship-service/v2" && sj.slides?.length === 3, `${sj.slides?.length}장`);
 const old = "/uploads/01OLDULIDNAME.mp4";
 const payload = { ...sj, title: "가져온 합성", slides: sj.slides.map((s) => ({ ...s, background: s.background?.type === "video" ? { ...s.background, url: old } : s.background })) };
-const re = await upload(ED, "01OLDULIDNAME.mp4", files[`assets/${shaV}.mp4`]);
+const vbytes = new Uint8Array(await (await fetch(BASE + uv.url, { headers: as(ED) })).arrayBuffer());
+const re = await upload(ED, "01OLDULIDNAME.mp4", vbytes);
 const im = await api(ED, "import_service", { payload, url_map: { [old]: re.url } });
 const got = await api(ED, "get_service", { service_id: im.body.service_id });
 check("import_service + url_map(이미 있는 파일 → already)", re.already === true && got.body.slides?.[2]?.background?.url === uv.url, `${got.body.slides?.length}장`);
 
-// ── 7. PDF 내보내기(Browser Run — wrangler dev는 이 컴퓨터의 크롬) ──────────────────────
-t0 = performance.now();
-const pdfRes = await fetch(`${BASE}/api/export/pdf`, { method: "POST", headers: { "content-type": "application/json", ...as(ED) }, body: JSON.stringify({ service_id: S }) });
-const pdf = new Uint8Array(await pdfRes.arrayBuffer());
-let pages = 0;
-if (pdfRes.ok) {
-  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  pages = (await getDocument({ data: pdf.slice(), isEvalSupported: false }).promise).numPages;
-}
-check("PDF 내보내기 = 슬라이드 수만큼 쪽", pdfRes.ok && pdfRes.headers.get("content-type") === "application/pdf" && pages === 3,
-  `${pdfRes.status} · ${pages}쪽 · ${(pdf.length / 1024).toFixed(0)}KB · 전체 ${ms(t0)} · 브라우저 ${pdfRes.headers.get("x-lyra-browser-ms") || "?"}ms`);
-if (!pdfRes.ok) console.log("   ", new TextDecoder().decode(pdf).slice(0, 300));
-
-// ── 8. 내보내기 주체(Browser Run의 신원)는 토큰의 예배 하나만 ──────────────────────────
-const noTok = await api("export-render", "get_service", { service_id: S });
-check("내보내기 주체: 토큰 없으면 403", noTok.status === 403, String(noTok.status));
-const fake = await api("export-render", "get_service", { service_id: S }, { "x-lyra-export-token": "f".repeat(48) });
-check("내보내기 주체: 가짜 토큰 403", fake.status === 403);
-const inner = await fetch(`${BASE}/api/_export/pdf-token`, { method: "POST", headers: { "content-type": "application/json", ...as(ED), "x-lyra-internal": "1" }, body: JSON.stringify({ service_id: S }) });
-check("내부 경로(/api/_*)는 밖에서 못 부른다", inner.status === 404 || inner.status === 403, String(inner.status));
-
-// ── 9. 큰 파일(멀티파트) ────────────────────────────────────────────────────────
+// ── 7. 큰 파일(멀티파트) ────────────────────────────────────────────────────────
 if (BIG) {
   const big = rand(100 * 1024 * 1024, RUN + 9);
   t0 = performance.now();

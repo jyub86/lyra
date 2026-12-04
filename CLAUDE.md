@@ -28,6 +28,34 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.28 (클라우드 2단계 ⑤: 공개 보기 링크 · 클라우드 내보내기 제거 · 무료 플랜)** — 구현 기준(현행). 운영 = **`docs/cloud-cutover.md` 8절**
+> - **오너 결정(2026-12-04)**: 클라우드에는 **내보내기 없음**(PDF·이미지·.lyra — 설치판만) · **Workers 무료 플랜 유지**(클라우드 경로의 어떤 요청도
+>   Worker CPU 10ms 이하) · 편집자 로그인 = **이메일 OTP**(계정 전체 IdP로 켜 둠 — 운영 Access 앱은 그대로, 옮기는 날 멤버 이메일만 더한다) ·
+>   **편집과 「발표 준비」(3단계 오프라인 캐시)는 편집자 이상만** · 검토자 역할은 남겨 둠(방송실 PC 토큰·MCP 읽기 전용이 쓴다 — 존폐는 오너).
+> - **내보내기 제거**: `cloud/src/exports-do.js`·`exports-worker.js`·`zip-stream.js`·Browser Run 바인딩 삭제, DO `/api/export/*` = 404(이유 문장),
+>   편집기 내보내기 메뉴는 클라우드에서 숨김. `export_service_package`는 **`core/tools/package-local.tools.js`(설치판 전용)** 로 옮기고 `package.tools.js` 삭제
+>   (Registry 중립 목록에서 뺐다 — 클라우드 HTTP로 부를 수 있던 구멍). `get_download_link` = 미디어 하나만. `export_service`(JSON)는 남긴다(받기·가져오기).
+> - **공개 보기 링크 `/v/<토큰>`**(`cloud/src/view-links.js`): 토큰 32바이트 base64url(43자) · DO `view_links`에 **sha256만**(+끝 4자 힌트) ·
+>   보이는 장만(id·background·elements·transition + 제목·날짜·테마 — 이메일·rev 없음) · 미디어 허용 목록 = 보이는 장의 `collectAssetUrls`
+>   (`/v/<토큰>/m/<sha256>.<ext>`) · DO 60초 캐시(`changed`·고치기·취소에 비움) · 기본 만료 = 예배일 + 14일(KST 그날 끝, 지났으면 오늘 + 14, **최대 365일** —
+>   서버·편집기 둘 다) · 취소 즉시 410 · 한도: `VIEW_RATE` 바인딩(링크별 분당 1,200) + 하루 링크별 `LYRA_VIEW_DAILY_LIMIT` 10,000 · 전체 `LYRA_VIEW_DAILY_TOTAL`
+>   30,000(UTC 날짜, 25번마다 저장 — DO가 내려가도 이어 센다). Worker가 410/404/429를 격리 공간에 잠시 기억해 DO에 다시 묻지 않는다(화면 껍데기는 늘 준다 —
+>   취소된 링크도 화면이 이유를 보여 준다). Worker → DO `/_view/data`·`/_view/media`(헤더 `x-lyra-view`, Access JWT 없음).
+>   화면 `client/viewer/`(정적 `/v/_/`, 같은 렌더러, 키·탭·밀기, 편집 UI·쓰기·발표 조작 없음, noindex·CSP `default-src 'self'`·no-referrer·DENY —
+>   CSP가 Cloudflare 분석 비콘도 막는다: 주소에 토큰이 있다). live-follow는 자리만(뷰어가 `/data`를 다시 읽는 구조).
+> - **새 Registry 필드 `min_role`**: access가 정하는 역할보다 높아야 할 때만. `refusal()`이 roleAllows 다음에 본다 → MCP 목록에서도 빠진다.
+>   보기 링크 도구 4개(`create/list/update/revoke_view_link`, `cloud.tools.js`) = `min_role: "editor"`. 원격 MCP 수: reviewer 27 · automation 67 · **editor/admin 71**.
+>   편집기 ⚙예배 → 🔗 보기 링크(클라우드 · 편집자 · 쓰기 가능일 때만).
+> - **Access**: `<호스트>/v/*` 경로 한정 **Bypass 앱**(cf CLI) — 더 긴 경로가 이겨 나머지는 그대로 302. 스테이징에서 경로 표(`/v`·`/vx`·`/v/../api/tools`·
+>   `/v/%2e%2e/…`·`/uploads`·`/mcp`·`/ws`·`/_migrate` 등 전부 302) 확인. URL 정규화는 Access보다 먼저 일어난다.
+> - **media 스캔 묶음**: CRC32 계산을 없애고(쓰던 곳 = 클라우드 .lyra뿐) R2 목록 100개씩(`SCAN_BATCH`), 이어갈 자리 `do_meta`.
+>   스테이징 592개 = 알람 6번 · **3~6ms**(예전 64~190ms). 새 DO 첫 요청 19ms(스키마, 한 번).
+> - 시험: `bun run test` **168개**(`cloud/test/view.test.js` 13 — 클라우드 도구 역할은 **`_view-probe.js`를 따로 띄운 프로세스**에서 본다: bun test는
+>   파일끼리 모듈 레지스트리를 같이 써서 같은 프로세스에 cloud.tools.js를 실으면 설치판 목록 수 시험(`tests/mcp.test.js`)에 섞인다),
+>   `cloud/test/e2e-view.js` 48개(스스로 wrangler dev 8789, 하루 상한 25), `e2e-editor.js` 17 · `e2e-mcp.js` 35 · `e2e-write.js` 26.
+>   스테이징(무료 플랜·합성): 증명 33/33 · 새 브라우저 프로필로 로그인 없이 열림 · 취소 108ms · 만료 45초 → 410 · 검토자·자동화 FORBIDDEN ·
+>   Worker CPU 화면 0~1 / data 1~3 / 미디어 1~6ms · OTP 코드 입력 화면까지(틀린 코드 거절). 분당 상한은 로컬에서 한도 5 임시 설정으로(6번째 429).
+
 > ⚠️ **v4.27 (클라우드 2단계 ④: 공존 · 옮기는 날 · 되돌리기)** — 구현 기준(현행). 체크리스트 = **`docs/cloud-cutover.md`**
 > - **설치판 읽기 전용 표시 `data/READONLY`**(`scripts/lyra-readonly.js on --cloud-url … | off | status`, 빈 파일도 됨): `initLocalRuntime`의
 >   `readonlyState()`가 켤 때 읽는다 = `LYRA_READONLY=1`(환경변수를 **명시하면** 이긴다 — `0`이면 파일이 있어도 쓰기). 서버·CLI·stdio MCP 모두.

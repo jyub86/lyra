@@ -5,12 +5,21 @@
 
 ```
 옮기기 전                     옮기는 날                                   옮긴 뒤
-설치판 = 원본(편집)    →  ① 설치판 백업 · 읽기 전용             →   클라우드 = 원본(편집 · 원격 MCP · 주보 자동화)
-클라우드 = 미리보기(읽기)    ② migrate.js sync → verify(일치)          설치판 = 읽기 전용 + "☁ 이번 주 예배 받기"(비상 발표)
+설치판 = 원본(편집)    →  ① 설치판 백업 · 읽기 전용             →   클라우드 = 원본(편집 · 원격 MCP · 주보 자동화 · 보기 링크)
+클라우드 = 미리보기(읽기)    ② migrate.js sync → verify(일치)          설치판 = 읽기 전용 + "☁ 이번 주 예배 받기"(비상 발표) + 내보내기
                             ③ 클라우드 쓰기 열기 · MCP 설정 바꾸기
 ```
 
-`<lyra 주소>`는 교회 도메인의 Lyra 주소(예: `https://lyra.example.org`)다. 이 문서에는 실제 주소·이메일·토큰을 적지 않는다.
+`<lyra 주소>`는 교회 도메인의 Lyra 주소(예: `https://lyra.example.org`), `<lyra 호스트>`는 그 호스트 이름(`lyra.example.org`)이다.
+이 문서에는 실제 주소·이메일·토큰·계정 ID를 적지 않는다.
+
+**오너 결정(2026-12-04)** — 이 문서의 기준:
+- **클라우드에는 내보내기가 없다.** PDF·이미지·`.lyra` 내보내기는 설치판에서만 한다(편집기·라우트·MCP에서 모두 뺐고 Browser Run 바인딩도 없다).
+  보여 줄 때는 **공개 보기 링크**(8절). 비상용 "☁ 클라우드에서 이번 주 예배 받기"와 되돌리기(6절)는 그대로다.
+- **Workers 무료(Free) 플랜 유지.** 클라우드 경로의 어떤 요청도 Worker CPU 10ms를 넘지 않게 만든다(2절 실측).
+- **편집자 로그인 = 이메일 일회용 코드(OTP).** OTP는 **이미 계정 전체에 켜 두었다**(2026-12-04) — 운영 Access 앱은 바꾸지 않았다.
+  옮기는 날에는 운영 정책에 **멤버 이메일만 더하면** 된다(3절).
+- **편집과 「발표 준비」(오프라인 캐시, 3단계)는 편집자 이상만.** 보기 링크 만들기·취소도 편집자 이상.
 
 ---
 
@@ -19,33 +28,61 @@
 | # | 결정 | 자료 · 권장 |
 |---|---|---|
 | 1 | **옮기는 주일** | 주일 예배를 마친 **월요일**을 권장한다 — 다음 토요일(주보 자동 생성)까지 한 주 동안 고칠 시간이 있다. 첫 2주는 설치판을 비상 발표용으로 켜 둔다(완료 기준 = 2주 연속 클라우드 편집 + 실제 예배). |
-| 2 | **무료(Free) / 유료(Paid, 월 $5)** | 아래 2절 측정값. 무료 플랜은 하루 한도를 다 쓰면 **09:00 KST까지** 편집·MCP·발표 API가 멈춘다(일요일 아침이면 예배 직전). 오프라인 발표(3단계) 전에 옮긴다면 설계 권장은 **Paid**. |
-| 3 | **멤버 이메일과 역할** | 관리자 · 편집자 · 검토자(읽기). Access 정책과 DO `members` 표 **두 곳에 같은 목록**을 넣는다(미디어는 Access만 본다). |
-| 4 | **로그인 방법** | Access의 **이메일 일회용 코드(OTP)** 또는 **Google 로그인**. 무료 50명. 둘 다 켜 둘 수도 있다. |
+| 2 | ~~무료/유료~~ | **결정됨: 무료(Free).** 하루 한도를 다 쓰면 **09:00 KST까지** 편집·MCP·발표 API가 멈춘다는 점은 남는다(일요일 아침이면 예배 직전) — 비상 발표는 설치판 "이번 주 예배 받기"(5절), 3단계 오프라인 캐시가 이 위험을 없앤다. 보기 링크는 하루 상한이 있어 한도를 혼자 다 쓰지 못한다(8절). |
+| 3 | **멤버 이메일과 역할** | 관리자 · 편집자 · (검토자). Access 정책과 DO `members` 표 **두 곳에 같은 목록**을 넣는다(미디어는 Access만 본다). 오너가 목록과 날짜를 준다. |
+| 4 | ~~로그인 방법~~ | **결정됨: 이메일 OTP**(계정 전체에 켜져 있다). 무료 50명. |
 | 5 | **방송실 PC에 토큰을 줄지** | "☁ 이번 주 예배 받기"는 검토자(읽기) 서비스 토큰이 필요하다. 윈도우는 키체인이 없어 `cloud.json`에 값이 평문으로 남는다(읽기 전용 토큰이라 새어도 쓰기는 못 한다). 주지 않으면 브라우저로만 발표한다. |
-| 6 | **내려받기 링크 Bypass 앱** | `get_download_link`(원격 MCP)의 링크를 토큰 없는 `curl`로 받으려면 `/api/download`·`/api/upload-relay` 경로에 Access **Bypass** 앱이 필요하다. 없어도 편집기·`lyra-remote.js`는 된다. |
+| 6 | **내려받기 링크 Bypass 앱** | `get_download_link`(원격 MCP, 이제 **미디어 파일 하나만** — 예배 패키지는 없다)의 링크를 토큰 없는 `curl`로 받으려면 `/api/download`·`/api/upload-relay` 경로에 Access **Bypass** 앱이 필요하다. 없어도 편집기·`lyra-remote.js`는 된다. |
+| 7 | **보기 링크 Bypass 앱**(필수 — 보기 링크를 쓰려면) | `<lyra 호스트>/v/*` 경로 하나만 Access를 건너뛰게 한다(3절 명령). 만들지 않으면 보기 링크가 Access 로그인으로 막힐 뿐 아무것도 새지 않는다. |
+| 8 | **검토자 역할을 남길지**(열린 질문) | 사람이 "보기만" 하는 일은 보기 링크가 대신한다. 검토자 역할은 지금 방송실 PC 토큰(#5)과 원격 MCP 읽기 전용 연결이 쓰므로 **지우지 않았다**. 사람 검토자를 멤버로 계속 둘지 정한다. |
+| 9 | (선택) **WAF 속도 제한 규칙** | 무료 플랜에 규칙 1개가 있다. `/v/` 경로를 IP당 예: 10초에 50회로 막으면 Worker까지 오지 않아 요청 수에도 안 잡힌다(8절). 앱 안 상한만으로도 하루 한도는 지킨다. |
 
-## 2. 무료/유료 판단 자료(스테이징 실측 — 무료 플랜 · 합성 데이터)
+## 2. 무료 플랜 자료(스테이징 실측 — 무료 플랜 · 합성 데이터 · `wrangler tail`의 `cpuTime`)
 
 | 무엇 | 측정 | 무료 플랜 문서 한도 |
 |---|---|---|
 | `/uploads` 첨부 내려주기(Worker) | CPU 0~2ms | 10ms — 여유 |
-| PDF 내보내기(Browser Run, 25장) | 6.8초 · Worker CPU 2ms | Browser Run 하루 10분 · 10초에 1번 |
-| `.lyra` 내보내기(Worker가 R2 본문을 이어 흘림) | 73개·105MB = CPU 41~84ms · 515개 = 528ms | 10ms — **넘지만 끊기지 않았다**(모두 outcome ok) |
-| 첫 배포 media 스캔(DO 알람) | 591개·214MB = 알람 13번 · 알람당 DO CPU 64~190ms | DO 30초 — 여유 |
+| 보기 링크 화면 `/v/<토큰>`(Worker, 정적 껍데기) | CPU 0~1ms | 10ms — 여유 |
+| 보기 링크 `/v/<토큰>/data`(Worker → DO) | Worker 1~3ms · DO 0~3ms | 10ms — 여유 |
+| 보기 링크 미디어 `/v/<토큰>/m/<sha256>.<ext>`(Worker → DO 허용 확인 → R2) | Worker 1~6ms · DO 0ms | 10ms — 여유 |
+| 편집기·MCP 도구 호출(만들기·고치기·목록 등) | Worker 1~3ms · DO 0~4ms | 10ms — 여유 |
+| 첫 배포 media 스캔(DO 알람, **100개씩 묶음**) | 592개 = 알람 6번 · 알람당 DO CPU **3~6ms**(예전 CRC32 계산 묶음은 64~190ms) | 10ms 안 |
+| 새 DO의 첫 요청(스키마 만들기 · 한 번만) | DO CPU 19ms | (한 번 — 운영 DO는 이미 만들어져 있다) |
+| `build_weekly_service` 실제(43장) | DO CPU 9~11ms | 주 1회 · 끊기지 않았다(`ok`) |
 | 되돌리기(rollback.js, 591개·214.6MB) | 바탕 폴더 없이 29초 · 바탕 폴더 있으면 1.5초 | (읽기만) |
 | 옮기는 날 sync(합성 4예배) | 바뀐 행만 — 이번 시험 수십 행 | DO 행 쓰기 하루 10만 |
 
-- 판단: 평소 사용(편집·발표·주보)은 무료 한도 안이다. 위험은 ① `.lyra` 큰 내보내기가 문서상 Worker CPU를 넘는 것(지금은 통과 — Cloudflare가
-  언제 엄격하게 적용할지 모른다) ② 하루 한도를 넘으면 09:00 KST까지 멈추는 것. 예배가 걸린 서비스라 **Paid($5)를 권장**한다.
-  무료로 시작한다면 대시보드(Workers·DO 분석)를 첫 2주 매일 본다.
+- 예전 표에 있던 PDF(Browser Run)·`.lyra` 내보내기(Worker CPU 41~528ms — 무료 10ms를 넘던 유일한 경로)는 **클라우드에서 없앴다**.
+- 남는 위험은 하루 요청 한도(Workers 무료 10만 · 09:00 KST 초기화)다. 보기 링크는 링크마다·전체 하루 상한이 있다(8절).
+  첫 2주는 대시보드(Workers·DO 분석)를 매일 본다.
 
 ## 3. 1주 전 준비(배포판은 아직 읽기 전용)
 
 - [ ] **코드 최신으로 배포**(쓰기는 아직 닫힘): `cd cloud && bun run deploy:config <lyra 주소>` → `npx wrangler deploy --config .wrangler.deploy.jsonc`.
-- [ ] **비밀값**(키체인에서 `wrangler secret put`으로만 — 화면에 찍지 않는다):
-      `LYRA_UPLOAD_SECRET`(올리기·내려받기 서명), `LYRA_EXPORT_CLIENT_ID`·`LYRA_EXPORT_CLIENT_SECRET`(PDF 내보내기용 서비스 토큰 — 편집기 Access 앱에 Service Auth).
-- [ ] **Access 정책**: 편집기 앱 = 멤버 이메일(1절 #3·#4). `/mcp` 앱 = 멤버 + 주보 봇 서비스 토큰(Service Auth). 방송실 PC 토큰(1절 #5)은 편집기 앱에.
+      예전 배포에 Browser Run 바인딩이 있었다면 이 배포로 빠진다. 내보내기용 서비스 토큰을 만들어 두었다면 편집기 Access 정책에서 빼고 지운다
+      (`LYRA_EXPORT_CLIENT_ID`·`LYRA_EXPORT_CLIENT_SECRET` 비밀값도 `npx wrangler secret delete`).
+- [ ] **비밀값**(키체인에서 `wrangler secret put`으로만 — 화면에 찍지 않는다): `LYRA_UPLOAD_SECRET`(올리기·내려받기 서명).
+- [ ] **Access 정책 — 멤버 이메일 더하기**(OTP는 이미 계정 전체에 켜져 있다 · 로그인 화면에 "Send login code"가 보이면 된다):
+      편집기 앱과 `/mcp` 앱이 **같이 쓰는 멤버(이메일) 재사용 정책**에 멤버 이메일을 더한다. `update`는 include 목록을 **통째로 바꾸므로**
+      지금 있는 오너 이메일까지 함께 적는다.
+      ```sh
+      cf zero-trust access policies list                       # 멤버(이메일) 정책의 id
+      cf zero-trust access policies get <정책 id>               # 지금 include 확인
+      cf zero-trust access policies update <정책 id> --body '{"name":"<그대로>","decision":"allow",
+        "include":[{"email":{"email":"owner@example.org"}},{"email":{"email":"team@example.org"}}]}'
+      ```
+      `/mcp` 앱 = 멤버 + 주보 봇 서비스 토큰(Service Auth). 방송실 PC 토큰(1절 #5)은 편집기 앱에.
+- [ ] **보기 링크 Bypass 앱**(1절 #7): `<lyra 호스트>/v/*` **한 경로만** 로그인 없이 연다. 나머지 경로는 기존 앱이 그대로 막는다(더 긴 경로가 이긴다).
+      ```sh
+      cf zero-trust access applications create --dry-run --body '{"name":"Lyra 보기 링크(공개)","type":"self_hosted",
+        "domain":"<lyra 호스트>/v/*","destinations":[{"type":"public","uri":"<lyra 호스트>/v/*"}],
+        "app_launcher_visible":false,"session_duration":"24h",
+        "policies":[{"name":"보기 링크 — 로그인 없음(Bypass)","decision":"bypass","include":[{"everyone":{}}]}]}'
+      # 미리 보기가 맞으면 --dry-run을 빼고 다시
+      ```
+      **확인**(브라우저 쿠키·토큰 없이 `curl -s -o /dev/null -w '%{http_code}\n'`): `/v/<아무 토큰 43자>` = 200(껍데기) · `/v/<토큰>/data` = 404·410(DO 판단) ·
+      `/` · `/editor/` · `/presenter/` · `/mcp` · `/ws` · `/api/tools/whoami` · `/uploads/<sha>.png` · `/_migrate/status` · `/v`(슬래시 없음) · `/vx` ·
+      `/v/../api/tools` · `/v/%2e%2e/api/tools` = **302(Access 로그인)**. 스테이징에서 이 표 그대로 확인했다(8절).
 - [ ] **DO 멤버 등록**: 이전 도구 토큰을 잠깐 다시 넣고(`wrangler secret put LYRA_MIGRATE_TOKEN`) 멤버 파일을 싣는다.
       ```json
       { "members": [ { "email": "owner@example.org", "role": "admin" }, { "email": "team@example.org", "role": "editor" } ],
@@ -64,7 +101,7 @@
       ```
       맥이면 `headers` 대신 `headersHelper`(키체인)를 쓴다. Lyra를 켜고 ⚙예배 메뉴에 **☁ 클라우드에서 이번 주 예배 받기**가 보이면 설정이 읽힌 것이다.
 - [ ] **미리 보기**: 백업 사본으로 `migrate.js sync --dry-run`(아래 4절 ④와 같은 명령 + `--dry-run`) — 표마다 "보낼 행 · 지울 행"과 추정 행 쓰기를 본다.
-- [ ] 팀에 공지: 옮기는 날·새 주소·로그인 방법·그날 편집 멈춤 시간.
+- [ ] 팀에 공지: 옮기는 날·새 주소·로그인 방법(이메일로 받은 6자리 코드)·그날 편집 멈춤 시간·**내보내기는 설치판에서**.
 
 ## 4. 옮기는 날
 
@@ -74,6 +111,7 @@
 2. [ ] **설치판 읽기 전용**: `bun run scripts/lyra-readonly.js on --cloud-url <lyra 주소>`
        (배포판·윈도우: 데이터 폴더에 `READONLY`라는 빈 파일을 만들어도 된다). Lyra를 다시 켜면 시작 창에 `👀 읽기 전용`이 찍히고,
        편집기는 "편집은 클라우드에서" 배너를 띄운다. 같은 데이터 폴더를 쓰는 **stdio MCP·CLI도 함께 읽기 전용**이다.
+       내보내기(PDF·이미지·`.lyra`)는 읽기라 읽기 전용 설치판에서도 된다 — 클라우드 예배를 내보내려면 "이번 주 예배 받기"로 받은 사본에서 한다.
 3. [ ] **비밀값 꺼내기**(값을 화면에 찍지 않는다): `LYRA_MIGRATE_TOKEN`, `CF_ACCESS_CLIENT_ID`·`CF_ACCESS_CLIENT_SECRET`(`/_migrate` Access 앱 토큰)을 환경변수로.
 4. [ ] **다시 맞추기**(1단계 이전 뒤 설치판에서 바뀐 예배·장·템플릿·설정·스냅샷·찬양 + 새 미디어):
        ```sh
@@ -87,8 +125,9 @@
        - `verify`가 **일치**(예배별 장 수 · 행 내용 · 미디어 sha256)여야 다음으로 간다. 보고서는 작업 폴더의 `verify-report.md`.
 5. [ ] **클라우드 쓰기 열기**: `cd cloud && bun run deploy:config <lyra 주소> --writable` → `npx wrangler deploy --config .wrangler.deploy.jsonc`.
        편집기에서 읽기 전용 배너가 사라지고, `whoami`의 `readonly`가 `false`.
-6. [ ] **확인**(10분): 편집기 로그인 → 이번 주 예배 → 한 장 고치기 → 다른 기기에서 새로 고침 없이 보이는지 → ▶ 발표 → PDF 내보내기 한 번.
-       이미지·영상 올리기 한 번(H.264 MP4).
+6. [ ] **확인**(10분): 편집기 로그인(이메일 코드) → 이번 주 예배 → 한 장 고치기 → 다른 기기에서 새로 고침 없이 보이는지 → ▶ 발표.
+       이미지·영상 올리기 한 번(H.264 MP4). ⚙예배 → **🔗 보기 링크** → 만들기 → 로그인하지 않은 휴대폰 브라우저(사생활 보호 창)로 열어
+       넘겨 보기(숨긴 장이 빠졌는지) → 취소 → 같은 주소가 "취소된 링크"로 바뀌는지. 편집기 메뉴에 PDF·이미지·`.lyra` 내보내기가 **없는지**.
 7. [ ] **MCP 설정 바꾸기**(오너의 맥):
        - Claude Code: 예전 stdio 항목을 지우고 원격을 등록한다 — `claude mcp remove lyra -s user` → `claude mcp add --transport http lyra <lyra 주소>/mcp -s user`
          → 대화에서 `/mcp`로 로그인(Access). 확인: `whoami` 도구가 내 이메일과 역할을 돌려준다.
@@ -96,15 +135,17 @@
          `claude_desktop_config.json`에 남은 stdio `lyra` 항목은 지운다(읽기 전용이라 해롭지는 않지만 헷갈린다).
        - 주보 자동화: `echo cloud > ~/.config/lyra/target` → `bun run scripts/lyra-remote.js check --expect-role automation`이 종료코드 0.
 8. [ ] **이전 도구 토큰 지우기**: `npx wrangler secret delete LYRA_MIGRATE_TOKEN`(되돌릴 때 다시 넣는다).
-9. [ ] 팀에 공지: "오늘부터 편집은 `<lyra 주소>`에서. 설치판은 발표 비상용."
+9. [ ] 팀에 공지: "오늘부터 편집은 `<lyra 주소>`에서(이메일 코드로 로그인). 설치판은 발표 비상용·내보내기용. 보여 줄 때는 보기 링크."
 
 ## 5. 옮긴 뒤 매주
 
 - **토요일**: 주보 자동 생성 결과를 편집기에서 확인한다(첫 2주는 반드시 — 완료 기준). cron이 `whoami`에서 실패하면 Claude를 부르지 않고 알림만 띄운다.
+- **보기 링크**(편집자): 미리 보여 줄 사람이 있으면 ⚙예배 → 🔗 보기 링크 → 만들기 → 주소를 전한다(만든 직후 한 번만 보인다 — 다시 보려면 새로 만든다).
+  기본 만료 = 예배일 + 14일, 목록에서 바꾸거나 바로 취소할 수 있다. 원격 MCP로도 된다(`create_view_link` — 편집자 이상).
 - **주일 아침**(방송실): 브라우저로 클라우드 발표가 기본. 와이파이가 걱정되면 설치판 ⚙예배 → **☁ 클라우드에서 이번 주 예배 받기**
   (오늘 이후 가장 가까운 날의 예배를 모두 받는다 · 첨부는 sha256 확인 · 같은 예배를 다시 받으면 예전 사본을 바꾼다 — 발표 중인 사본은 남긴다).
   끊기면 설치판에서 그 사본으로 발표한다(키보드·클리커 — 휴대폰 리모컨은 오프라인에서 안 된다, 오너 결정).
-- 무료 플랜이면 하루 한도(09:00 KST 초기화)를 대시보드에서 본다.
+- 하루 한도(09:00 KST 초기화)를 대시보드에서 본다(무료 플랜).
 - 서비스 토큰 만료 30일 전부터 `whoami`가 경고한다 → 새 토큰을 만들어 키체인·DO 등록을 바꾼다.
 - (권장) 주 1회 `rollback.js`를 별도 폴더로 돌려 두면 그대로 **설치판용 백업**이 된다(클라우드에 쓰지 않는다 · 바탕 폴더가 있으면 몇 초).
 
@@ -123,11 +164,13 @@
        - 성경·찬송·교독문은 바탕 DB 것을 쓴다(`--content`면 클라우드 것). 바탕 폴더가 없으면 빈 DB에서 콘텐츠까지 받는다.
        - 첨부는 바탕 `uploads/`에서 **내용(sha256)으로 찾아 복사**하고, 없는 것만 클라우드에서 받아 sha256을 확인한다.
        - 보고서 `<새 데이터 폴더>/rollback-report.md`가 **문제 없음**(integrity_check · 외래키 · 표마다 행 수 · 예배별 장 수 · 첨부 전부)이어야 한다.
+       - **보기 링크는 옮기지 않는다**(클라우드 DO에만 있는 `view_links` 표 — 설치판에는 공개 링크가 없다). 클라우드를 접으면 링크도 함께 멈춘다.
 4. [ ] Lyra를 끄고 → 지금 데이터 폴더를 옆으로 옮기고 → 새 데이터 폴더를 그 자리에 둔다(또는 `LYRA_DATA=<새 폴더>`). 새 폴더에는 `READONLY`가 없으므로
        켜면 바로 편집할 수 있다. (다른 설치판의 `READONLY`는 `bun run scripts/lyra-readonly.js off`로 지운다.)
 5. [ ] MCP·자동화 되돌리기: `echo local > ~/.config/lyra/target`(주보가 설치판 `build_weekly_service`로 간다 — 같은 도구라 결과가 같다),
        Claude Code `claude mcp remove lyra -s user` → `claude mcp add lyra -s user -- bun run <저장소>/adapters/mcp.js`, Claude Desktop 커넥터 끄기.
 6. [ ] `npx wrangler secret delete LYRA_MIGRATE_TOKEN`. 클라우드 리소스는 바로 지우지 말고 한두 주 읽기 전용으로 둔다.
+       공개를 바로 닫으려면 보기 링크 Bypass 앱만 지운다(`/v/`가 다시 Access 로그인으로 막힌다).
 
 클라우드 안에서 잘못 지운 것 하나를 되살리는 일은 되돌리기가 아니다 — 예배 스냅샷(`get_service_snapshots` → `import_service`)이나 DO의
 시점 복구(PITR, 30일)를 쓴다.
@@ -136,6 +179,43 @@
 
 | 시험 | 무엇을 |
 |---|---|
-| `bun run test` | `tests/coexist.test.js`(읽기 전용 표시 · `lyra-readonly.js` · whoami 이유 · 이번 주 고르기 · 가짜 클라우드로 받기·바꾸기·발표 중 보호·거절), `cloud/test/cutover.test.js`(sync 차이·지우기·두 번째 0행·쓰기 가능 거절·예산 · prune 울타리 · rollback 바탕/빈 DB·바뀐 바이트) |
+| `bun run test` | `tests/coexist.test.js`(읽기 전용 표시 · `lyra-readonly.js` · whoami 이유 · 이번 주 고르기 · 가짜 클라우드로 받기·바꾸기·발표 중 보호·거절), `cloud/test/cutover.test.js`(sync 차이·지우기·두 번째 0행·쓰기 가능 거절·예산 · prune 울타리 · rollback 바탕/빈 DB·바뀐 바이트), `cloud/test/view.test.js`(토큰·만료·내용·미디어 허용·취소·하루 상한·역할), `cloud/test/upload.test.js`(스캔 묶음·이어 하기) |
 | `bun run cloud/test/e2e-cutover.js` | `wrangler dev`를 읽기 전용 → 쓰기 가능으로 두 번 띄워 이 문서 4·5·6절을 합성 데이터로 처음부터 끝까지(18개) |
-| 스테이징 | `rollback.js`를 배포 환경에서(Access 서비스 토큰) — 되돌린 폴더로 설치판 서버를 띄워 예배·첨부 대조 |
+| `bun run cloud/test/e2e-view.js` | `wrangler dev`(포트 8789)에서 보기 링크 처음부터 끝까지(48개) — 로그인 없이 열기·숨긴 장·미디어 허용 목록·취소·만료·하루 상한·역할·헤더 |
+| `bun run cloud/test/e2e-editor.js` | 헤드리스 크롬으로 실제 편집기 — 내보내기 메뉴 없음 · 보기 링크 만들기(기본 만료) · 새 브라우저로 보기 · 키·탭 넘기기 · 취소 · 검토자에게 버튼 없음(17개) |
+| 스테이징 | `rollback.js`를 배포 환경에서(Access 서비스 토큰) · 보기 링크 증명(8절) |
+
+## 8. 공개 보기 링크
+
+링크를 가진 사람은 **로그인 없이** 한 예배의 발표 화면을 **보기만** 한다(카톡으로 미리 보여 주기 — 예전 "리뷰용 PDF"의 자리).
+
+- 주소: `<lyra 주소>/v/<토큰>` — 토큰은 32바이트 난수(43자). DO에는 **sha256만** 저장한다(`view_links`: service_id · created_by · created_at ·
+  expires_at · revoked_at · 끝 4자 힌트). 토큰 원문은 만든 결과에서 한 번만 보인다.
+- 보이는 것: 그 예배의 **숨기지 않은 장**(배경·요소·전환)과 제목·날짜·테마. 이메일·rev·updated_by·숨긴 장은 없다.
+  미디어는 `/v/<토큰>/m/<sha256>.<ext>` — **그 예배의 보이는 장이 쓰는 파일만**(다른 예배·숨긴 장의 파일은 404). `/uploads`는 여전히 Access 뒤.
+- 화면: 편집·발표와 **같은 렌더러**, 키보드(←→·↑↓·Space·Enter·PageUp/Down·Home/End · F = 전체 화면)와 탭(오른쪽 2/3 = 다음 · 왼쪽 1/3 = 이전)·옆으로 밀기로
+  넘긴다. 편집기 UI·쓰기·발표 조작 경로가 없다.
+  `noindex`(헤더 + meta) · `no-referrer` · CSP(`default-src 'self'` — Cloudflare 분석 비콘도 막는다: 주소에 토큰이 있어서) · `X-Frame-Options: DENY` · 캐시 안 함.
+  지금은 각자 넘겨 본다. 발표를 따라가기(live-follow)는 나중에 붙일 자리만 있다(뷰어는 `/data`를 다시 읽는 구조).
+- 만료: 기본 = **예배일 + 14일**(KST 그날 끝, 예배일이 지났으면 오늘 + 14일, 최대 1년). 편집자가 목록에서 날짜(또는 시각)를 바꾼다.
+  **취소는 즉시** — 다음 요청부터 410(Worker 격리 공간의 캐시도 함께 막는다).
+- 누가: 만들기·목록·만료 바꾸기·취소 = **편집자 이상**(도구 `min_role: "editor"` — 자동화 봇·검토자는 목록에도 없다). 원격 MCP도 같은 도구.
+  관리자는 원격 MCP 상한(편집자)이 씌워져도 편집자라 쓸 수 있다.
+- 무료 플랜 보호: ① 링크마다 분당 1,200회(Cloudflare `ratelimits` 바인딩, 위치별 근사 — 넘으면 429 + `retry-after: 60`)
+  ② 링크마다 하루 `LYRA_VIEW_DAILY_LIMIT`(기본 10,000) ③ 모든 링크 합계 하루 `LYRA_VIEW_DAILY_TOTAL`(기본 30,000) — "하루" = UTC(09:00 KST 초기화).
+  ②③은 DO까지 가는 요청(`/data`·미디어)을 센다 — 화면 껍데기와 이미 막힌 요청은 DO에 묻지 않지만(한도에 걸린 링크는 Worker가 잠시 기억한다)
+  Worker 요청으로는 잡힌다. 그래서 하루 10만 중 보기 링크가 DO까지 보내는 것은 최대 3만이고, 같은 주소를 기계적으로 두드리는 경우는 ①이 분 단위로 끊는다.
+  (선택) WAF 속도 제한 규칙(무료 1개)을 `/v/`에 걸면 Worker 앞에서 막혀 Worker 요청 수에도 안 잡힌다.
+- 보기 링크는 클라우드 전용이다 — 설치판·되돌리기에는 없다(6절).
+
+스테이징 증명(배포 환경 · 무료 플랜 · 합성 데이터, 2026-12-04):
+
+| 항목 | 결과 |
+|---|---|
+| 경로 표(쿠키·토큰 없는 curl) | `/v/<토큰>`·`/v/<토큰>/data`·`/v/<토큰>/m/…`·`/v/_/…`(화면 파일)만 열림. `/`·`/editor/`·`/presenter/`·`/mcp`·`/ws`·`/api/tools/*`·`/uploads/*`·`/_migrate/status`·`/shared/*`·`/themes/*`·`/v`·`/vx`·`/v-x/`·`/v/../api/tools`·`/v/%2e%2e/api/tools` = 302(Access 로그인). 인코딩한 경로 우회 = 404/302(새는 것 없음) |
+| 새 브라우저(새 프로필, 휴대폰·데스크톱 크기) | 로그인 없이 열림 · 글자 장·이미지 장(합성 PNG) 정상 |
+| 내용 | 보이는 장 3/3(숨긴 장 빠짐) · 이메일·rev 없음 · 미디어 sha256 일치 · 숨긴 장·다른 예배 미디어 404 |
+| 역할 | 편집자 만들기 200(기본 만료 = 예배일 + 14일) · 검토자·자동화 FORBIDDEN |
+| 취소 · 만료 | 취소 → **108ms** 뒤 410 REVOKED · 만료 45초 링크 → 410 EXPIRED |
+| 분당 상한(로컬 wrangler dev, 한도 5로 바꾼 임시 설정) | 같은 링크 6번째부터 429 `RATE_LIMITED` · 다른 링크는 200 |
+| 이메일 OTP(스테이징 앱) | 로그인 화면에 이메일 입력("Send login code") · 코드 입력 화면까지 · 틀린 코드 → 다시 로그인(`unauthorized`), 쿠키 없음 |

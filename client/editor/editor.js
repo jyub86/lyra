@@ -2721,21 +2721,11 @@ async function exportService() {
   }
   showBusy("패키지 만드는 중…", include ? `첨부 ${refs.length}개 포함` : "참조만");
   try {
-    // 클라우드는 첨부마다 CRC32가 있어야 zip을 바로 흘려보낼 수 있다. 옛 파일은 서버가 처음 한 번 계산하는 동안
-    // 409 MEDIA_PENDING을 돌려준다 → 잠깐씩 기다렸다 다시 묻는다(최대 약 2분).
-    let res;
-    for (let tries = 0; ; tries++) {
-      res = await fetch("/api/export/package", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-lyra-client": CLIENT_ID },
-        body: JSON.stringify({ service_id: state.serviceId, include_assets: include }),
-      });
-      if (res.status !== 409 || tries >= 60) break;
-      const b = await res.json().catch(() => ({}));
-      if (b.code !== "MEDIA_PENDING") { res = new Response(JSON.stringify(b), { status: 409 }); break; }
-      setBusySub(`첨부 파일 확인 중(처음 한 번) · 남은 ${b.pending ?? "?"}개`);
-      await new Promise((r) => setTimeout(r, 2000));
-    }
+    const res = await fetch("/api/export/package", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-lyra-client": CLIENT_ID },
+      body: JSON.stringify({ service_id: state.serviceId, include_assets: include }),
+    });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "내보내기 실패");
     const name = decodeURIComponent((res.headers.get("content-disposition") || "").split("filename*=UTF-8''")[1] || "service.lyra");
     const blob = await res.blob();
@@ -2755,6 +2745,8 @@ async function exportService() {
 // 대상(전체/선택한 장·숨긴 장 포함)을 고른 뒤 형식을 누른다. 예전엔 "여러 장 골라두면
 // 자동으로 그 장만"이라 눌러보기 전엔 무엇이 나올지 알 수 없었다 → 여기서 명시적으로 고른다.
 function openExport() {
+  // 클라우드에는 내보내기가 없다(메뉴도 감춘다 — 오너 결정: PDF·이미지·.lyra는 설치판에서만). 보여 줄 때는 보기 링크.
+  if (state.cloud) { toast("클라우드에서는 내보내기를 하지 않습니다 — 🔗 보기 링크를 쓰세요"); return; }
   if (!state.serviceId) { toast("예배를 먼저 선택하세요"); return; }
   const all = slides();
   const picked = [...state.selectedSet].filter((id) => all.some((s) => s.id === id));
@@ -2812,7 +2804,6 @@ async function exportImages() {
   const { slide_ids, include_hidden, total } = exportTarget();
   showBusy("이미지로 내보내는 중…", `${total}장 · 크롬으로 렌더 중`);
   try {
-    if (await isCloud()) { await exportImagesCloud({ slide_ids, include_hidden, total }); return; }
     const res = await fetch("/api/export/images", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2840,7 +2831,6 @@ async function exportPdf() {
   const { slide_ids, include_hidden, total } = exportTarget();
   showBusy("PDF로 내보내는 중…", `${total}장 · 크롬으로 렌더 중`);
   try {
-    if (await isCloud()) await preparePostersCloud(slide_ids, include_hidden);
     const res = await fetch("/api/export/pdf", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2858,56 +2848,6 @@ async function exportPdf() {
   } catch (e) {
     toast("내보내기 실패: " + e.message);
   } finally { hideBusy(); }
-}
-
-function saveBlob(blob, name) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
-// 클라우드 PDF·이미지 내보내기는 Browser Run(서버 크롬)이 굽는다. 그 크롬은 영상을 풀지 않고 대표 프레임을 그리는데,
-// 1단계에서 옮긴 영상에는 대표 프레임이 없다 → 굽기 전에 이 브라우저가 떠서 올린다(한 번만 — 다음부터는 있다).
-async function preparePostersCloud(slide_ids, include_hidden) {
-  const want = slide_ids ? new Set(slide_ids) : null;
-  const bgs = {};
-  for (const s of slides()) {
-    if (want ? !want.has(s.id) : (!include_hidden && s.hidden)) continue;
-    const bg = s.background;
-    if (bg?.type === "video" && bg.url && !(bg.url in bgs)) bgs[bg.url] = bg;
-  }
-  const urls = Object.keys(bgs);
-  if (!urls.length) return;
-  setBusySub(`배경 영상 대표 프레임 확인 · ${urls.length}개`);
-  const { ensurePosters } = await import("/shared/cloud-media.js");
-  const made = await ensurePosters(urls, rawCallTool, bgs);
-  if (made) setBusySub(`대표 프레임 ${made}개 만듦 · 굽는 중`);
-}
-
-// 클라우드 이미지 내보내기: 서버가 PDF를 굽고(번호 없이) 브라우저가 pdf.js로 장마다 WebP → zip(재압축 없음).
-// 설치판의 pdftoppm·cwebp 경로와 같은 결과(1920px).
-async function exportImagesCloud({ slide_ids, include_hidden, total }) {
-  await preparePostersCloud(slide_ids, include_hidden);
-  setBusySub(`${total}장 · 서버에서 굽는 중`);
-  const res = await fetch("/api/export/pdf", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ service_id: state.serviceId, slide_ids, include_hidden, numbers: false }),
-  });
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "내보내기 실패");
-  const pdf = await res.arrayBuffer();
-  const [{ pdfToImages, extFor }, { zipSync }] = await Promise.all([import("/shared/pdf-browser.js"), import("/vendor/fflate.js")]);
-  const files = {};
-  let n = 0;
-  await pdfToImages(pdf, {
-    width: 1920,
-    onPage: (p, all) => setBusySub(`${p}/${all}장 이미지로`),
-    each: async (blob, p) => { files[`${String(p).padStart(3, "0")}${extFor(blob)}`] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }]; n++; },
-  });
-  saveBlob(new Blob([zipSync(files)], { type: "application/zip" }), `${state.service?.date || "예배"}-이미지.zip`);
-  toast(`이미지 ${n}장 내보냄`);
 }
 
 async function importService(file) {
@@ -3988,7 +3928,7 @@ document.addEventListener("keydown", (e) => {
   // 열려 있는 모달도 Esc로 닫는다(추가·템플릿·사운드·성구·라이브러리).
   for (const [id, close] of [["add-modal", closeAddSlide], ["tpl-modal", closeTemplates],
     ["sound-modal", closeSound], ["bibleref-modal", closeBibleRef], ["library-modal", closeLibrary],
-    ["bg-modal", closeBgPicker], ["song-modal", closeSongs], ["export-modal", closeExport],
+    ["bg-modal", closeBgPicker], ["song-modal", closeSongs], ["export-modal", closeExport], ["viewlink-modal", closeViewLinks],
     ["diag-modal", closeDiag]]) {
     if (!$(id)?.hidden) { close(); break; }
   }
@@ -4089,10 +4029,93 @@ async function wireCloudPull(w) {
   };
 }
 
-function applyCloudUi() {
+// ---------- 🔗 보기 링크(클라우드 · 편집자) ----------
+// 로그인 없이 예배 하나를 보기만 하는 주소(/v/<토큰>). 토큰은 서버에 해시만 남아 만들 때 한 번만 보인다.
+const ymdKst = (d) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
+function defaultViewExpiry() {
+  // 서버 기본값과 같은 규칙: 예배일 + 14일, 이미 지났으면 오늘 + 14일, 아무리 멀어도 오늘 + 365일까지
+  const plus = (ymd, days) => ymdKst(new Date(Date.parse(`${ymd}T12:00:00+09:00`) + days * 86400_000));
+  const today = ymdKst(new Date());
+  const fromToday = plus(today, 14), cap = plus(today, 365);
+  const d = state.service?.date;
+  const fromService = /^\d{4}-\d{2}-\d{2}$/.test(d || "") ? plus(d, 14) : null;
+  const at = fromService && fromService > fromToday ? fromService : fromToday;
+  return at > cap ? cap : at;
+}
+async function openViewLinks() {
+  if (!state.serviceId) { toast("예배를 먼저 선택하세요"); return; }
+  $("viewlink-made").hidden = true;
+  $("viewlink-url").value = "";
+  const exp = $("viewlink-exp");
+  exp.value = defaultViewExpiry();
+  exp.min = ymdKst(new Date());
+  exp.max = ymdKst(new Date(Date.now() + 365 * 86400_000));
+  $("viewlink-modal").hidden = false;
+  await renderViewLinks();
+}
+function closeViewLinks() { $("viewlink-modal").hidden = true; }
+const VL_STATE = { active: "열림", expired: "기간 끝", revoked: "취소됨" };
+const fmtKst = (iso) => (iso ? new Date(iso).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "short", timeStyle: "short" }) : "");
+async function renderViewLinks() {
+  const box = $("viewlink-list");
+  let links = [];
+  try { links = (await callTool("list_view_links", { service_id: state.serviceId })).links || []; }
+  catch (e) { box.innerHTML = ""; const p = document.createElement("p"); p.className = "muted ex-note"; p.textContent = "목록을 못 불러왔습니다: " + e.message; box.append(p); return; }
+  box.replaceChildren();
+  if (!links.length) { const p = document.createElement("p"); p.className = "muted ex-note"; p.textContent = "아직 링크가 없습니다."; box.append(p); return; }
+  for (const l of links) {
+    const row = document.createElement("div");
+    row.className = "vl-row" + (l.state === "active" ? "" : " off");
+    const info = document.createElement("div");
+    const b = document.createElement("b"); b.textContent = `…${l.hint} · ${VL_STATE[l.state] || l.state}`;
+    const meta = document.createElement("div"); meta.className = "vl-meta";
+    meta.textContent = `${l.created_by || "?"} · ${fmtKst(l.created_at)} 만듦 · 요청 ${l.hits}회` + (l.revoked_at ? ` · ${fmtKst(l.revoked_at)} 취소` : "");
+    info.append(b, meta);
+    const exp = document.createElement("input");
+    exp.type = "date"; exp.value = ymdKst(new Date(l.expires_at)); exp.title = "만료일(그날 끝까지)"; exp.disabled = !!l.revoked_at;
+    exp.onchange = async () => {
+      try { await callTool("update_view_link", { link_id: l.id, expires_on: exp.value }); toast("만료일을 바꿨습니다"); }
+      catch (e) { toast(e.message); }
+      renderViewLinks();
+    };
+    const rv = document.createElement("button");
+    rv.className = "mini danger"; rv.textContent = "취소"; rv.disabled = !!l.revoked_at;
+    rv.onclick = async () => {
+      if (!confirm(`링크 …${l.hint}를 취소할까요? 이 주소로는 바로 더 볼 수 없습니다.`)) return;
+      try { await callTool("revoke_view_link", { link_id: l.id }); toast("링크를 취소했습니다"); }
+      catch (e) { toast(e.message); }
+      renderViewLinks();
+    };
+    row.append(info, exp, rv);
+    box.append(row);
+  }
+}
+async function createViewLink() {
+  if (!state.serviceId) return;
+  try {
+    const r = await callTool("create_view_link", { service_id: state.serviceId, expires_on: $("viewlink-exp").value || undefined });
+    $("viewlink-url").value = r.url || (location.origin + r.path);
+    $("viewlink-made").hidden = false;
+    $("viewlink-url").select();
+    await renderViewLinks();
+  } catch (e) { toast("링크를 만들지 못했습니다: " + e.message); }
+}
+async function copyViewLink() {
+  const v = $("viewlink-url").value;
+  if (!v) return;
+  try { await navigator.clipboard.writeText(v); toast("주소를 복사했습니다"); }
+  catch { $("viewlink-url").select(); document.execCommand?.("copy"); toast("주소를 복사했습니다"); }
+}
+
+function applyCloudUi(w = {}) {
   state.cloud = true;
+  state.role = w.role || null;
   document.body.classList.add("cloud");
-  for (const id of ["library-btn", "diag-btn"]) { const b = $(id); if (b) b.hidden = true; }
+  // 설치판 전용 + 클라우드에 없는 것(내보내기 — 오너 결정: PDF·이미지·.lyra는 설치판에서만)
+  for (const id of ["library-btn", "diag-btn", "export-btn"]) { const b = $(id); if (b) b.hidden = true; }
+  // 보기 링크는 편집자·관리자만(서버도 같은 규칙 — create_view_link min_role editor). 읽기 전용(옮기기 전)이면 만들 수 없으니 감춘다.
+  const vl = $("viewlink-btn");
+  if (vl) vl.hidden = !["editor", "admin"].includes(state.role) || !!w.readonly;
   const sub = $("import-ppt")?.querySelector(".mi-sub");
   if (sub) sub.textContent = "PDF · 이미지 (PPT는 PDF로 저장해서)";
   const net = $("net-addrs");
@@ -4249,6 +4272,11 @@ function init() {
   $("export-pdf-btn").onclick = exportPdf;
   $("export-img-btn").onclick = exportImages;
   $("export-pkg-btn").onclick = exportService;
+  $("viewlink-btn").onclick = openViewLinks;
+  $("viewlink-close").onclick = closeViewLinks;
+  $("viewlink-create").onclick = createViewLink;
+  $("viewlink-copy").onclick = copyViewLink;
+  $("viewlink-modal").addEventListener("pointerdown", (e) => { if (e.target === $("viewlink-modal")) closeViewLinks(); });
   // 대상이 바뀌면 "몇 장 나갑니다" 안내를 다시 계산한다.
   for (const el of document.querySelectorAll('input[name="ex-scope"], #export-hidden')) {
     el.addEventListener("change", updateExportNote);
@@ -4330,7 +4358,7 @@ function init() {
   // 읽기 전용이면(클라우드 미리보기 등) 처음에 한 번 알린다. 클라우드면 설치판 전용 기능을 감춘다.
   runtimeInfo().then((w) => {
     if (w?.readonly) readonlyNotice();
-    if (w && !w.local) applyCloudUi();
+    if (w && !w.local) applyCloudUi(w);
     else { loadNetwork(); loadVersion(); wireCloudPull(w); }
   });
   loadTemplates();

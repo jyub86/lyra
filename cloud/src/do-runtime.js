@@ -78,7 +78,10 @@ export function createDoDb(storage) {
 // DO는 WebSocket을 쥔 채 메모리에서 내려갈 수 있다(Hibernation). 발표 상태를 모듈 변수에만 두면 그때 epoch가
 // 바뀌어, 발표 화면이 "서버가 재시작됐다"고 보고 방금 온 휴대폰 리모컨 명령을 자기 위치로 덮어쓴다.
 // → SQLite 한 행에 둔다(넘길 때마다 행 쓰기 1개 — 일요일 수백 행, 하루 한도 10만과 무관).
-export const DO_SQL = `CREATE TABLE IF NOT EXISTS present_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);`;
+export const DO_SQL = `
+CREATE TABLE IF NOT EXISTS present_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS do_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+`;
 
 export function createPresentStore(db) {
   return {

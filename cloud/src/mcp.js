@@ -37,7 +37,9 @@ const WRITE_NOTE = `
 - 파일 올리기(셸이 있을 때만): create_upload(filename, bytes, sha256) → 받은 urls에 curl -X PUT로 올리기 →
   finish_upload(upload_id) → 돌려받은 /uploads/… 주소를 슬라이드에 씁니다. 영상은 H.264 MP4만 받습니다.
   셸이 없으면(claude.ai 등) 사진은 편집기에서 올리고 이미 있는 미디어를 쓰세요.
-- 내려받기: get_download_link(service_id) → .lyra 패키지 주소(15분).
+- 미디어 내려받기: get_download_link(url) → 15분 서명 링크. 예배를 파일(PDF·이미지·.lyra)로 내보내는 일은 클라우드에 없습니다.
+- 예배를 다른 사람에게 보여 줄 때(편집자 이상): create_view_link(service_id) → 로그인 없이 넘겨 보기만 하는 주소(숨긴 장 빠짐,
+  기본 예배일 + 14일). 주소는 그 결과에서 한 번만 보이니 사용자에게 그대로 전하고, 필요 없어지면 revoke_view_link.
 - 쓰기는 사람마다 분당 60회까지이고 모두 기록됩니다. 예배 삭제 같은 관리 작업은 MCP로 하지 않습니다(편집기에서).
 - 발표 화면 조작(넘기기·블랙아웃)은 MCP로 하지 않습니다.`;
 

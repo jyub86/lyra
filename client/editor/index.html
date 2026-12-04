@@ -62,6 +62,7 @@
         <div class="menu-label">이 예배</div>
         <button id="sound-btn" class="menu-item">🎵 사운드 트랙… <span class="mi-sub">발표 중 배경 음악</span></button>
         <button id="tpl-btn" class="menu-item">🎨 디자인 템플릿…</button>
+        <button id="viewlink-btn" class="menu-item" hidden title="로그인 없이 이 예배를 넘겨 보기만 하는 주소(클라우드 · 편집자)">🔗 보기 링크… <span class="mi-sub">로그인 없이 보기만</span></button>
         <div class="menu-label">파일</div>
         <button id="export-btn" class="menu-item">📤 내보내기… <span class="mi-sub">PDF · 이미지 · 패키지</span></button>
         <button id="import-btn" class="menu-item">📥 가져오기… <span class="mi-sub">.lyra 패키지 · 예전 JSON</span></button>
@@ -393,6 +394,30 @@
         </button>
       </div>
       <p class="muted ex-note">패키지는 예배 <b>전체</b>가 나갑니다 — 위의 대상 설정은 PDF·이미지에만 적용됩니다.</p>
+    </div>
+  </div>
+
+  <!-- 🔗 보기 링크(클라우드 · 편집자) — 로그인 없이 예배 하나를 보기만 하는 주소를 만들고 취소한다.
+       주소(토큰)는 서버에 해시만 남으므로 만들 때 한 번만 보인다. -->
+  <div id="viewlink-modal" class="modal-overlay" hidden>
+    <div class="modal modal-md">
+      <div class="modal-head">
+        <strong>🔗 보기 링크</strong>
+        <span class="spacer"></span>
+        <button id="viewlink-close" class="mini">닫기 ✕</button>
+      </div>
+      <p class="muted ex-note">로그인 없이 이 예배를 넘겨 보기만 하는 주소입니다(숨긴 장은 빠지고, 고칠 수 없습니다).
+        주소를 아는 사람은 누구나 볼 수 있으니 필요한 사람에게만 보내세요.</p>
+      <div class="vl-new">
+        <label class="vl-exp">만료일 <input id="viewlink-exp" type="date" /></label>
+        <button id="viewlink-create" class="primary">＋ 새 링크 만들기</button>
+      </div>
+      <div id="viewlink-made" class="vl-made" hidden>
+        <div class="vl-url"><input id="viewlink-url" readonly /> <button id="viewlink-copy" class="mini">복사</button></div>
+        <p class="muted ex-note">이 주소는 <b>지금 한 번만</b> 보입니다 — 잃어버리면 새로 만들고 예전 링크는 취소하세요.</p>
+      </div>
+      <div class="section-title">이 예배의 링크</div>
+      <div id="viewlink-list" class="vl-list"><p class="muted ex-note">불러오는 중…</p></div>
     </div>
   </div>
 

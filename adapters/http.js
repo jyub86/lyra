@@ -86,7 +86,7 @@ export async function handleApi(req, url) {
     try {
       // .lyra 패키지(zip)와 예전 JSON을 모두 받는다 — 매직바이트로 알아서 갈린다.
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const { importPackageBytes } = await import("../core/tools/package.tools.js");
+      const { importPackageBytes } = await import("../core/tools/package-local.tools.js");
       return json(await importPackageBytes(bytes, title ? String(title) : undefined, ctx()));
     } catch (e) {
       return json({ error: e.message }, 500);

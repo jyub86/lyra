@@ -31,6 +31,11 @@ export function roleAllows(role, access) {
   return RANK[role] >= RANK[requiredRole(access)];
 }
 
+// role이 min 이상인가(도구의 min_role — registry.refusal).
+export function roleAtLeast(role, min) {
+  return role in RANK && min in RANK && RANK[role] >= RANK[min];
+}
+
 // 두 역할 중 낮은 쪽 — MCP 역할 상한(설계 3.7.3: 관리자라도 MCP로는 관리 도구를 못 부른다).
 export function capRole(role, max = "editor") {
   if (!(role in RANK)) return null;

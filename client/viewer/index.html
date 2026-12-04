@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <meta name="referrer" content="no-referrer" />
+  <title>예배 보기</title>
+  <link rel="icon" type="image/svg+xml" href="/v/_/favicon.svg" />
+  <link rel="stylesheet" href="/v/_/fonts/fonts.css" />
+  <link rel="stylesheet" href="/v/_/slide.css" />
+  <link rel="stylesheet" href="/v/_/viewer.css" />
+</head>
+<!-- 공개 보기 링크(/v/<토큰>) — 로그인 없이 예배 하나를 넘겨 보기만 한다. 편집·발표 조작 화면이 아니다.
+     이 파일은 /v/_/ 정적 자산이고, Worker가 /v/<토큰> 주소로 그대로 돌려준다(cloud/src/worker.js). -->
+<body>
+  <div id="screen" class="screen">
+    <div id="deck" class="deck" aria-live="polite"></div>
+  </div>
+  <div id="bar" class="bar">
+    <button id="prev" class="nav" aria-label="이전 장">◀</button>
+    <span id="title" class="title"></span>
+    <span id="count" class="count"></span>
+    <button id="next" class="nav" aria-label="다음 장">▶</button>
+    <button id="full" class="nav" aria-label="전체 화면">⛶</button>
+  </div>
+  <div id="msg" class="msg" hidden></div>
+  <script type="module" src="/v/_/viewer.js"></script>
+</body>
+</html>

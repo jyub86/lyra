@@ -74,10 +74,15 @@ const expected = ["content_status", "get_bible_passage", "get_hymn", "get_presen
   "get_service_outline", "get_service_snapshots", "get_slides", "get_song", "get_song_text", "get_template", "list_backgrounds",
   "list_bible_books", "list_element_keys", "list_fonts", "list_services", "list_songs", "list_templates", "list_tracks",
   "parse_bible_refs", "search_bible", "search_hymn", "search_reading", "search_song", "whoami"];
+// 2단계 ③: get_download_link(미디어 서명 링크 — 읽기). 2단계 ⑤: list_view_links(읽기지만 편집자 이상 — 검토자·봇에게는 없다).
+expected.push("get_download_link");
+expected.sort();
+const forEditor = [...expected, "list_view_links"].sort();
 for (const role of ["reviewer", "editor", "admin"]) {
   const l = await mcp(`${role}@example.org`, "tools/list");
   const names = (l.data.result?.tools ?? []).map((t) => t.name);
-  check(`MCP tools/list(${role}) = 읽기 ${expected.length}개, 이름순`, JSON.stringify(names) === JSON.stringify(expected), `${names.length}개 · ${l.bytes}자`);
+  const want = role === "reviewer" ? expected : forEditor;
+  check(`MCP tools/list(${role}) = 읽기 ${want.length}개, 이름순`, JSON.stringify(names) === JSON.stringify(want), `${names.length}개 · ${l.bytes}자`);
 }
 const lb = await mcp("dev-bot-client.access", "tools/list");
 check("MCP tools/list(서비스 토큰)", (lb.data.result?.tools ?? []).length === expected.length, `${lb.data.result?.tools?.length}개`);

@@ -19,6 +19,7 @@
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, basename } from "node:path";
+import { loadCloudConfig, cloudHeaders, CloudConfigError } from "../core/lib/cloud-config.js";
 
 const HOME = homedir();
 const CONFIG = process.env.LYRA_MCP_CONFIG || join(HOME, ".config/lyra/mcp-cloud.json");
@@ -31,23 +32,13 @@ export function target() {
 
 class Fail extends Error { constructor(code, msg) { super(msg); this.exit = code; } }
 
+// 설정 읽기·headersHelper는 설치판의 "클라우드에서 이번 주 예배 받기"와 같은 코드(core/lib/cloud-config.js).
+const asFail = (e) => (e instanceof CloudConfigError ? new Fail(e.exit, e.message) : e);
 function loadConfig() {
-  if (!existsSync(CONFIG)) throw new Fail(2, `설정 파일이 없습니다: ${CONFIG} (cloud/README.md "주보 자동화" 참고)`);
-  let cfg;
-  try { cfg = JSON.parse(readFileSync(CONFIG, "utf8")); } catch (e) { throw new Fail(2, `설정 파일을 읽지 못했습니다: ${e.message}`); }
-  const s = cfg?.mcpServers?.lyra;
-  if (!s?.url) throw new Fail(2, `설정에 mcpServers.lyra.url이 없습니다: ${CONFIG}`);
-  return s;
+  try { return loadCloudConfig(CONFIG); } catch (e) { throw asFail(e); }
 }
-
-// headersHelper 실행(10초) → 헤더 객체. 값은 어디에도 찍지 않는다.
 function helperHeaders(s) {
-  const h = { ...(s.headers || {}) };
-  if (!s.headersHelper) return h;
-  const p = Bun.spawnSync(["/bin/zsh", "-c", s.headersHelper], { stdout: "pipe", stderr: "pipe", timeout: 10_000 });
-  if (p.exitCode !== 0) throw new Fail(3, `headersHelper가 실패했습니다(종료코드 ${p.exitCode}) — 키체인에 서비스 토큰이 있나요? ${p.stderr.toString().trim().slice(0, 200)}`);
-  try { Object.assign(h, JSON.parse(p.stdout.toString())); } catch { throw new Fail(3, "headersHelper 출력이 JSON이 아닙니다"); }
-  return h;
+  try { return cloudHeaders(s); } catch (e) { throw asFail(e); }
 }
 
 let rpcId = 0;

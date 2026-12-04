@@ -41,6 +41,7 @@ export function register(def) {
   tools.set(def.name, {
     live: false,
     remote: true,
+    mirror: false,
     input_schema: { type: "object", properties: {} },
     ...def,
     read,
@@ -73,6 +74,7 @@ export function makeCtx(extra = {}) {
   const ctx = {
     db: rt.db, storage: rt.storage, events: rt.events, local: !!rt.local, readonly: !!rt.readonly,
     present: rt.present ?? null,   // 발표 상태 저장소(present.tools.js) — 없으면 프로세스 메모리
+    readonly_info: rt.readonly_info ?? null,   // 읽기 전용인 이유(설치판 data/READONLY — 클라우드 주소 등)
     actor: null, origin: null, ...extra,
   };
   ctx.actor = toActor(ctx.actor, { local: ctx.local });
@@ -89,7 +91,8 @@ function fail(code, message) {
 // 검사 순서: 설치판 전용 → 읽기 전용 모드 → 역할. mcp-core의 목록도 같은 함수로 거른다.
 export function refusal(tool, ctx) {
   if (tool.local && !ctx.local) return fail("LOCAL_ONLY", `${tool.name}: 설치판(로컬)에서만 쓸 수 있는 도구입니다`);
-  if (ctx.readonly && !tool.read && !tool.live) {
+  // mirror = 클라우드 사본 받기(pull_cloud_service): 읽기 전용 설치판의 할 일이 바로 그것이라 막지 않는다.
+  if (ctx.readonly && !tool.read && !tool.live && !tool.mirror) {
     return fail("READONLY", `${tool.name}: 읽기 전용 모드(LYRA_READONLY)라 쓰기 도구는 쓸 수 없습니다`);
   }
   const role = ctx.actor?.role ?? null;
@@ -133,10 +136,14 @@ export async function execute(name, args = {}, ctx = makeCtx()) {
 //               설치판 = core/tools/local-tools.js(로컬 폴더·네이티브 도우미·OS),
 //               클라우드 = cloud/src/cloud.tools.js(같은 이름의 클라우드판 — content_status·list_fonts).
 //               Registry는 그 모듈 이름을 **모른다** — 그래야 클라우드 번들이 설치판 전용 모듈을 끌어오지 않는다.
-let _loaded = false;
-export async function loadTools() {
-  if (_loaded) return;
-  _loaded = true;
+let _loading = null;
+// 처음 부른 쪽이 싣는 동안 다른 호출도 **같은 약속을 기다린다**. 예전엔 깃발을 먼저 세워 두 번째 요청이 반쯤 실린 Registry로
+// 지나갔다 — 막 켠 서버에 편집기가 여러 요청을 한꺼번에 보내면 whoami·list_templates가 "unknown tool"(404)이 되고,
+// 편집기가 템플릿이 없다고 reset_templates를 불렀다(읽기 전용 설치판에서는 READONLY 배너까지).
+export function loadTools() {
+  return (_loading ??= loadAll());
+}
+async function loadAll() {
   const rt = getRuntime();
   await Promise.all([
     import("./service.tools.js"),

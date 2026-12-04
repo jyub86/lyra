@@ -25,7 +25,13 @@ let readonlyShownAt = 0;
 function readonlyNotice() {
   if (Date.now() - readonlyShownAt < 4000) return;   // 연달아 거절돼도 한 번만
   readonlyShownAt = Date.now();
-  notice("👀 읽기 전용입니다 — 여기서 바꾼 내용은 저장되지 않습니다.");
+  // 설치판이 읽기 전용(data/READONLY)이 된 이유(클라우드 주소)는 whoami가 안다 — 먼저 거절이 와도 그걸 기다려 같은 문장을 띄운다.
+  runtimeInfo().then((w) => {
+    const url = w?.readonly_reason?.cloud_url;
+    notice(url
+      ? `👀 이 설치판은 읽기 전용입니다 — 편집은 클라우드(${url})에서 하세요. 비상 발표용 사본은 ⚙예배 → ☁ 클라우드에서 받기.`
+      : "👀 읽기 전용입니다 — 여기서 바꾼 내용은 저장되지 않습니다.");
+  });
 }
 // 슬라이드 id → 지금 편집기가 들고 있는 rev(낡은 버전으로 덮어쓰지 않도록 base_rev로 보낸다).
 const revOf = (id) => slides().find((s) => s.id === id)?.rev;
@@ -4046,6 +4052,43 @@ async function loadVersion() {
 
 // 클라우드 편집기: 서버에 ffmpeg·LibreOffice·맥 폴더가 없다(설계 3.5). 그 기능은 설치판에 남기고 여기서는 감추거나
 // 누르면 이유를 말한다. 휴대폰·다른 PC는 같은 주소로 들어온다(LAN 주소 목록이 필요 없다).
+// ☁ 클라우드에서 이번 주 예배 받기(설치판 전용) — 클라우드 설정이 있거나 이 설치판이 읽기 전용일 때만 보인다.
+// 받은 사본은 이 컴퓨터의 예배 목록에 들어가고, 같은 예배를 다시 받으면 예전 사본을 바꾼다(발표 중인 사본은 남긴다).
+async function wireCloudPull(w) {
+  const btn = $("cloud-pull-btn");
+  if (!btn) return;
+  let st = null;
+  try { st = await callTool("cloud_mirror_status"); } catch { return; }
+  if (!st.configured && !w?.readonly) return;
+  btn.hidden = false;
+  btn.onclick = async () => {
+    if (!st.configured) {
+      alert(`클라우드 설정이 없습니다.${st.error ? "\n\n" + st.error : ""}\n\n데이터 폴더에 cloud.json을 두면 받을 수 있습니다(설치 안내 참고).`);
+      return;
+    }
+    let plan;
+    showBusy("클라우드 확인 중…", st.origin);
+    try { plan = await callTool("pull_cloud_service", { dry_run: true }); }
+    catch (e) { hideBusy(); alert("클라우드에 연결하지 못했습니다: " + e.message); return; }
+    hideBusy();
+    const lines = plan.services.map((s) => `· ${s.date} ${s.worship_part || ""} ${s.title}`).join("\n");
+    if (!confirm(`클라우드에서 이 예배를 받습니다:\n\n${lines}\n\n예전에 받은 사본은 새 사본으로 바뀝니다. 계속할까요?`)) return;
+    showBusy("클라우드에서 받는 중…", "슬라이드 · 첨부 파일");
+    try {
+      const r = await callTool("pull_cloud_service", {});
+      hideBusy();
+      const f = r.services.reduce((a, s) => ({ d: a.d + s.files.downloaded, u: a.u + s.files.reused, b: a.b + s.files.bytes, m: a.m + s.files.missing.length }), { d: 0, u: 0, b: 0, m: 0 });
+      const kept = r.services.filter((s) => s.replaced?.kept).length;
+      await loadServices(r.services[0]?.local_id);
+      notice(`☁ ${r.services.length}개 예배를 받았습니다 — 첨부 ${f.d}개 새로(${(f.b / 1048576).toFixed(1)}MB) · ${f.u}개는 이미 있음` +
+        (f.m ? ` · ⚠️ 클라우드에도 없는 첨부 ${f.m}개` : "") + (kept ? ` · 발표 중인 예전 사본 ${kept}개는 남겼습니다` : ""));
+    } catch (e) {
+      hideBusy();
+      alert("받지 못했습니다: " + e.message);
+    }
+  };
+}
+
 function applyCloudUi() {
   state.cloud = true;
   document.body.classList.add("cloud");
@@ -4288,7 +4331,7 @@ function init() {
   runtimeInfo().then((w) => {
     if (w?.readonly) readonlyNotice();
     if (w && !w.local) applyCloudUi();
-    else { loadNetwork(); loadVersion(); }
+    else { loadNetwork(); loadVersion(); wireCloudPull(w); }
   });
   loadTemplates();
   loadFonts();

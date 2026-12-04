@@ -28,6 +28,28 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.27 (클라우드 2단계 ④: 공존 · 옮기는 날 · 되돌리기)** — 구현 기준(현행). 체크리스트 = **`docs/cloud-cutover.md`**
+> - **설치판 읽기 전용 표시 `data/READONLY`**(`scripts/lyra-readonly.js on --cloud-url … | off | status`, 빈 파일도 됨): `initLocalRuntime`의
+>   `readonlyState()`가 켤 때 읽는다 = `LYRA_READONLY=1`(환경변수를 **명시하면** 이긴다 — `0`이면 파일이 있어도 쓰기). 서버·CLI·stdio MCP 모두.
+>   런타임 `readonly_info` → `whoami.readonly_reason`(클라우드 주소) → 편집기 배너 · 시작 로그.
+> - **도구 플래그 `mirror: true`** = 읽기 전용에서도 허용(`refusal`: `!read && !live && !mirror`). 지금은 `pull_cloud_service`뿐 —
+>   안에서 `{...ctx, readonly:false}`로 `import_service`·`delete_service`만 부른다.
+> - **"☁ 클라우드에서 이번 주 예배 받기"** `pull_cloud_service`(local · `remote:false` · mirror) + `cloud_mirror_status`(`core/tools/cloud-pull.tools.js`):
+>   설정은 주보 자동화와 같은 `core/lib/cloud-config.js`(`cloud.json`(데이터 폴더) → `LYRA_CLOUD_CONFIG` → `~/.config/lyra/mcp-cloud.json`,
+>   headers 또는 headersHelper — 값은 찍지 않는다. `scripts/lyra-remote.js`도 이걸 쓴다). HTTP `list_services` → 오늘(KST) 이후 가장 가까운 날
+>   예배 전부(최대 5) → `export_service(assets:false)` + `/uploads/<sha256>`를 하나씩(sha256 확인 · 있으면 건너뜀 · 주소 그대로) → `import_service`.
+>   다시 받으면 예전 사본 삭제(발표 중이면 남김), 대응표 settings `cloud_mirrors`(설치판 전용 — sync·rollback이 옮기지 않는다).
+>   설계의 ".lyra로 받기" 대신 첨부를 하나씩 — `/uploads`는 Worker CPU 0~2ms, `.lyra`는 41~84ms(스테이징 실측). 편집기 ⚙예배 → 파일(설치판 · 설정이 있거나 읽기 전용일 때만).
+> - **`migrate.js sync`**(옮기는 날): 앱 표 9개를 클라우드 덤프와 비교해 다른 행만 upsert, 설치판에 없는 행은 새 DO 끝점 **`/_migrate/prune`**(앱 표만 ·
+>   templates는 custom만 · settings·콘텐츠 거절 · 예배면 장도 · **클라우드가 쓰기 가능이면 409**). `/_migrate/status`에 `readonly`. 예산 초과는 쓰기 전에 멈춤.
+>   미디어는 `media-verify`로 이미 있는 것을 표시하고 새 것만 올린다.
+> - **되돌리기 `cloud/migrate/rollback.js`**: `/_migrate/dump` 전부 → 새 데이터 폴더의 `worship.db`(바탕 DB 위 — 콘텐츠·맥 설정 유지, 열 교집합, 한 트랜잭션,
+>   schema는 `core/db/schema.sql` + `core/db/migrate.js` 직접 — assets.generated 불필요) + 첨부(바탕 uploads를 **sha256으로** 찾아 복사, 없으면 `/uploads`에서
+>   받아 확인) + integrity·FK·행 수·예배별 장 수 보고서. 클라우드에 쓰지 않는다.
+> - 시험: `bun run test` 159개(`tests/coexist.test.js` 가짜 클라우드 HTTP · `cloud/test/cutover.test.js`), `cloud/test/e2e-cutover.js` 18개
+>   (wrangler dev를 읽기 전용 → 쓰기 가능으로 스스로 두 번 띄운다 — 포트 8788), 스테이징 rollback 591개·214.6MB = 29초 / 바탕 폴더 1.5초 · 예배 4/4 · 첨부 590/590.
+>   `cloud/test/_migrate-fixture.js` = migrate·cutover 시험 공용 합성 원본·가짜 클라우드.
+
 > ⚠️ **v4.26 (클라우드 2단계 ③: 원격 MCP 쓰기 · 주보 자동화 전환)** — 구현 기준(현행)
 > - 원격 MCP가 쓰기 도구를 연다(같은 `execute()`·`refusal()`). 역할별: reviewer 27 · automation/editor 67(쓰기 40).
 >   상한 `mcp_max_role`(settings, 기본 editor — admin도 MCP로는 편집자) · `set_mcp_max_role`(관리자, 원격 비노출 — reviewer = 비상 읽기 전용).

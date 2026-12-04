@@ -15,5 +15,6 @@ export async function loadLocalTools() {
     // 실행파일에 심은 글꼴 목록(assets.generated.js — bun 번들러 전용 import). 같은 파일(fonts.json)을
     // JSON으로도 import하면 Bun이 경로별로 한 번만 실어 "file" 쪽(경로 문자열)이 이긴다 → 클라우드판은 따로.
     import("./font.tools.js"),
+    import("./cloud-pull.tools.js"),       // 클라우드에서 이번 주 예배 받기(읽기 전용 설치판의 비상 발표용)
   ]);
 }

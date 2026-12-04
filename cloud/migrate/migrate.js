@@ -5,6 +5,10 @@
 //   bun run cloud/migrate/migrate.js run     --db … --uploads … --url <주소> --state <작업 폴더> [--budget 90000]
 //   bun run cloud/migrate/migrate.js members --url … --state … --file <members.json>
 //   bun run cloud/migrate/migrate.js verify  --db … --uploads … --url … --state …
+//   bun run cloud/migrate/migrate.js sync    --db … --uploads … --url … --state … [--dry-run] [--force]
+//        ↑ 옮기는 날: 1단계 이전 뒤 설치판에서 바뀐 앱 데이터(예배·장·템플릿·설정·스냅샷·찬양)와 새 미디어를 다시 맞춘다.
+//          클라우드 행을 덤프해 **다른 행만** 보내고, 설치판에서 지운 행은 지운다(/_migrate/prune). 클라우드가 쓰기 가능이면
+//          거절한다(--force로만) — 클라우드에서 고친 것을 덮어쓰거나 지우지 않게. 순서는 docs/cloud-cutover.md.
 //
 // 인증(환경변수 — 파일·명령줄에 적지 않는다):
 //   LYRA_MIGRATE_TOKEN                          Worker의 이전 전용 토큰(`wrangler secret put LYRA_MIGRATE_TOKEN`)
@@ -43,7 +47,11 @@ export const GROUPS = [
 ];
 const FTS = new Set(["hymns_fts", "songs_fts", "readings_fts", "bible_fts"]);
 // 옮기지 않는 설정(이 맥의 폴더 경로 — 클라우드에는 폴더가 없다).
-const SKIP_SETTINGS = new Set(["library_dir"]);
+// cloud_mirrors = 설치판이 클라우드에서 받은 사본 목록(설치판 전용).
+const SKIP_SETTINGS = new Set(["library_dir", "cloud_mirrors"]);
+// 옮기는 날 다시 맞추는 앱 표(설치판에서 계속 바뀌던 것)와 기본 키. 성경·찬송·교독문은 설치판에서도 안 바뀐다.
+export const APP_TABLES = ["services", "slides", "templates", "custom_themes", "settings", "service_snapshots", "songs", "song_pages", "songs_fts"];
+const APP_PK = { services: "id", slides: "id", templates: "id", custom_themes: "id", settings: "key", service_snapshots: "id", songs: "id", song_pages: "id", songs_fts: "rowid" };
 const DEFAULT_BUDGET = 90_000;
 const PROBE_ROWS = 20;           // 표마다 첫 묶음(행당 행 쓰기를 재기 위한 탐색)   // 무료 10만에서 1만은 평소 사용·멤버 등록 몫으로 남긴다
 const MEDIA_RE = /^\/uploads\/[0-9a-f]{64}\.[a-z0-9]{1,10}$/;
@@ -253,6 +261,7 @@ export function makeClient(base, env = process.env) {
       headers: { "content-type": Bun.file(f.path).type || "application/octet-stream", "content-length": String(f.size) },
     }),
     verifyMedia: (names) => call("/_migrate/media-verify", { method: "POST", body: JSON.stringify({ names }) }),
+    prune: (table, keys) => call("/_migrate/prune", { method: "POST", body: JSON.stringify({ table, keys }) }),
   };
 }
 
@@ -371,6 +380,88 @@ export async function runLoad({ src, client, scan, state, stateDir, budget, batc
     }
   }
   return report;
+}
+
+// ── 옮기는 날 다시 맞추기(sync) ─────────────────────────────────────────────────────
+// 1단계 이전(run) 뒤에도 설치판이 원본이었다 → 그동안 바뀐 앱 표를 클라우드에 다시 맞춘다.
+// 전부 다시 보내지 않고 클라우드 행을 덤프해 비교한다(읽기는 싸고 쓰기는 하루 10만) — 다른 행만 보내고, 설치판에 없는 행은 지운다.
+// settings는 지우지 않는다(클라우드에만 있는 mcp_max_role 등). templates는 custom만 지운다(DO가 한 번 더 막는다).
+export async function syncApp({ src, client, scan, state, stateDir, budget = DEFAULT_BUDGET, today = utcDay(), dryRun = false, force = false }) {
+  const target = await client.status();
+  if (target.readonly === false && !force) {
+    throw new Error("클라우드가 이미 쓰기 가능 상태입니다 — 다시 맞추면 클라우드에서 고친 것을 덮어쓰거나 지웁니다. " +
+      "옮기는 날 순서(설치판 읽기 전용 → sync → verify → 클라우드 쓰기 열기)를 지키세요. 그래도 하려면 --force");
+  }
+  const plan = [];
+  for (const table of APP_TABLES) {
+    if (!hasTable(src, table)) continue;
+    const tcols = target.tables[table]?.columns;
+    if (!tcols) throw new Error(`클라우드에 ${table} 표가 없습니다`);
+    const fts = FTS.has(table);
+    const pk = APP_PK[table];
+    const cols = sourceColumns(src, table).filter((c) => tcols.includes(c));
+    const sendCols = fts ? ["rowid", ...cols] : cols;
+    const keyOf = (r) => String(fts ? (r.__r ?? r.__rowid) : r[pk]);
+    const cloud = new Map((await dumpAll(client, table)).map((r) => [String(fts ? r.__rowid : r[pk]), r]));
+    const changed = [], seen = new Set();
+    for (const row of sourceRows(src, table, cols, 0)) {
+      if (table === "settings" && SKIP_SETTINGS.has(row.key)) continue;
+      const t = transformRow(table, row, scan.map);
+      const k = keyOf(t);
+      seen.add(k);
+      const c = cloud.get(k);
+      if (!c || cols.some((col) => !same(t[col], c[col]))) changed.push(sendCols.map((col) => (col === "rowid" ? t.__r : t[col])));
+    }
+    const gone = table === "settings" ? []
+      : [...cloud.entries()].filter(([k, r]) => !seen.has(k) && (table !== "templates" || r.kind === "custom")).map(([, r]) => (fts ? r.__rowid : r[pk]));   // 원래 값(정수 id는 정수로)
+    plan.push({ table, sendCols, changed, gone, source: seen.size, cloud: cloud.size, per: st0(state, table) ?? estimatePerRow(src, table) });
+  }
+  const estimate = Math.ceil(plan.reduce((a, p) => a + p.changed.length * p.per + p.gone.length * 2, 0));
+  state.ledger[today] ??= 0;
+  const report = { dry_run: dryRun, readonly: target.readonly ?? null, estimate, budget, spent_before: state.ledger[today],
+    tables: plan.map((p) => ({ table: p.table, source: p.source, cloud: p.cloud, changed: p.changed.length, pruned: p.gone.length, written: 0 })) };
+  if (dryRun) return report;
+  if (state.ledger[today] + estimate > budget) {
+    throw new Error(`오늘 행 쓰기 예산을 넘습니다(이미 ${n(state.ledger[today])} + 추정 ${n(estimate)} > ${n(budget)}) — 00:00 UTC(09:00 KST) 뒤에 다시 하거나 --budget`);
+  }
+  // 넣기는 외래키 순서(services → slides), 지우기는 반대(slides → services).
+  for (const p of plan) {
+    const r = report.tables.find((t) => t.table === p.table);
+    const per = batchRowsFor(p.table);
+    for (let i = 0; i < p.changed.length; i += per) {
+      const w = await client.rows(p.table, p.sendCols, p.changed.slice(i, i + per));
+      state.ledger[today] += w.rows_written; r.written += w.rows_written;
+      state.batches.push({ at: new Date().toISOString(), day: today, table: p.table, rows: Math.min(per, p.changed.length - i), written: w.rows_written, sync: true });
+      saveState(stateDir, state);
+    }
+  }
+  for (const p of [...plan].reverse()) {
+    const r = report.tables.find((t) => t.table === p.table);
+    for (let i = 0; i < p.gone.length; i += 500) {
+      const w = await client.prune(p.table, p.gone.slice(i, i + 500));
+      state.ledger[today] += w.rows_written; r.written += w.rows_written;
+      state.batches.push({ at: new Date().toISOString(), day: today, table: p.table, pruned: w.deleted, written: w.rows_written, sync: true });
+      saveState(stateDir, state);
+    }
+  }
+  report.spent_after = state.ledger[today];
+  return report;
+}
+const st0 = (state, table) => state.tables?.[table]?.per_row ?? null;
+
+// 이미 R2에 있는(크기·sha256 같은) 파일은 다시 올리지 않게 표시해 둔다 — 새 작업 폴더로 sync해도 210MB를 다시 보내지 않는다.
+async function markUploaded(client, scan, state) {
+  const todo = scan.files.filter((f) => !state.media[f.name]?.uploaded);
+  let known = 0;
+  for (let i = 0; i < todo.length; i += 200) {
+    const part = todo.slice(i, i + 200);
+    const { items } = await client.verifyMedia(part.map((f) => f.name));
+    for (const it of items) {
+      const f = part.find((x) => x.name === it.name);
+      if (it.exists && it.size === f.size && it.sha256 === f.sha256) { state.media[f.name] = { size: f.size, sha256: f.sha256, uploaded: true, already: true }; known++; }
+    }
+  }
+  return { checked: todo.length, known };
 }
 
 // ── 검증 ──────────────────────────────────────────────────────────────────────
@@ -532,6 +623,24 @@ async function main(argv) {
     log(remaining.length ? `남은 표: ${remaining.join(", ")}` : "✅ 모든 표 적재 완료 → verify를 실행하세요");
     return;
   }
+  if (o.cmd === "sync") {
+    const dryRun = o["dry-run"] === true;
+    if (!dryRun) {
+      const st = await client.status();
+      if (st.readonly === false && o.force !== true) throw new Error("클라우드가 쓰기 가능 상태입니다 — sync는 클라우드를 열기 전에 합니다(--force로만)");
+      const k = await markUploaded(client, scan, state);
+      saveState(stateDir, state);
+      log(`미디어: R2에 이미 있음 ${k.known}/${k.checked}개(크기·sha256 같음)`);
+      const m = await uploadMedia(client, scan, state, stateDir, { concurrency: Number(o.concurrency ?? 4) });
+      log(`미디어: 이번에 ${m.uploaded}개 올림 · 전체 ${m.total}개`);
+    }
+    const rep = await syncApp({ src, client, scan, state, stateDir, budget, today, dryRun, force: o.force === true });
+    for (const t of rep.tables) log(`  ${t.table.padEnd(18)} 원본 ${n(t.source).padStart(6)} · 클라우드 ${n(t.cloud).padStart(6)} → 보낼 행 ${n(t.changed)} · 지울 행 ${n(t.pruned)}${dryRun ? "" : ` · 행 쓰기 ${n(t.written)}`}`);
+    log(dryRun ? `(미리 보기) 추정 행 쓰기 ${n(rep.estimate)} · 클라우드 ${rep.readonly ? "읽기 전용" : "쓰기 가능"}`
+      : `✅ 다시 맞춤 — 오늘(${today} UTC) 행 쓰기 ${n(rep.spent_after)} → verify를 실행하세요`);
+    writeFileSync(join(stateDir, `sync-report${dryRun ? "-dry" : ""}.json`), JSON.stringify(rep, null, 1));
+    return;
+  }
   if (o.cmd === "verify") {
     const rep = await verify({ src, client, scan });
     const plan = makePlan(src);
@@ -542,7 +651,7 @@ async function main(argv) {
     if (!rep.ok) process.exitCode = 1;
     return;
   }
-  throw new Error("명령: plan | run | members | verify");
+  throw new Error("명령: plan | run | members | verify | sync");
 }
 
 if (import.meta.main) {

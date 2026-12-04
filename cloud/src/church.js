@@ -188,7 +188,7 @@ export class Church extends DurableObject {
 
     if (p.startsWith("/_migrate/")) {
       if (request.headers.get("x-lyra-migrate") !== "1") return json({ error: "not found" }, 404);
-      return handleMigrate(request, url, this.db);
+      return handleMigrate(request, url, this.db, { readonly: this.readonly });
     }
 
     // Browser Run이 굽는 /export 화면(1회용 토큰) — 멤버 표가 아니라 토큰으로 판단한다.

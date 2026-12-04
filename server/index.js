@@ -2,7 +2,7 @@
 // Bun.serve owns one port for static files, the HTTP tool API, and the
 // presenter WebSocket. Tools themselves live in the registry; this only wires.
 // 런타임(bun:sqlite + data/ 폴더 + 이벤트 버스)을 **가장 먼저** 꽂는다 — 아래 모듈들이 쓴다.
-import { initLocalRuntime } from "../core/runtime/local.js";
+import { initLocalRuntime, readonlyState } from "../core/runtime/local.js";
 import { existsSync, readSync, statSync } from "node:fs";
 import { handleApi } from "../adapters/http.js";
 import { websocket, wireWebSocketEvents } from "../adapters/ws.js";
@@ -199,6 +199,11 @@ console.log(`Lyra → http://localhost:${server.port}  (presenter: http://localh
 for (const ip of lanAddresses()) console.log(`  · 다른 기기(같은 네트워크): http://${ip}:${server.port}`);
 // 데이터가 어디에 쌓이는지 알려준다 — 배포판에서는 실행파일 옆이 아닐 수도 있다(쓰기 권한).
 console.log(`  · 데이터 폴더: ${DATA_DIR}${COMPILED ? "" : "  (개발 모드)"}`);
+// 읽기 전용(클라우드로 옮긴 뒤의 설치판) — 왜 저장이 안 되는지 시작 창에서도 보이게.
+{
+  const ro = readonlyState();
+  if (ro.on) console.log(`  · 👀 읽기 전용(${ro.source === "env" ? "LYRA_READONLY" : "data/READONLY"}) — 편집은 ${ro.cloud_url || "클라우드"}에서. 되돌리기: scripts/lyra-readonly.js off`);
+}
 
 // 종료 시 DB를 깨끗이 닫는다(창 닫기/Ctrl+C/종료 신호). 진행 중인 -journal도 정리.
 let closing = false;

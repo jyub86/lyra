@@ -3,7 +3,7 @@
 import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
 import { nowIso, parseSlide, writeServiceRow } from "./_helpers.js";
-import { actorLabel } from "./access.js";
+import { actorLabel, actorKey } from "./access.js";
 
 // 예배 정보 쓰기의 기준 버전(services.rev). 주면 그 버전일 때만 고친다(아니면 CONFLICT).
 const BASE_REV = { type: "integer", description: "내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함" };
@@ -112,9 +112,9 @@ register({
     const id = ulid();
     const ts = nowIso();
     db.query(
-      `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, updated_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, title, date, worship_part, theme_id, ts, ts, actorLabel(actor));
+      `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, updated_by, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, title, date, worship_part, theme_id, ts, ts, actorLabel(actor), actorKey(actor));
     return { service_id: id };
   },
 });
@@ -196,9 +196,9 @@ export function writeService(db, meta, slides, actor = null) {
   const newSlideIds = [];
   const tx = db.transaction(() => {
     db.query(
-      `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, updated_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, meta.title, meta.date, meta.worship_part, meta.theme_id || "dark-blue", ts, ts, by);
+      `INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, updated_by, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, meta.title, meta.date, meta.worship_part, meta.theme_id || "dark-blue", ts, ts, by, actorKey(actor));
     if (meta.theme_overrides != null) {
       // import은 객체, duplicate는 DB 문자열을 넘긴다 — 둘 다 이중 인코딩 없이 저장.
       const ov = typeof meta.theme_overrides === "string" ? meta.theme_overrides : JSON.stringify(meta.theme_overrides);

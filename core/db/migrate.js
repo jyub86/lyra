@@ -24,5 +24,8 @@ export function migrate(db, schemaSql) {
   ensureColumn(db, "slides", "updated_by", "TEXT");
   ensureColumn(db, "services", "rev", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "services", "updated_by", "TEXT");
+  // v4.26: 누가 만든 예배인가(actorKey) — 자동화 역할(토요일 주보 봇)은 자기가 만든 예배에서만 장을 지운다(설계 3.7.3).
+  // 예전 행·이전한 행은 NULL(= 봇이 만든 것이 아니다).
+  ensureColumn(db, "services", "created_by", "TEXT");
   return db;
 }

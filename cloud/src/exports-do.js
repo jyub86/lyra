@@ -7,7 +7,7 @@
 //     ④ 끝나면 Worker가 토큰을 지운다(실패해도 3분 뒤 만료).
 //   .lyra: DO가 매니페스트(service.json + 첨부 목록·크기·CRC32)를 만들고 Worker가 R2 본문을 이어 붙인다.
 import { execute } from "../../core/tools/registry.js";
-import { mediaKeyOf } from "./uploads.js";
+import { mediaKeyOf, kindOf } from "./uploads.js";
 
 export const EXPORT_SQL = `
 CREATE TABLE IF NOT EXISTS export_tokens (
@@ -59,7 +59,16 @@ export async function packageManifest(ctx, { service_id, include_assets = true }
   const entries = [], skipped = [], pending = [];
   for (const r of refs) {
     const key = mediaKeyOf(r.url);
-    const row = key ? ctx.db.get("SELECT bytes, crc32, status FROM media WHERE key = ?", key) : null;
+    let row = key ? ctx.db.get("SELECT bytes, crc32, status FROM media WHERE key = ?", key) : null;
+    if (key && !row) {
+      // R2에는 있는데 행이 없다(이전 도구가 R2에 바로 올린 뒤 DO가 이미 목록을 훑은 경우) — 지금 행을 만들고 CRC32를 기다린다.
+      const head = await ctx.storage.head(`uploads/${key}`);
+      if (head) {
+        ctx.db.run("INSERT OR IGNORE INTO media (key, kind, bytes, verified, uploaded_at) VALUES (?,?,?,?,?)",
+          key, kindOf(key), head.size, "migrated", (head.uploaded ? new Date(head.uploaded) : new Date()).toISOString());
+        row = { bytes: head.size, crc32: null, status: "active" };
+      }
+    }
     if (!key || !row || row.status !== "active" || r.bytes == null) { skipped.push({ url: r.url, reason: "파일 없음" }); continue; }
     r.sha256 = key.slice(0, 64);
     r.bytes = r.bytes ?? row.bytes;

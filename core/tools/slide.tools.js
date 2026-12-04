@@ -13,7 +13,7 @@ import {
 const BASE_REV = { type: "integer", description: "내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함" };
 const BASE_REVS = { type: "object", description: "여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT" };
 import { matchKeys, keyLabel } from "../lib/element-match.js";
-import { actorLabel } from "./access.js";
+import { actorLabel, assertOwnsService } from "./access.js";
 import { imageSlide } from "../lib/image-slide.js";
 
 // Reusable insert used by add_slide AND apply_template / content tools.
@@ -255,15 +255,16 @@ register({
   title: "슬라이드 삭제",
   access: "change",
   description: "슬라이드를 삭제하고 뒤 슬라이드들의 순서를 메운다. base_rev를 주면 그 버전일 때만 지운다" +
-    "(그 사이 남이 고친 슬라이드를 모르고 지우지 않게).",
+    "(그 사이 남이 고친 슬라이드를 모르고 지우지 않게). 자동화 역할(주보 봇)은 자기가 만든 예배에서만 지울 수 있다.",
   input_schema: {
     type: "object",
     properties: { slide_id: { type: "string" }, base_rev: BASE_REV },
     required: ["slide_id"],
   },
-  handler: ({ slide_id, base_rev }, { db }) => {
+  handler: ({ slide_id, base_rev }, { db, actor }) => {
     const slide = db.query("SELECT service_id, position, rev, updated_by, updated_at FROM slides WHERE id = ?").get(slide_id);
     if (!slide) return { ok: true };
+    assertOwnsService(db, actor, slide.service_id);
     if (base_rev != null && slide.rev !== base_rev) throw conflictError("slide", slide_id, base_rev, slide);
     const tx = db.transaction(() => {
       db.query("DELETE FROM slides WHERE id = ?").run(slide_id);

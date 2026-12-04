@@ -90,6 +90,11 @@ export async function signRelay(secret, payload) {
   const d = b64url(JSON.stringify(payload));
   return `/api/upload-relay?d=${d}&sig=${await hmacHex(secret, d)}`;
 }
+// 내려받기 링크(get_download_link, 설계 3.7.5) — 같은 비밀값, 다른 경로·종류(t:"dl"). relay 주소로는 못 쓴다.
+export async function signDownload(secret, payload) {
+  const d = b64url(JSON.stringify({ ...payload, t: "dl" }));
+  return `/api/download?d=${d}&sig=${await hmacHex(secret, d)}`;
+}
 // Worker: relay 주소 확인 → payload(아니면 null). 상수 시간 비교.
 export async function verifyRelay(secret, d, sig, now = Date.now()) {
   if (!secret || !d || !sig) return null;
@@ -102,6 +107,10 @@ export async function verifyRelay(secret, d, sig, now = Date.now()) {
   try { p = JSON.parse(fromB64url(d)); } catch { return null; }
   if (!p || typeof p.exp !== "number" || p.exp * 1000 < now) return null;
   return p;
+}
+export async function verifyDownload(secret, d, sig, now = Date.now()) {
+  const p = await verifyRelay(secret, d, sig, now);
+  return p?.t === "dl" ? p : null;
 }
 
 export function uploadMode(env) {

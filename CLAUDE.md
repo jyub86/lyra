@@ -28,6 +28,28 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.26 (클라우드 2단계 ③: 원격 MCP 쓰기 · 주보 자동화 전환)** — 구현 기준(현행)
+> - 원격 MCP가 쓰기 도구를 연다(같은 `execute()`·`refusal()`). 역할별: reviewer 27 · automation/editor 67(쓰기 40).
+>   상한 `mcp_max_role`(settings, 기본 editor — admin도 MCP로는 편집자) · `set_mcp_max_role`(관리자, 원격 비노출 — reviewer = 비상 읽기 전용).
+> - **자동화는 자기가 만든 예배에서만 `remove_slide`**: `services.created_by`(새 열, `actorKey` = 이메일·봇 이름, 경로·클라이언트 없이)를
+>   `create_service`·`writeService`(build_weekly_service·import·duplicate)가 적고, `assertOwnsService`(`core/tools/access.js`)가 본다.
+>   예전 예배(NULL)·남의 예배는 FORBIDDEN. 사람(editor+)은 제한 없음.
+> - **쓰기 한도·로그**(`cloud/src/mcp-guard.js`): 원격 MCP 쓰기만 행위자별 분당 60(메모리 — DO가 내려가면 초기화, 안전망) +
+>   `mcp_log` 한 행(인자·결과 본문은 안 남긴다, 90일). "쓰기" = `!read && !live && !local && remote !== false`(숨김 도구를 세면 60번째에서 막혔다).
+>   관리자는 편집기 HTTP로 `list_mcp_log`.
+> - **`get_download_link`**: .lyra·미디어의 15분 서명 링크(`/api/download`, 서명 = 인증 → Worker가 JWT를 안 본다. relay 서명과 종류가 달라 서로 못 쓴다).
+>   Access가 엣지에서 먼저 막으므로 토큰 없는 curl은 그 경로 Bypass 앱이 필요(오너 결정). 링크를 만들 때 media 스캔을 깨운다,
+>   스캔 뒤에 옮겨진 파일은 매니페스트가 그 자리에서 media 행을 만든다(예전엔 조용히 빠졌다).
+> - `whoami`가 서비스 토큰 만료(`expires_on`, 30일 전 `warning`)를 알려 준다. `create_upload`는 절대 주소 + curl 명령.
+> - **주보 자동화 대상 전환**: `LYRA_TARGET` 또는 `~/.config/lyra/target`(cloud|local, 기본 local). cloud = `scripts/lyra-remote.js check`
+>   (whoami — 실패하면 Claude를 안 부르고 알림, 종료코드 3 인증·4 연결·5 역할/모드) → `claude -p --mcp-config ~/.config/lyra/mcp-cloud.json
+>   --strict-mcp-config`. 서비스 토큰은 키체인 → headersHelper(값을 찍지 않는다). local = 예전 경로 그대로. 스킬은 대상별로
+>   업로드(`lyra-remote.js upload`)·`mcp__lyra__build_weekly_service`(dry_run 먼저)를 고른다. 설정법은 `cloud/README.md`.
+> - `lyra-remote.js`의 멀티파트 조각은 **메모리로 읽어** 보낸다(`Bun.file().slice()`를 그대로 body로 주면 wrangler dev에서 멈췄다).
+> - 테스트: `bun run test` 145개, `cloud/test/mcp-guard.test.js`(한도·로그·정리·서명 분리), `cloud/test/e2e-mcp.js` 31개(dev:write — 역할별 목록·
+>   쓰기 → WebSocket changed·봇 삭제 규칙·서명 PUT·원격 dry_run = 설치판 래퍼 dry_run·실제 생성·내려받기 링크·로그·상한·61번째 거절).
+>   `e2e-editor.js`는 예배를 직접 고른다(`pickService` — 다른 시험이 남긴 예배 때문에 편집기가 엉뚱한 예배를 열었다).
+
 > ⚠️ **v4.25 (클라우드 2단계 ②: 편집 경로 — 업로드 · 가져오기 · 내보내기)** — 구현 기준(현행)
 > - 원칙: 서버(Worker·DO)에는 ffmpeg·LibreOffice·poppler·크롬이 없다 → **바이트는 브라우저 ↔ R2**, DO는 판단·기록만.
 >   편집기는 `whoami.local`로 클라우드인지 안다(`client/shared/api.js` `runtimeInfo()`/`isCloud()`) — 같은 버튼, 다른 길.

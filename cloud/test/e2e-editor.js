@@ -75,6 +75,9 @@ const waitDownload = async (re, ms = 60000) => {
   }
   return null;
 };
+// 편집기는 처음에(그리고 새로 고칠 때마다) 가장 최근 날짜(또는 발표 중인) 예배를 연다 — 다른 시험이 남긴 예배가 있어도
+// 이 시험의 예배로 고정한다.
+const pickService = (T, id) => T.ev(`(async () => { const sel = document.getElementById('service-select'); sel.value = ${JSON.stringify(id)}; sel.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 1500)); return sel.value; })()`);
 const waitIdle = (T, ms = 60000) => T.ev(`(async () => { const t0 = Date.now(); await new Promise(r => setTimeout(r, 300)); while (!document.getElementById('busy').hidden && Date.now() - t0 < ${ms}) await new Promise(r => setTimeout(r, 200)); return document.getElementById('busy').hidden; })()`);
 const b64 = (p) => readFileSync(p).toString("base64");
 
@@ -84,6 +87,7 @@ try {
   const T = await tab(`${BASE}/editor/?service=${S}`);
   await sleep(3000);
   await T.ev(`window.__dialogs = []; window.alert = (m) => window.__dialogs.push(String(m)); window.confirm = (m) => (window.__dialogs.push(String(m)), true); true`);
+  await pickService(T, S);
   const ui = await T.ev(`({ cloud: document.body.classList.contains('cloud'), lib: document.getElementById('library-btn').hidden, diag: document.getElementById('diag-btn').hidden, ver: document.getElementById('app-version').textContent, net: document.getElementById('net-addrs').textContent, sub: document.querySelector('#import-ppt .mi-sub').textContent })`);
   check("클라우드 편집기: 설치판 전용 메뉴 숨김 · 접속 주소 = 이 주소", ui.cloud && ui.lib && ui.diag && ui.ver === "Lyra 클라우드" && ui.net === BASE, JSON.stringify(ui));
 
@@ -142,6 +146,7 @@ try {
   const noPoster = await fetch(`${BASE}/api/tools/get_video_poster`, { method: "POST", headers: { "content-type": "application/json", ...ED }, body: JSON.stringify({ url: oldUrl }) });
   await T.ev(`location.reload(), true`); await sleep(3000);
   await T.ev(`window.__dialogs = []; window.alert = (m) => window.__dialogs.push(String(m)); window.confirm = (m) => (window.__dialogs.push(String(m)), true); true`);
+  await pickService(T, S);
   await T.ev(`document.getElementById('export-btn').click(), true`); await sleep(300);
   let t0 = Date.now();
   await T.ev(`document.getElementById('export-pdf-btn').click(), true`);

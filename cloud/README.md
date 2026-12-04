@@ -1,4 +1,4 @@
-# Lyra 클라우드 — 1단계(미리보기, 읽기 전용) · 2단계(편집 경로 준비 중)
+# Lyra 클라우드 — 1단계(미리보기, 읽기 전용) · 2단계(편집 · 원격 MCP 쓰기 준비 중)
 
 설치판(Bun 실행파일)과 **같은 Tool Registry·도구 코드**를 Cloudflare 위에서 돌린다. 설계는 `lyra-cloud-design.md` 2·3·7·8.1장.
 
@@ -28,9 +28,10 @@
 | `src/church.js` | 교회 DO: 런타임 꽂기 · 스키마 · 도구 · WebSocket(Hibernation) · MCP |
 | `src/do-runtime.js` | DB 어댑터(`sql.exec`·`transactionSync`) · R2 저장소 어댑터 |
 | `src/members.js` | `members`·`service_principals` 표, 역할 결정 |
-| `src/mcp.js` | 원격 MCP(`createMcpHandler` + `core/mcp-core.js`) |
+| `src/mcp.js` | 원격 MCP(`createMcpHandler` + `core/mcp-core.js`) · 쓰기 전후에 `mcp-guard` |
+| `src/mcp-guard.js` | 원격 MCP 쓰기 한도(행위자별 분당 60회) · `mcp_log` 표 |
 | `src/migrate-do.js` | 이전 도구가 부르는 DO 쪽 적재·확인 끝점 |
-| `src/cloud.tools.js` | 클라우드판 `content_status`·`list_fonts`·`get_video_poster` + `create_upload`·`finish_upload`·`cancel_upload` |
+| `src/cloud.tools.js` | 클라우드판 `content_status`·`list_fonts`·`get_video_poster` + `create_upload`·`finish_upload`·`cancel_upload` + `get_download_link`·`set_mcp_max_role`·`list_mcp_log` |
 | `src/uploads.js` | media·upload_sessions 표, 올리기 주소(presigned/relay)·마치기·확인 |
 | `src/sigv4.js` | presigned URL(SigV4, WebCrypto만) |
 | `src/media-scan.js` | 옛 파일 media 행 만들기 · CRC32 채우기(DO 알람) |
@@ -43,6 +44,8 @@
 | `test/e2e-local.js` | 1단계 완료 기준 53개 — `wrangler dev`(읽기 전용)에 대고 |
 | `test/e2e-write.js` | 2단계 쓰기 경로 27개 — `bun run dev:write`에 대고(합성 데이터) |
 | `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기 12개 |
+| `test/e2e-mcp.js` | 원격 MCP 쓰기 31개 — 역할별 목록·봇·업로드·`build_weekly_service`·내려받기 링크·로그·한도(합성 데이터) |
+| `../scripts/lyra-remote.js` | 주보 자동화용 셸 클라이언트(whoami 확인 · 업로드 · 도구 호출) — Claude Code와 같은 설정 파일을 읽는다 |
 | `test/cpu-bench.mjs` | Worker·DO의 요청당 CPU를 V8(Node)에서 잰다 |
 
 ## 로컬에서 돌리기
@@ -121,7 +124,7 @@ npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8787/mcp --transport 
 
 ## 아직 아닌 것
 
-- 원격 MCP 쓰기(2단계 ③), 설치판 읽기 전용·되돌리기(④), 영상 정리 Cron(4단계).
+- 설치판 읽기 전용·되돌리기(2단계 ④), 영상 정리 Cron(4단계).
 - 편집기 실행 취소의 actor — 지금은 `tab:<id>`로 내 변경을 찾는다(클라우드 HTTP actor는 이메일이라 3단계에서 맞춘다).
 - 예전(2025년판) MCP 클라이언트는 무상태라 `client` 이름을 못 남긴다(2026-07-28판은 요청마다 실어 와서 남는다).
 
@@ -198,3 +201,89 @@ bun run cloud/test/e2e-editor.js          # 12개(구글 크롬 + ffmpeg 필요)
    `wrangler secret put LYRA_EXPORT_CLIENT_ID`·`LYRA_EXPORT_CLIENT_SECRET`. Browser Run은 무료 플랜 하루 10분 · 10초에 1번(넘으면 편집기가
    "오늘 한도" 안내).
 3. 스테이징(별도 Worker·DO·버킷·Access 앱)에서 Browser Run이 Access를 실제로 지나는지 한 번 확인 — 로컬에서는 Access가 없어 확인할 수 없다.
+
+## 원격 MCP 쓰기 · 주보 자동화(2단계 3번)
+
+설계 3.7. 설치판 stdio MCP와 **같은 도구·같은 `execute()`** 를 원격에 연다. 역할 검사는 여전히 Registry의 `refusal()` 한 곳이다.
+
+| 역할(원격 MCP) | 도구 | 비고 |
+|---|---:|---|
+| reviewer(검토자) | 27 | 읽기 26 + `get_download_link` |
+| automation(주보 봇) · editor(편집자) | 67 | + 쓰기 40(설계의 쓰기 35 + `build_weekly_service`·`add_image_slides`·`create_upload`·`finish_upload`·`cancel_upload`) |
+| admin | 67 | 원격 MCP는 **상한 `mcp_max_role`(기본 editor)** 을 씌운다 — 예배 삭제·콘텐츠 재등록·설정은 편집기에서만 |
+
+- **자동화 역할은 자기가 만든 예배에서만 장을 지운다**(`remove_slide`): `services.created_by`(새 열, 만든 행위자 — 사람은 이메일, 봇은 등록 이름 `bot:weekly-bulletin`)가
+  같을 때만. 예전 예배(`created_by` 없음)·남이 만든 예배는 `FORBIDDEN`. 추가·수정은 어디서나 된다(rev가 덮어쓰기를 막는다).
+- **쓰기 한도**: 행위자마다 분당 60회(슬라이딩 1분). 넘으면 `error [RATE_LIMITED]: … N초 뒤 다시 하세요`(첫 거절만 로그에 남긴다).
+  DO 메모리에 두므로 DO가 내려가면 초기화된다 — 폭주한 에이전트를 막는 안전망이지 정확한 과금 장치가 아니다.
+- **`mcp_log`**(설계 3.7.4): 원격 MCP **쓰기 호출만** 한 행씩(시각·행위자·클라이언트·도구·성공·ms·`service_id=` 또는 오류 문장).
+  인자·결과 본문은 남기지 않는다(가사·광고 문구가 로그에 쌓이지 않게). 쓰기 500번마다 90일 넘은 행을 지운다. 관리자가 편집기 HTTP로
+  `list_mcp_log`를 본다(원격 MCP에는 없다). 행 쓰기 = 쓰기 호출당 +1.
+- **`set_mcp_max_role(role)`**(관리자, 원격 MCP 비노출): 원격 MCP 상한을 바꾼다. reviewer로 내리면 모든 MCP 연결이 읽기만 된다(비상 스위치).
+- **`get_download_link({service_id | url, include_assets})`**(읽기): `.lyra` 패키지나 미디어 파일 하나의 **서명 링크(15분)**.
+  `curl -L -o 파일 '<url>'`로 받는다. 서명이 곧 인증이라 Worker는 이 경로(`/api/download`)와 `/api/upload-relay`에서 JWT를 보지 않는다
+  (서명 비밀값 = `LYRA_UPLOAD_SECRET`, 올리기 서명과 종류 `t`가 달라 서로 못 쓴다).
+  ⚠️ Access는 엣지에서 먼저 막으므로 **서비스 토큰 없는 curl**로 받으려면 이 두 경로에 **Bypass Access 앱**이 필요하다(오너 결정 —
+  없으면 브라우저·서비스 토큰을 실은 클라이언트만 받을 수 있다. `lyra-remote.js`는 같은 주소면 토큰을 싣는다).
+- `create_upload` 결과의 주소는 **절대 주소**(`publicOrigin` + 경로)와 `curl` 명령을 같이 준다 — 원격 에이전트가 셸에서 바로 올린다.
+- MCP 안내문(`instructions`)이 읽기 전용/쓰기 모드에 따라 바뀐다: 쓰기 모드면 `base_rev` · 콘텐츠 도구 우선 · `build_weekly_service`는
+  dry_run 먼저 · 업로드 3단계 · 한도를 알려 준다.
+- `whoami`: 서비스 토큰 행위자면 `expires_on`·`expires_in_days`, 30일 안이면 `warning`(주보 cron이 알림으로 띄운다).
+
+### 주보 자동화를 클라우드로(설계 3.7.6)
+
+`.claude/skills/weekly-bulletin/SKILL.md`와 `scripts/weekly-bulletin-cron.sh`는 **대상**을 본다: `LYRA_TARGET` 또는
+`~/.config/lyra/target`(`cloud` | `local`, 없으면 local). 설치판으로 되돌리려면 이 파일을 `local`로 바꾸면 된다
+(같은 `build_weekly_service` 도구라 결과가 같다 — `tests/weekly-regression.js`).
+
+cloud일 때 cron은 ① `scripts/lyra-remote.js check --expect-role automation`(whoami)을 먼저 부르고 — 401/403·멤버 아님·연결 실패·읽기 전용이면
+**Claude를 부르지 않고** 이유를 알림으로 띄우고 끝낸다(종료코드 3 인증 · 4 연결 · 5 역할/모드) ② 통과하면 `claude -p … --mcp-config
+~/.config/lyra/mcp-cloud.json --strict-mcp-config --allowedTools … mcp__lyra`로 원격 MCP만 쓰게 한다. 스킬은 광고 이미지를
+`lyra-remote.js upload`로 올리고 `mcp__lyra__build_weekly_service`를 dry_run → 실제 순서로 부른다.
+
+설정(오너의 맥, 한 번):
+
+```sh
+# ① Access 서비스 토큰(이름 예: lyra-bulletin-bot)을 만들고 /mcp Access 앱 정책에 Service Auth로 추가,
+#    DO에 automation으로 등록(만료일을 같이 적어 두면 whoami가 30일 전부터 경고한다):
+#    migrate.js members --file <{"service_principals":[{"client_id":"<id>.access","name":"bot:weekly-bulletin","role":"automation","expires_on":"YYYY-MM-DD"}]}>
+# ② 값은 키체인에만(마지막 -w는 값을 물어본다 — 명령줄·기록에 안 남는다)
+security add-generic-password -s lyra-mcp -a client-id -w
+security add-generic-password -s lyra-mcp -a client-secret -w
+```
+
+`~/.config/lyra/mcp-headers.sh`(실행 권한):
+
+```sh
+#!/bin/zsh
+id=$(security find-generic-password -s lyra-mcp -a client-id -w) || exit 1
+secret=$(security find-generic-password -s lyra-mcp -a client-secret -w) || exit 1
+printf '{"CF-Access-Client-Id":"%s","CF-Access-Client-Secret":"%s"}' "$id" "$secret"
+```
+
+`~/.config/lyra/mcp-cloud.json`(Claude Code `--mcp-config` 형식 — `lyra-remote.js`도 같은 파일을 읽는다):
+
+```json
+{ "mcpServers": { "lyra": { "type": "http", "url": "https://<lyra 주소>/mcp",
+  "headersHelper": "/Users/<나>/.config/lyra/mcp-headers.sh" } } }
+```
+
+확인: `bun run scripts/lyra-remote.js check --expect-role automation` → `{"ok":true,…,"role":"automation","readonly":false}`.
+전환 당일 `echo cloud > ~/.config/lyra/target`.
+
+```sh
+# 시험(로컬, 합성 데이터)
+cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write
+bun run cloud/test/e2e-mcp.js       # 31개
+```
+
+실측(로컬 wrangler dev, M1 Max, 합성 4주치):
+
+| 항목 | 값 |
+|---|---|
+| `build_weekly_service` 원격 dry_run | 약 10ms(벽시계) · 결과 = 설치판 래퍼 dry_run(edits·blocks·todo·광고) |
+| `build_weekly_service` 실제(43장) | 약 15ms(벽시계) · 장수 = dry_run · `created_by`=`bot:weekly-bulletin` · `updated_by`=`bot:weekly-bulletin (클라이언트)` |
+| 61번째 쓰기 | `RATE_LIMITED`(60번째까지 통과, 숨김 도구는 세지 않는다) |
+| `lyra-remote.js upload` 100MiB(relay 멀티파트) | 약 1초 · sha256 일치 |
+
+Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략값이다. DO의 실제 CPU는 스테이징 Workers Logs로 잰다.

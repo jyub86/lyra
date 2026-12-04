@@ -5,6 +5,18 @@
 import { register } from "./registry.js";
 import { actorLabel } from "./access.js";
 
+// 서비스 토큰 등록 만료(설계 3.7.8): 30일 전부터 warning을 붙인다 — 토요일 주보 cron이 이걸 보고 미리 알린다.
+const WARN_DAYS = 30;
+function expiry(on, today = new Date()) {
+  if (!on) return {};
+  const days = Math.floor((Date.parse(`${on}T00:00:00Z`) - Date.parse(today.toISOString().slice(0, 10) + "T00:00:00Z")) / 86400000);
+  return {
+    expires_on: on,
+    expires_in_days: days,
+    ...(days <= WARN_DAYS ? { warning: `서비스 토큰 등록이 ${days}일 뒤(${on}) 만료됩니다. 새 토큰을 만들어 등록하세요.` } : {}),
+  };
+}
+
 register({
   name: "whoami",
   title: "나는 누구로 보이나",
@@ -21,5 +33,6 @@ register({
     updated_by: actorLabel(actor),
     readonly: !!readonly,
     local: !!local,
+    ...expiry(actor?.expires_on),
   }),
 });

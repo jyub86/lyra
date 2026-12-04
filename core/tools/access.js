@@ -63,6 +63,7 @@ export function toActor(a, { local = true } = {}) {
       role: a.role ?? (a.kind === "local" || a.kind == null ? "admin" : null),
       via: a.via ?? null,
       client: a.client ?? null,
+      ...(a.expires_on ? { expires_on: a.expires_on } : {}),   // 서비스 토큰 등록 만료일(whoami가 미리 알린다)
     };
   }
   if (typeof a === "string" && a) return localActor(a);
@@ -77,6 +78,23 @@ export function actorLabel(a) {
   if (a.kind === "local") return a.id ?? null;
   if (!a.id) return null;
   return a.via === "mcp" ? `${a.id} (${a.client || "MCP"})` : a.id;
+}
+
+// 만든 사람으로 남길 글자(services.created_by) — 경로·클라이언트를 빼고 주체만(같은 봇이 다른 클라이언트로 와도 같다).
+//   local → 예전 updated_by 값("cli"·"tab:…"·"mcp"), user → 이메일, bot → "bot:<이름>"
+export function actorKey(a) {
+  if (a == null) return null;
+  if (typeof a === "string") return a || null;
+  return a.id ?? null;
+}
+
+// 자동화 역할은 **자기가 만든 예배**에서만 지운다(설계 3.7.3 — 주보 봇이 사람이 만든 예배의 장을 지우지 않게).
+// 다른 역할은 그대로 통과. created_by가 없는 예배(예전·이전한 예배)도 자동화에게는 남의 것이다.
+export function assertOwnsService(db, actor, serviceId, what = "장을 지울") {
+  if (!actor || typeof actor !== "object" || actor.role !== "automation") return;
+  const row = db.get("SELECT created_by FROM services WHERE id = ?", serviceId);
+  if (row && row.created_by && row.created_by === actorKey(actor)) return;
+  throw Object.assign(new Error(`자동화 역할은 자기가 만든 예배에서만 ${what} 수 있습니다(예배 ${serviceId})`), { code: "FORBIDDEN" });
 }
 
 // ── annotations (MCP) ────────────────────────────────────────────────────────

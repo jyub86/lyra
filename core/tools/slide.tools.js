@@ -14,6 +14,7 @@ const BASE_REV = { type: "integer", description: "내가 본 이 슬라이드의
 const BASE_REVS = { type: "object", description: "여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT" };
 import { matchKeys, keyLabel } from "../lib/element-match.js";
 import { actorLabel } from "./access.js";
+import { imageSlide } from "../lib/image-slide.js";
 
 // Reusable insert used by add_slide AND apply_template / content tools.
 // `slide` = { background?, elements?, transition?, hidden? }. actor = 누가 만들었나(updated_by).
@@ -586,5 +587,30 @@ register({
     });
     tx();
     return { ok: true, revs, order_applied: !!order };
+  },
+});
+
+// 이미 올린 이미지들 → 이미지 슬라이드(장마다 한 장). 클라우드 편집기의 PDF·이미지 가져오기가 쓴다
+// (브라우저가 pdf.js로 페이지를 그려 올린 뒤 이 도구로 한 번에 넣는다 — 설치판 /api/import와 같은 모양).
+register({
+  name: "add_image_slides",
+  title: "이미지 슬라이드 추가",
+  access: "add",
+  description: "이미 올린 이미지 url들을 순서대로 이미지 슬라이드(검은 배경 + 꽉 찬 이미지)로 추가한다. " +
+    "PDF·악보 스캔을 장마다 넣을 때 쓴다. 한 트랜잭션으로 넣고 알림은 한 번.",
+  input_schema: {
+    type: "object",
+    properties: {
+      service_id: { type: "string" },
+      urls: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 300, description: "/uploads/… 이미지 주소(순서대로)" },
+      position: { type: "integer", description: "삽입 시작 위치(생략 시 맨 끝)" },
+    },
+    required: ["service_id", "urls"],
+  },
+  handler: ({ service_id, urls, position }, { db, actor }) => {
+    if (!db.query("SELECT id FROM services WHERE id = ?").get(service_id)) throw new Error(`unknown service: ${service_id}`);
+    const bad = urls.find((u) => !/^\/uploads\/[^/?#]+$/.test(String(u)));
+    if (bad) throw Object.assign(new Error(`이미지 주소는 /uploads/… 여야 합니다: ${bad}`), { code: "INVALID_INPUT" });
+    return { slide_ids: insertSlides(db, service_id, urls.map(imageSlide), position, actor) };
   },
 });

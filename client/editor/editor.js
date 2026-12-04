@@ -1,5 +1,5 @@
 // 편집 UI 컨트롤러. 예배(순서) > 슬라이드 평면 구조. 모든 동작은 Tool 호출.
-import { callTool as rawCallTool, loadServiceTheme, uploadFile, BUILTIN_THEMES, CLIENT_ID, onConflict, wsUrl } from "/shared/api.js";
+import { callTool as rawCallTool, loadServiceTheme, uploadFile, BUILTIN_THEMES, CLIENT_ID, onConflict, wsUrl, runtimeInfo, isCloud } from "/shared/api.js";
 import { createHistory } from "./history.js";
 import { renderSlideWithLayers, renderElements } from "/shared/layer-renderer.js";
 // core/lib/element-match.js 를 그대로 받는다(서버가 이 경로로 내려준다) — 서식 복사와
@@ -2715,11 +2715,21 @@ async function exportService() {
   }
   showBusy("패키지 만드는 중…", include ? `첨부 ${refs.length}개 포함` : "참조만");
   try {
-    const res = await fetch("/api/export/package", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-lyra-client": CLIENT_ID },
-      body: JSON.stringify({ service_id: state.serviceId, include_assets: include }),
-    });
+    // 클라우드는 첨부마다 CRC32가 있어야 zip을 바로 흘려보낼 수 있다. 옛 파일은 서버가 처음 한 번 계산하는 동안
+    // 409 MEDIA_PENDING을 돌려준다 → 잠깐씩 기다렸다 다시 묻는다(최대 약 2분).
+    let res;
+    for (let tries = 0; ; tries++) {
+      res = await fetch("/api/export/package", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-lyra-client": CLIENT_ID },
+        body: JSON.stringify({ service_id: state.serviceId, include_assets: include }),
+      });
+      if (res.status !== 409 || tries >= 60) break;
+      const b = await res.json().catch(() => ({}));
+      if (b.code !== "MEDIA_PENDING") { res = new Response(JSON.stringify(b), { status: 409 }); break; }
+      setBusySub(`첨부 파일 확인 중(처음 한 번) · 남은 ${b.pending ?? "?"}개`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "내보내기 실패");
     const name = decodeURIComponent((res.headers.get("content-disposition") || "").split("filename*=UTF-8''")[1] || "service.lyra");
     const blob = await res.blob();
@@ -2796,6 +2806,7 @@ async function exportImages() {
   const { slide_ids, include_hidden, total } = exportTarget();
   showBusy("이미지로 내보내는 중…", `${total}장 · 크롬으로 렌더 중`);
   try {
+    if (await isCloud()) { await exportImagesCloud({ slide_ids, include_hidden, total }); return; }
     const res = await fetch("/api/export/images", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2823,6 +2834,7 @@ async function exportPdf() {
   const { slide_ids, include_hidden, total } = exportTarget();
   showBusy("PDF로 내보내는 중…", `${total}장 · 크롬으로 렌더 중`);
   try {
+    if (await isCloud()) await preparePostersCloud(slide_ids, include_hidden);
     const res = await fetch("/api/export/pdf", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2842,16 +2854,70 @@ async function exportPdf() {
   } finally { hideBusy(); }
 }
 
+function saveBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// 클라우드 PDF·이미지 내보내기는 Browser Run(서버 크롬)이 굽는다. 그 크롬은 영상을 풀지 않고 대표 프레임을 그리는데,
+// 1단계에서 옮긴 영상에는 대표 프레임이 없다 → 굽기 전에 이 브라우저가 떠서 올린다(한 번만 — 다음부터는 있다).
+async function preparePostersCloud(slide_ids, include_hidden) {
+  const want = slide_ids ? new Set(slide_ids) : null;
+  const bgs = {};
+  for (const s of slides()) {
+    if (want ? !want.has(s.id) : (!include_hidden && s.hidden)) continue;
+    const bg = s.background;
+    if (bg?.type === "video" && bg.url && !(bg.url in bgs)) bgs[bg.url] = bg;
+  }
+  const urls = Object.keys(bgs);
+  if (!urls.length) return;
+  setBusySub(`배경 영상 대표 프레임 확인 · ${urls.length}개`);
+  const { ensurePosters } = await import("/shared/cloud-media.js");
+  const made = await ensurePosters(urls, rawCallTool, bgs);
+  if (made) setBusySub(`대표 프레임 ${made}개 만듦 · 굽는 중`);
+}
+
+// 클라우드 이미지 내보내기: 서버가 PDF를 굽고(번호 없이) 브라우저가 pdf.js로 장마다 WebP → zip(재압축 없음).
+// 설치판의 pdftoppm·cwebp 경로와 같은 결과(1920px).
+async function exportImagesCloud({ slide_ids, include_hidden, total }) {
+  await preparePostersCloud(slide_ids, include_hidden);
+  setBusySub(`${total}장 · 서버에서 굽는 중`);
+  const res = await fetch("/api/export/pdf", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ service_id: state.serviceId, slide_ids, include_hidden, numbers: false }),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "내보내기 실패");
+  const pdf = await res.arrayBuffer();
+  const [{ pdfToImages, extFor }, { zipSync }] = await Promise.all([import("/shared/pdf-browser.js"), import("/vendor/fflate.js")]);
+  const files = {};
+  let n = 0;
+  await pdfToImages(pdf, {
+    width: 1920,
+    onPage: (p, all) => setBusySub(`${p}/${all}장 이미지로`),
+    each: async (blob, p) => { files[`${String(p).padStart(3, "0")}${extFor(blob)}`] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }]; n++; },
+  });
+  saveBlob(new Blob([zipSync(files)], { type: "application/zip" }), `${state.service?.date || "예배"}-이미지.zip`);
+  toast(`이미지 ${n}장 내보냄`);
+}
+
 async function importService(file) {
   // 파일을 멀티파트로 그대로 전송(큰 파일도 클라이언트에서 파싱/재직렬화하지 않음).
   const mb = (file.size / 1048576).toFixed(0);
   showBusy("예배 순서 가져오는 중…", `${file.name} · ${mb}MB`);
   try {
-    const fd = new FormData();
-    fd.append("file", file);
-    const res = await fetch("/api/import-service", { method: "POST", body: fd });
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || "가져오기 실패");
+    let body;
+    if (await isCloud()) body = await importServiceCloud(file);
+    else {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/import-service", { method: "POST", body: fd });
+      body = await res.json();
+      if (!res.ok) throw new Error(body.error || "가져오기 실패");
+    }
     await loadServices(body.service_id);
     hideBusy();
     // 첨부가 어떻게 처리됐는지 알려준다 — "참조만" 패키지를 받았을 때 무엇이 빠졌는지 알아야 한다.
@@ -2868,36 +2934,108 @@ async function importService(file) {
   } catch (e) { hideBusy(); alert("가져오기 실패: " + e.message); }
 }
 
+// 클라우드 가져오기: 브라우저가 .lyra(zip)·예전 JSON을 풀어 첨부를 R2에 바로 올리고(같은 파일은 건너뛴다),
+// 옛 주소 → 새 주소(url_map)를 import_service에 넘긴다. 서버(DO)는 바이트를 보지 않는다.
+// 첨부가 없는 "참조만" 패키지라도 sha256이 적혀 있고 같은 파일이 이미 올라가 있으면 그걸 쓴다.
+async function importServiceCloud(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let payload, entries = {};
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
+    const { unzipSync } = await import("/vendor/fflate.js");
+    entries = unzipSync(bytes);
+    if (!entries["service.json"]) throw new Error(".lyra 안에 service.json이 없습니다");
+    payload = JSON.parse(new TextDecoder().decode(entries["service.json"]));
+  } else {
+    try { payload = JSON.parse(new TextDecoder().decode(bytes)); }
+    catch { throw new Error("패키지를 읽지 못했습니다(.lyra 또는 예배 JSON이 아닙니다)"); }
+  }
+  const name = (url) => decodeURIComponent(String(url).split(/[?#]/)[0].split("/").pop() || "");
+  const data = {};   // 옛 url → 바이트
+  for (const a of payload.assets || []) {
+    if (a?.url && a?.data_base64) data[a.url] = Uint8Array.from(atob(a.data_base64), (c) => c.charCodeAt(0));
+  }
+  const refs = payload.asset_refs?.length ? payload.asset_refs : Object.keys(data).map((url) => ({ url }));
+  const url_map = {};
+  let restored = 0, reused = 0;
+  const missing = [];
+  let i = 0;
+  for (const r of refs) {
+    i++;
+    const n = name(r.url);
+    const raw = data[r.url] || entries[`assets/${n}`];
+    if (raw) {
+      const f = new File([raw], n, { type: "" });
+      const up = await uploadFile(f, { checkVideo: false, onProgress: uploadProgress(`첨부 ${i}/${refs.length}`) });
+      if (up.url !== r.url) url_map[r.url] = up.url;
+      up.already ? reused++ : restored++;
+      continue;
+    }
+    // 첨부가 없다 — 이미 같은 파일이 클라우드에 있나(내용 주소라 sha256으로 바로 안다).
+    const ext = (/\.([a-z0-9]{1,10})$/i.exec(n)?.[1] || "").toLowerCase();
+    const candidates = [r.url, r.sha256 && ext ? `/uploads/${r.sha256}.${ext}` : null].filter(Boolean);
+    let found = null;
+    for (const c of candidates) {
+      if (/^\/uploads\/[0-9a-f]{64}\.[a-z0-9]{1,10}$/.test(c) && (await fetch(c, { method: "HEAD" })).ok) { found = c; break; }
+    }
+    if (found) { if (found !== r.url) url_map[r.url] = found; reused++; }
+    else missing.push(r.url);
+  }
+  payload.assets = [];
+  setBusySub("예배 만드는 중");
+  const svc = await callTool("import_service", { payload, url_map });
+  return { ...svc, restored, reused, missing };
+}
+
 // ---- busy overlay: spinner + message + live elapsed time ----
 let busyTimer = null;
+let busyBase = "";
 function showBusy(message, sub = "") {
   $("busy-msg").textContent = message;
-  const base = sub;
+  busyBase = sub;
   const t0 = performance.now();
-  const tick = () => { $("busy-sub").textContent = `${base}${base ? " · " : ""}${((performance.now() - t0) / 1000).toFixed(1)}초 경과`; };
+  const tick = () => { $("busy-sub").textContent = `${busyBase}${busyBase ? " · " : ""}${((performance.now() - t0) / 1000).toFixed(1)}초 경과`; };
   tick();
   clearInterval(busyTimer); busyTimer = setInterval(tick, 200);
   $("busy").hidden = false;
 }
 function hideBusy() { clearInterval(busyTimer); busyTimer = null; $("busy").hidden = true; }
+// 진행 중 설명만 바꾼다(경과 시간은 그대로 흐른다) — 클라우드의 쪽마다·파일마다 진행률.
+function setBusySub(text) { busyBase = text; }
+const pct = (r) => `${Math.round(Math.max(0, Math.min(1, r)) * 100)}%`;
+function uploadProgress(label) {
+  return ({ phase, ratio }) => setBusySub(`${label} · ${phase === "hash" ? "확인" : phase === "poster" ? "대표 프레임" : "올리는 중"} ${pct(ratio)}`);
+}
 
 // PPT/PDF/이미지 → 이미지 슬라이드로 현재 예배에 추가
 async function importSlidesFile(file) {
   if (!state.serviceId) return;
   const ext = (file.name.split(".").pop() || "").toLowerCase();
   const isOffice = ["pptx", "ppt", "odp", "key"].includes(ext);
+  const cloud = await isCloud();
+  if (cloud && isOffice) {
+    // 클라우드에는 LibreOffice가 없다(설계 3.5) — 설치판이나 PDF로.
+    alert("PowerPoint 파일은 클라우드에서 바로 가져올 수 없습니다(변환 프로그램 LibreOffice가 필요합니다).\n\n" +
+      "PowerPoint에서 [파일 → 다른 이름으로 저장 → PDF]로 저장한 뒤 그 PDF를 가져오세요.\n" +
+      "(설치판 Lyra에서는 PPT를 그대로 가져올 수 있습니다.)");
+    return;
+  }
   const label = isOffice ? "PowerPoint 변환 중…" : ext === "pdf" ? "PDF 변환 중…" : "이미지 가져오는 중…";
   const sub = isOffice ? `${file.name} · LibreOffice로 변환(첫 실행은 몇 초 걸려요)` : file.name;
   showBusy(label, sub);
   try {
-    const fd = new FormData();
-    fd.append("file", file);
     // 현재 선택한 슬라이드 바로 아래로 가져오기(선택 없으면 맨 끝).
     const idx = slides().findIndex((s) => s.id === state.selected);
-    const posQ = idx >= 0 ? `&position=${idx + 1}` : "";
-    const res = await fetch(`/api/import?service_id=${state.serviceId}${posQ}`, { method: "POST", body: fd });
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || "가져오기 실패");
+    let body;
+    if (cloud) {
+      body = await importSlidesFileCloud(file, ext, idx >= 0 ? idx + 1 : undefined);
+    } else {
+      const fd = new FormData();
+      fd.append("file", file);
+      const posQ = idx >= 0 ? `&position=${idx + 1}` : "";
+      const res = await fetch(`/api/import?service_id=${state.serviceId}${posQ}`, { method: "POST", body: fd });
+      body = await res.json();
+      if (!res.ok) throw new Error(body.error || "가져오기 실패");
+    }
     await refresh();
     // 여러 파일을 이어서 가져올 때 순서가 유지되도록 마지막 가져온 슬라이드를 선택
     if (body.slide_ids?.length) { setSingleSelection(body.slide_ids[body.slide_ids.length - 1]); render(); }
@@ -2910,6 +3048,26 @@ async function importSlidesFile(file) {
     hideBusy();
     alert("슬라이드 가져오기 실패: " + e.message);
   }
+}
+
+// 클라우드: PDF는 브라우저 pdf.js가 쪽마다 WebP로 그려(설치판 pdftoppm + cwebp와 같은 너비·품질) R2에 바로 올리고,
+// 이미지는 그대로 올린 뒤 add_image_slides로 한 번에 넣는다(설치판 import_pdf와 같은 슬라이드 모양).
+async function importSlidesFileCloud(file, ext, position) {
+  const urls = [];
+  if (ext === "pdf") {
+    const { pdfToImages, extFor } = await import("/shared/pdf-browser.js");
+    const stem = file.name.replace(/\.[^.]+$/, "");
+    await pdfToImages(await file.arrayBuffer(), {
+      onPage: (p, n) => setBusySub(`${file.name} · ${p}/${n}쪽 그리는 중`),
+      each: async (blob, p, n) => {
+        const page = new File([blob], `${stem}-${String(p).padStart(3, "0")}${extFor(blob)}`, { type: blob.type });
+        urls.push((await uploadFile(page, { onProgress: uploadProgress(`${p}/${n}쪽`) })).url);
+      },
+    });
+  } else {
+    urls.push((await uploadFile(file, { onProgress: uploadProgress(file.name) })).url);
+  }
+  return callTool("add_image_slides", { service_id: state.serviceId, urls, position });
 }
 
 // ---- 사운드 트랙 모달 (여러 슬라이드 구간에 걸쳐 재생되는 배경 음악) ----
@@ -3273,7 +3431,7 @@ function bgCard(bg, label, actions) {
   };
   const acts = [...(actions || [])];
   // 영상 배경은 "루프로 만들기"를 붙인다 — 이음새가 안 맞아 반복할 때 툭 튀는 영상을 고친다.
-  if (bg?.type === "video" && bg.url) acts.unshift(["🔁 루프로", "", () => askLoopMode(bg, card)]);
+  if (bg?.type === "video" && bg.url) acts.unshift(["🔁 루프로", "", () => (state.cloud ? makeLoopBackground(bg) : askLoopMode(bg, card))]);
   if (acts.length) {
     const row = elx("div", "bg-acts");
     for (const [text, cls, fn] of acts) {
@@ -3309,6 +3467,12 @@ function askLoopMode(bg, card) {
 
 // 루프 영상을 굽고(서버 ffmpeg) → 라이브러리에 저장 + 선택한 슬라이드에 바로 적용.
 async function makeLoopBackground(bg, mode) {
+  if (state.cloud) {
+    // 루프 굽기는 ffmpeg이 필요하다 — 클라우드 서버에는 없다(설계 3.5 "나. 설치판에서 굽기").
+    alert("루프 영상 굽기는 설치판 Lyra에서만 됩니다(영상 변환 프로그램 ffmpeg이 필요합니다).\n\n" +
+      "설치판에서 🔁 루프로 구운 영상을 여기에 올리면 됩니다. 구운 결과는 H.264 MP4라 클라우드에서 그대로 받습니다.");
+    return;
+  }
   const label = mode === "pingpong" ? "왕복" : "디졸브";
   showBusy(`루프 영상 만드는 중 (${label})…`, "영상 길이에 따라 몇 초~1분 정도 걸립니다");
   try {
@@ -3378,7 +3542,9 @@ async function uploadBackground(file) {
   const isVideo = /^video\//.test(file.type);
   msg("bg-status", "업로드 중…");
   try {
-    const { url } = await uploadFile(file);
+    const { url } = await uploadFile(file, {
+      onProgress: ({ phase, ratio }) => msg("bg-status", `${phase === "hash" ? "확인" : phase === "poster" ? "대표 프레임" : "업로드"} ${pct(ratio)}`),
+    });
     const bg = isVideo
       ? { type: "video", url, loop: true, muted: true, overlay_dim: 0.4 }
       : { type: "image", url, fit: "cover", overlay_dim: 0.35 };
@@ -3560,10 +3726,17 @@ async function previewBibleRefs() {
 async function extractBibleRefsFromPdf(file) {
   $("bibleref-status").textContent = "PDF에서 성구 추출 중…";
   try {
-    const fd = new FormData(); fd.append("file", file);
-    const res = await fetch("/api/bible-refs/extract", { method: "POST", body: fd });
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || "추출 실패");
+    let body;
+    if (await isCloud()) {
+      // 클라우드: 설치판과 같은 규칙(pdf-refs-core.js)을 브라우저의 pdf.js로 돌린다.
+      const { extractRefsInBrowser } = await import("/shared/pdf-browser.js");
+      body = await extractRefsInBrowser(await file.arrayBuffer());
+    } else {
+      const fd = new FormData(); fd.append("file", file);
+      const res = await fetch("/api/bible-refs/extract", { method: "POST", body: fd });
+      body = await res.json();
+      if (!res.ok) throw new Error(body.error || "추출 실패");
+    }
     $("bibleref-input").value = (body.refs || []).map((r) => r.ref).join(", ");
     await previewBibleRefs();
     const n = (body.refs || []).length;
@@ -3871,6 +4044,24 @@ async function loadVersion() {
   } catch { /* 버전 확인 실패는 무시 — 기능에 영향 없음 */ }
 }
 
+// 클라우드 편집기: 서버에 ffmpeg·LibreOffice·맥 폴더가 없다(설계 3.5). 그 기능은 설치판에 남기고 여기서는 감추거나
+// 누르면 이유를 말한다. 휴대폰·다른 PC는 같은 주소로 들어온다(LAN 주소 목록이 필요 없다).
+function applyCloudUi() {
+  state.cloud = true;
+  document.body.classList.add("cloud");
+  for (const id of ["library-btn", "diag-btn"]) { const b = $(id); if (b) b.hidden = true; }
+  const sub = $("import-ppt")?.querySelector(".mi-sub");
+  if (sub) sub.textContent = "PDF · 이미지 (PPT는 PDF로 저장해서)";
+  const net = $("net-addrs");
+  if (net) {
+    const a = document.createElement("a");
+    a.href = location.origin; a.target = "_blank"; a.rel = "noopener"; a.textContent = location.origin;
+    net.replaceChildren(a);
+  }
+  const v = $("app-version");
+  if (v) v.textContent = "Lyra 클라우드";
+}
+
 function init() {
   initThemeSelect();
   wireResponsive();      // 좁은 화면: 하단 탭 · 속성 서랍 · 터치용 ▲▼
@@ -4093,13 +4284,15 @@ function init() {
   $("tpl-edit-save").onclick = saveTemplateEdit;
   $("tpl-edit-cancel").onclick = cancelTemplateEdit;
   loadServices();
-  // 읽기 전용이면(클라우드 미리보기 등) 처음에 한 번 알린다.
-  callTool("whoami").then((w) => { if (w?.readonly) readonlyNotice(); }).catch(() => {});
+  // 읽기 전용이면(클라우드 미리보기 등) 처음에 한 번 알린다. 클라우드면 설치판 전용 기능을 감춘다.
+  runtimeInfo().then((w) => {
+    if (w?.readonly) readonlyNotice();
+    if (w && !w.local) applyCloudUi();
+    else { loadNetwork(); loadVersion(); }
+  });
   loadTemplates();
   loadFonts();
   loadBackgrounds();
-  loadNetwork();
-  loadVersion();
   wirePresentButton();  // ▶ 발표 = 발표 세션 시작(다른 예배가 나가는 중이면 확인)
   connectPresentWs();   // 발표 위치를 따라가 리스트·타일에 "발표중" 표시 + 접속자 표시
 }

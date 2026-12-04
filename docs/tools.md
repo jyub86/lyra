@@ -4,7 +4,7 @@
 > 개념 모델·연결 방법·워크플로우는 [AGENTS.md](./AGENTS.md) 참고.
 > 런타임에서 최신 스키마 확인: CLI `bun run cli schema <이름>`, MCP `tools/list`.
 
-총 **96개** 도구.
+총 **97개** 도구.
 
 ## 읽기 · 콘텐츠 검색 (LLM 그라운딩)
 
@@ -202,6 +202,7 @@ _(입력 없음)_
 |---|---|---|---|---|
 | `payload` | object | ✔ |  | worship-service/v2 객체 |
 | `title` | string |  |  | 가져올 제목(생략 시 payload 제목 사용) |
+| `url_map` | object |  |  | 첨부 주소 바꾸기 {예전 url: 새 url} — 첨부를 따로 올린 뒤 가져올 때(클라우드 편집기의 .lyra 가져오기) |
 
 ## 슬라이드(Slide)
 
@@ -566,6 +567,16 @@ _(입력 없음)_
 | `service_id` | string |  |  |  |
 | `element` | object | ✔ |  | 추가할 요소 (예: {"type":"image","url":"/uploads/logo.png","x":0.86,"y":0.04,"w":0.1,"h":0.1}) |
 | `skip_existing` | boolean |  | `true` | 같은 역할의 요소가 이미 있으면 건너뛴다 |
+
+### `add_image_slides` — 이미지 슬라이드 추가  _(추가)_
+
+이미 올린 이미지 url들을 순서대로 이미지 슬라이드(검은 배경 + 꽉 찬 이미지)로 추가한다. PDF·악보 스캔을 장마다 넣을 때 쓴다. 한 트랜잭션으로 넣고 알림은 한 번.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `service_id` | string | ✔ |  |  |
+| `urls` | array[string] | ✔ |  | /uploads/… 이미지 주소(순서대로) |
+| `position` | integer |  |  | 삽입 시작 위치(생략 시 맨 끝) |
 
 ### `add_song_slides` — 찬양 가사 슬라이드 추가(가사 DB)  _(추가)_
 

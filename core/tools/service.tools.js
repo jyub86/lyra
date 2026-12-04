@@ -8,7 +8,7 @@ import { actorLabel } from "./access.js";
 // 예배 정보 쓰기의 기준 버전(services.rev). 주면 그 버전일 때만 고친다(아니면 CONFLICT).
 const BASE_REV = { type: "integer", description: "내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함" };
 import { saveUpload, assetKey } from "../lib/uploads.js";
-import { collectAssetUrls, remapAssets, remapTracks } from "../lib/asset-refs.js";
+import { collectAssetUrls, remapAssets, remapTracks, isAssetUrl } from "../lib/asset-refs.js";
 
 const SHARE_FORMAT = "worship-service/v2";
 const baseName = (u) => String(u || "").split("/").pop();
@@ -327,15 +327,23 @@ register({
     properties: {
       payload: { type: "object", description: "worship-service/v2 객체" },
       title: { type: "string", description: "가져올 제목(생략 시 payload 제목 사용)" },
+      url_map: {
+        type: "object", additionalProperties: { type: "string" },
+        description: "첨부 주소 바꾸기 {예전 url: 새 url} — 첨부를 따로 올린 뒤 가져올 때(클라우드 편집기의 .lyra 가져오기)",
+      },
     },
     required: ["payload"],
   },
-  handler: async ({ payload, title }, { db, storage, actor }) => {
+  handler: async ({ payload, title, url_map }, { db, storage, actor }) => {
     if (!payload || payload.format !== SHARE_FORMAT) {
       throw new Error(`unsupported format: ${payload?.format} (expected ${SHARE_FORMAT})`);
     }
     // 번들된 이미지 복원 → uploads에 저장하고 url을 새 경로로 매핑
     const map = {};
+    for (const [from, to] of Object.entries(url_map || {})) {
+      if (!isAssetUrl(from) || !isAssetUrl(to)) throw Object.assign(new Error(`url_map은 /uploads/… 주소끼리여야 합니다: ${from} → ${to}`), { code: "INVALID_INPUT" });
+      map[from] = to;
+    }
     for (const a of payload.assets || []) {
       if (!a?.url || !a?.data_base64) continue;
       const { url } = await saveUpload(storage, baseName(a.url), Buffer.from(a.data_base64, "base64"));

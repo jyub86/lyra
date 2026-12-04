@@ -28,6 +28,40 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.25 (클라우드 2단계 ②: 편집 경로 — 업로드 · 가져오기 · 내보내기)** — 구현 기준(현행)
+> - 원칙: 서버(Worker·DO)에는 ffmpeg·LibreOffice·poppler·크롬이 없다 → **바이트는 브라우저 ↔ R2**, DO는 판단·기록만.
+>   편집기는 `whoami.local`로 클라우드인지 안다(`client/shared/api.js` `runtimeInfo()`/`isCloud()`) — 같은 버튼, 다른 길.
+>   배포판은 여전히 읽기 전용(`LYRA_READONLY=1`). 쓰기 시험은 `cd cloud && bun run dev:write`(합성 데이터).
+> - **업로드**(`cloud/src/uploads.js`, 클라 `client/shared/cloud-media.js`): 브라우저가 sha256·CRC32 → `create_upload` →
+>   R2에 PUT → `finish_upload`. 키 = `media/<sha256>.<ext>`(같은 파일은 `already`로 건너뜀), 95MiB 넘으면 50MiB 조각 멀티파트.
+>   주소 두 방식: presigned(R2 API 토큰 + 버킷 CORS, `src/sigv4.js`) / relay(`LYRA_UPLOAD_SECRET` HMAC 주소로 Worker가 본문을
+>   R2 바인딩에 흘림 — 한 번에 올리면 R2가 sha256 확인). **영상은 H.264 MP4만**(MP4 상자에서 코덱을 읽어 HEVC·WebM은 이유와 함께
+>   거절) · 대표 프레임은 브라우저가 가운데 프레임을 JPEG로(`posters/<sha>.jpg` → `/uploads/posters/…`). 서버 안에서 올리는 도구
+>   (`upload_media` 등)도 저장소가 `contentAddressed`(클라우드 R2)면 sha256 이름으로 저장한다(`saveUpload` — 설치판은 예전처럼 ULID).
+> - **media 표**: 이름·크기·길이·해상도·코덱·CRC32·대표 프레임. 1단계에서 옮긴 파일은 DO 알람(`src/media-scan.js`)이
+>   R2 목록으로 행을 만들고 CRC32를 채운다(한 번에 16MB, 네이티브 zlib) — 실데이터 588개에 행 쓰기 ≈1,180(한 번).
+> - **PDF·이미지 → 슬라이드**: 브라우저 pdf.js가 쪽마다 2560px WebP → 새 도구 `add_image_slides(service_id, urls, position?)`
+>   (access add — 설치판 import_pdf와 같은 이미지 장, `core/lib/image-slide.js`). .pptx는 "PDF로 저장해서" 안내.
+>   pdf.js·cmaps·fflate는 `cloud/scripts/build-assets.js`가 `/vendor/`로 복사.
+> - **주보 성구 추출 규칙은 하나**: `core/lib/pdf-refs-core.js`(런타임 중립 — `extractRuns`·`refsFromRuns`).
+>   설치판 `pdf-refs.js`는 그 위의 얇은 껍데기(poppler 위치 정렬 + Node pdf.js), 브라우저는 `client/shared/pdf-browser.js`.
+>   `client/shared/{pdf-refs-core,bible-ref}.js`는 gen-assets가 만드는 **사본**(element-match와 같은 Bun 제약 — 커밋 안 함).
+>   시험 `tests/pdf-refs.test.js` + 합성 픽스처 `tests/fixtures/bulletin-refs.pdf`.
+> - **내보내기**: PDF = Browser Run(`env.BROWSER.quickAction("pdf")`)이 `/export`를 굽는다. Access를 지나려고
+>   **1회용 토큰**(예배 하나·3분·해시 저장, `src/exports-do.js`) + 내보내기 전용 서비스 토큰(`LYRA_EXPORT_CLIENT_ID/SECRET`)을
+>   `setExtraHTTPHeaders`로 싣는다 — 그 브라우저는 그 예배의 `get_service`·`get_video_poster`만. 이미지 = 같은 PDF를 브라우저 pdf.js가
+>   WebP로 쪼개 zip. 대표 프레임 없는 옛 영상은 편집기가 내보내기 직전에 떠서 올린다(`ensurePosters`).
+>   **.lyra** = DO 매니페스트 + Worker가 R2 본문을 그대로 이어 흘리는 무압축 zip(`src/zip-stream.js`, FixedLengthStream — Worker가
+>   바이트를 만지지 않아 무료 플랜 CPU 10ms 안). CRC32가 아직 없으면 `409 MEDIA_PENDING`(편집기가 기다렸다 재시도).
+>   .lyra/JSON 가져오기는 브라우저가 풀어 첨부를 올리고 `import_service(payload, url_map)`(새 인자 — 옛 url → 새 url).
+> - 설치판 전용(클라우드에서 감추거나 이유를 말한다): 루프 영상 굽기 · PPT 라이브러리 · 상태 점검 · 업데이트 · 접속 주소.
+> - `get_video_poster`는 클라우드에서 `remote:false`(설계 3.7.4 비노출). 원격 MCP 쓰기는 3번 PR.
+> - 테스트: `bun run test` 136개, `cloud/test/upload.test.js` 18개(SigV4 AWS 벡터·zip·업로드·스캔·토큰·코덱 판별),
+>   `cloud/test/e2e-write.js` 27개(dev:write — relay·중복·Range·위조/크기/sha 거절·역할·포스터·.lyra 스트림·url_map·
+>   로컬 Browser Run PDF·토큰 범위·100MiB 멀티파트), `cloud/test/e2e-editor.js` 12개(헤드리스 크롬으로 실제 편집기 —
+>   H.264 업로드+포스터·HEVC 거절·PDF 가져오기·성구·PPTX 안내·PDF/이미지/.lyra 내보내기·.lyra 다시 가져오기).
+>   실측: .lyra 73개·98.5MB 0.48초(sha256 73/73), 100MiB 멀티파트 1.1~1.4초, PDF 3장 ~1초(첫 실행 13초 = 크롬 기동).
+
 > ⚠️ **v4.24 (클라우드 2단계 ①: 발표 세션 분리 · 접속자 표시)** — 구현 기준(현행)
 > - **발표 = ▶ 발표로 시작하는 세션**(설계 3.4). 새 도구 `present_start(service_id, page_index?)` — 발표할 예배가 바뀌는 곳은 여기뿐.
 >   같은 예배로 다시 시작하면 **위치를 지키고 알림도 없다**(발표 창을 하나 더 열어도 1장으로 안 돌아간다), 다른 예배면 첫 장부터

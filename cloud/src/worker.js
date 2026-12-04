@@ -3,22 +3,28 @@
 //   정적 자산(편집기·발표·테마·글꼴)  → Static Assets가 Worker 없이 바로 준다(wrangler.jsonc).
 //   /api/* · /ws · /mcp               → Access JWT 확인 → 교회 Durable Object로 **본문을 읽지 않고** 넘긴다.
 //   /uploads/<sha256>.<ext>           → Access JWT 확인 → R2 media/<sha256>.<ext> (Range · 불변 캐시)
+//   /uploads/posters/<sha256>.jpg     → R2 posters/<sha256>.jpg (영상 대표 프레임 — 브라우저가 업로드 때 만든다)
+//   /api/upload-relay                 → 서명된 올리기 주소 → 본문을 그대로 R2에(uploads.js — R2 API 토큰이 없을 때·로컬)
+//   /api/export/pdf · /api/export/package → 내보내기(exports-worker.js — 바이트는 Worker가 흘린다)
 //   /_migrate/*                       → 이전 도구 전용(LYRA_MIGRATE_TOKEN이 있을 때만 열린다)
 //
 // 무료 플랜(Worker CPU 요청당 10ms)에 맞춰 가볍게: JSON-RPC·도구 목록·결과 직렬화는 전부 DO가 한다.
 // Worker가 하는 일은 JWT 서명 확인(WebCrypto, 키는 모듈 메모리에 캐시) + 헤더 정리 + 전달뿐이다.
 import { AccessError, devIdentity, verifyAccessJwt } from "./access.js";
 import { mediaContentType } from "./media.js";
+import { verifyRelay } from "./uploads.js";
+import { exportPdf, streamPackage, json as jsonRes } from "./exports-worker.js";
 
 export { Church } from "./church.js";
 
 // Worker가 DO에 붙이는 내부 헤더. 밖에서 같은 이름으로 들어온 값은 **반드시 지운다**
 // (DO는 바인딩으로만 닿으므로 Worker가 붙인 값만 믿는다).
-const INTERNAL = ["x-lyra-actor", "x-lyra-migrate", "x-lyra-request-id"];
+const INTERNAL = ["x-lyra-actor", "x-lyra-migrate", "x-lyra-request-id", "x-lyra-internal"];
 // DO에 넘길 필요가 없는 비밀(토큰·쿠키) — 로그·DO로 새지 않게 뺀다.
 const SECRETS = ["cf-access-jwt-assertion", "cookie", "authorization", "cf-access-client-id", "cf-access-client-secret", "x-lyra-migrate-token", "x-lyra-dev-user", "x-lyra-dev-bot"];
 
 const MEDIA_NAME = /^[0-9a-f]{64}\.[a-z0-9]{1,10}$/;
+const POSTER_NAME = /^posters\/[0-9a-f]{64}\.jpg$/;
 
 function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
@@ -59,12 +65,16 @@ function forward(request, env, identity, extra = {}) {
 // ── /uploads/<sha256>.<ext> → R2 ────────────────────────────────────────────────
 // 내용 주소라 바뀌지 않는다 → private, immutable. <video>는 Range 요청을 보낸다(206).
 async function serveMedia(request, env, name) {
-  if (!MEDIA_NAME.test(name)) return new Response("not found", { status: 404 });
-  const key = `media/${name}`;
+  let key;
+  if (MEDIA_NAME.test(name)) key = `media/${name}`;
+  else if (POSTER_NAME.test(name)) key = name;
+  else return new Response("not found", { status: 404 });
   const headers = new Headers({
     "accept-ranges": "bytes",
     "cache-control": "private, max-age=31536000, immutable",
     "x-content-type-options": "nosniff",
+    // 같은 출처에서 올린 파일(SVG 등)을 문서로 직접 열었을 때 스크립트가 돌지 않게 — <img>·<video>로 쓰는 데는 영향 없음.
+    "content-security-policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'; sandbox",
   });
   if (request.method === "HEAD") {
     const head = await env.MEDIA.head(key);
@@ -144,8 +154,47 @@ async function migrateMedia(request, env, url) {
   return null;
 }
 
+// ── /api/upload-relay — 서명된 올리기 주소(uploads.js signRelay) ───────────────────────────────
+// R2 API 토큰이 없거나(로컬 wrangler dev) 쓰지 않기로 한 배포에서 브라우저가 여기로 PUT한다. Worker는 본문을
+// **읽지 않고** R2 바인딩에 그대로 흘린다(스트리밍 — CPU는 거의 안 쓴다). 단일 PUT은 R2가 sha256을 확인한다.
+async function relayUpload(request, env, url) {
+  if (request.method !== "PUT") return jsonRes({ error: "PUT만 됩니다" }, 405);
+  const p = await verifyRelay(env.LYRA_UPLOAD_SECRET, url.searchParams.get("d"), url.searchParams.get("sig"));
+  if (!p) return jsonRes({ error: "올리기 주소가 맞지 않거나 만료됐습니다(15분)", code: "EXPIRED" }, 403);
+  const len = Number(request.headers.get("content-length"));
+  if (!request.body || !Number.isInteger(len) || len !== p.size) {
+    return jsonRes({ error: `크기가 다릅니다(content-length ${request.headers.get("content-length")} ≠ ${p.size})`, code: "INVALID_INPUT" }, 400);
+  }
+  try {
+    if (p.mpu) {
+      const part = await env.MEDIA.resumeMultipartUpload(p.key, p.mpu).uploadPart(p.part, request.body);
+      return jsonRes({ part: part.partNumber, etag: part.etag }, 200, { etag: part.etag });
+    }
+    const obj = await env.MEDIA.put(p.key, request.body, {
+      ...(p.sha ? { sha256: p.sha } : {}),
+      httpMetadata: { contentType: p.ct || mediaContentType(p.key) },
+    });
+    return jsonRes({ size: obj.size, etag: obj.etag }, 200, { etag: obj.httpEtag });
+  } catch (e) {
+    return jsonRes({ error: `R2에 쓰지 못했습니다: ${e.message}`, code: "UPLOAD_FAILED" }, 502);
+  }
+}
+
+// DO 내부 호출(내보내기) — 신원은 그대로, x-lyra-internal로 표시. 결과 JSON을 읽는다.
+function internalAsk(env, identity, origin) {
+  return async (path, body) => {
+    const res = await churchStub(env).fetch(new Request(new URL(path, origin), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-lyra-actor": JSON.stringify(identity), "x-lyra-internal": "1" },
+      body: JSON.stringify(body ?? {}),
+    }));
+    const data = await res.clone().json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, body: data, res };
+  };
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const p = url.pathname;
     const routed = p.startsWith("/api/") || p === "/ws" || p === "/mcp" || p.startsWith("/uploads/") || p.startsWith("/_migrate/");
@@ -160,6 +209,19 @@ export default {
     }
 
     if (p.startsWith("/uploads/")) return serveMedia(request, env, p.slice("/uploads/".length));
+    if (p === "/api/upload-relay") return relayUpload(request, env, url);
+    // 내부 경로는 밖에서 못 부른다(Worker가 DO에 직접 붙이는 것만).
+    if (p.startsWith("/api/_")) return jsonRes({ error: "not found" }, 404);
+    if (request.method === "POST" && (p === "/api/export/pdf" || p === "/api/export/package")) {
+      const askDo = internalAsk(env, identity, url.origin);
+      const waitUntil = (pr) => ctx?.waitUntil?.(pr);
+      if (p === "/api/export/pdf") return exportPdf({ request, env, origin: env.LYRA_EXPORT_ORIGIN || url.origin, askDo, waitUntil });
+      const body = await request.json().catch(() => ({}));
+      const m = await askDo("/api/_export/package", body);
+      if (!m.ok) return m.res;
+      try { return streamPackage(m.body, env.MEDIA, waitUntil); }
+      catch (e) { return jsonRes({ error: e.message, code: "EXPORT_FAILED" }, 413); }
+    }
 
     if (p.startsWith("/_migrate/")) {
       // 이전 도구 전용 — 비밀 토큰이 설정돼 있고 맞을 때만. 끝나면 `wrangler secret delete LYRA_MIGRATE_TOKEN`.

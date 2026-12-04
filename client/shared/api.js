@@ -39,7 +39,21 @@ export function wsUrl(path) {
   return `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${path}`;
 }
 
-export async function uploadFile(file) {
+// 지금 붙은 서버가 설치판인지 클라우드인지(whoami.local). 설치판은 파일을 서버로 보내고(멀티파트),
+// 클라우드는 브라우저가 R2로 바로 올리고 PDF도 브라우저가 처리한다(설계 3.5). 한 번만 묻는다.
+let runtimeP = null;
+export function runtimeInfo() {
+  runtimeP ??= callTool("whoami").catch(() => ({ local: true }));
+  return runtimeP;
+}
+export const isCloud = async () => !(await runtimeInfo()).local;
+
+// opts.onProgress({phase, ratio}) — 클라우드에서만(해시·올리기·대표 프레임 단계).
+export async function uploadFile(file, opts = {}) {
+  if (await isCloud()) {
+    const { uploadToCloud } = await import("/shared/cloud-media.js");
+    return uploadToCloud(file, callTool, opts);   // { url, filename, already?, poster? }
+  }
   const fd = new FormData();
   fd.append("file", file);
   const res = await fetch("/api/upload", { method: "POST", body: fd, headers: { "x-lyra-client": CLIENT_ID } });

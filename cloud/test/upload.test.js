@@ -1,23 +1,18 @@
-// 2단계 ② 클라우드 편집 경로의 순수 논리 — 서명·zip·업로드 관리·media 채우기·내보내기 토큰·브라우저 해시/코덱 검사.
-// 실제 workerd·R2·Browser Run 위의 동작은 test/e2e-local.js(wrangler dev)가 확인한다.
+// 2단계 ② 클라우드 편집 경로의 순수 논리 — 서명·업로드 관리·media 채우기(작은 묶음)·브라우저 해시/코덱 검사.
+// 실제 workerd·R2 위의 동작은 test/e2e-write.js(wrangler dev)가 확인한다. 클라우드 내보내기(PDF·이미지·.lyra)는 없앴다(오너 결정 2026-12-04).
 import { test, expect, describe } from "bun:test";
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as zlib from "node:zlib";
-import { unzipSync } from "fflate";
 import { fakeDoStorage } from "./_fake-do.js";
 import { fakeR2 } from "./_fake-r2.js";
-import { createDoDb } from "../src/do-runtime.js";
+import { createDoDb, DO_SQL } from "../src/do-runtime.js";
 import { presignUrl } from "../src/sigv4.js";
-import { planZip, writeZip, crc32 } from "../src/zip-stream.js";
 import { createUploads, UPLOAD_SQL, signRelay, verifyRelay, uploadMode, mediaKeyOf, SINGLE_MAX, PART_SIZE } from "../src/uploads.js";
-import { scanMedia, crc32OfStream } from "../src/media-scan.js";
-import { EXPORT_SQL, mintExportToken, readExportToken, dropExportToken, packageManifest } from "../src/exports-do.js";
-import { renderHeaders, exportPageUrl } from "../src/exports-worker.js";
+import { scanMedia } from "../src/media-scan.js";
 import { copyFileSync } from "node:fs";
 import { migrate } from "../../core/db/migrate.js";
-import { setup } from "../../tests/_setup.js";
 
 // client/shared/cloud-media.js는 설치판 실행파일에 "파일 자산"으로도 심긴다(core/assets.generated.js) — Bun은 한 파일을
 // 모듈이자 자산으로 함께 싣지 못하므로(tests/undo.test.js와 같은 이유) 임시 사본을 import한다.
@@ -29,7 +24,7 @@ const SCHEMA = readFileSync(new URL("../../core/db/schema.sql", import.meta.url)
 const hexOf = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const sha = async (bytes) => hexOf(await crypto.subtle.digest("SHA-256", bytes));
 const rand = (n, seed = 1) => { const b = new Uint8Array(n); let x = seed; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) >>> 0; b[i] = x >>> 24; } return b; };
-const freshDb = () => { const db = createDoDb(fakeDoStorage()); migrate(db, SCHEMA); db.exec(UPLOAD_SQL); db.exec(EXPORT_SQL); return db; };
+const freshDb = () => { const db = createDoDb(fakeDoStorage()); migrate(db, SCHEMA); db.exec(UPLOAD_SQL); db.exec(DO_SQL); return db; };
 
 describe("SigV4 presigned URL", () => {
   test("AWS 문서 예시(examplebucket/test.txt, 2013-05-24, 86400초)와 서명이 같다", async () => {
@@ -48,46 +43,6 @@ describe("SigV4 presigned URL", () => {
     expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("content-type;host");
     expect(url.searchParams.get("partNumber")).toBe("2");
     expect(url.searchParams.get("X-Amz-Expires")).toBe("900");
-  });
-});
-
-describe("스트리밍 zip(.lyra)", () => {
-  test("작은 항목(data) + 스트림 항목(open)을 이어 쓰면 fflate·unzip이 그대로 읽고 CRC가 맞다", async () => {
-    const a = new TextEncoder().encode(JSON.stringify({ format: "worship-service/v2", title: "합성" }));
-    const big = rand(300_000, 7);
-    const entries = [
-      { name: "service.json", size: a.length, crc32: crc32(a), data: a },
-      { name: "assets/" + "a".repeat(64) + ".bin", size: big.length, crc32: zlib.crc32(big), open: async () => new Response(big).body },
-    ];
-    const plan = planZip(entries, new Date("2026-12-06T10:00:00Z"));
-    const ts = new TransformStream();
-    const [out] = await Promise.all([new Response(ts.readable).arrayBuffer(), writeZip(plan, ts.writable)]);
-    const zip = new Uint8Array(out);
-    expect(zip.length).toBe(plan.total);   // content-length를 미리 알 수 있다
-    const files = unzipSync(zip);
-    expect(new TextDecoder().decode(files["service.json"])).toContain("worship-service/v2");
-    expect(files[entries[1].name]).toEqual(big);
-    // 시스템 unzip(-t: CRC 검사) — 있으면 같이 본다
-    if (Bun.which("unzip")) {
-      const dir = mkdtempSync(join(tmpdir(), "lyra-zip-"));
-      try {
-        writeFileSync(join(dir, "t.lyra"), zip);
-        const r = Bun.spawnSync(["unzip", "-tq", join(dir, "t.lyra")]);
-        expect(r.exitCode).toBe(0);
-      } finally { rmSync(dir, { recursive: true, force: true }); }
-    }
-  });
-
-  test("JS crc32 = zlib.crc32 · 크기가 틀린 항목은 쓰다가 멈춘다", async () => {
-    const b = rand(10_001, 3);
-    expect(crc32(b)).toBe(zlib.crc32(b));
-    expect(crc32(b.subarray(5000), crc32(b.subarray(0, 5000)))).toBe(zlib.crc32(b));
-    const plan = planZip([{ name: "x", size: 5, crc32: 0, data: new Uint8Array(4) }]);
-    const ts = new TransformStream();
-    const drain = new Response(ts.readable).arrayBuffer().catch(() => null);
-    await expect(writeZip(plan, ts.writable)).rejects.toThrow(/크기/);
-    await drain;
-    expect(() => planZip([{ name: "x", size: 1 }])).toThrow(/CRC32/);
   });
 });
 
@@ -193,97 +148,43 @@ describe("업로드 관리(create/finish)", () => {
   });
 });
 
-describe("media 표 채우기(알람)", () => {
-  test("R2 목록 → 행(한 번만) · CRC32는 예산만큼씩 · 없는 파일은 deleted", async () => {
+describe("media 표 채우기(알람) — 작은 묶음", () => {
+  test("R2 목록을 batch개씩 · 이어 읽을 자리는 do_meta · 다 읽으면 끝 · 다시 불러도 아무것도 안 한다", async () => {
     const db = freshDb(), bucket = fakeR2();
-    const files = [rand(100, 1), rand(200, 2), rand(300, 3)];
     const keys = [];
-    for (const [i, b] of files.entries()) {
+    for (let i = 0; i < 5; i++) {
       const k = `${String(i).repeat(64)}.png`;
       keys.push(k);
-      await bucket.put(`media/${k}`, b);
+      await bucket.put(`media/${k}`, rand(10 + i, i + 1));
     }
-    await bucket.put("media/not-a-media-key.txt", new Uint8Array(1));
-    const r1 = await scanMedia({ db, bucket, budget: 350 });
-    expect(r1).toMatchObject({ listed: 3, filled: 2, bytes: 300, remaining: 1 });   // 작은 것부터 100+200 → 다음 300은 예산 350을 넘는다
-    expect((await scanMedia({ db, bucket, budget: 1 })).filled).toBe(1);             // 예산보다 커도 한 번에 최소 1개는 한다
-    db.run("UPDATE media SET crc32 = NULL WHERE key = ?", keys[2]);
-    expect(db.get("SELECT crc32 FROM media WHERE key = ?", keys[0]).crc32).toBe(zlib.crc32(files[0]));
-    await bucket.delete(`media/${keys[2]}`);
-    const r2 = await scanMedia({ db, bucket });
-    expect(r2).toMatchObject({ listed: 0, filled: 0, remaining: 0 });
-    expect(db.get("SELECT status FROM media WHERE key = ?", keys[2]).status).toBe("deleted");
-    expect(await crc32OfStream(new Response(files[1]).body)).toBe(zlib.crc32(files[1]));
-  });
-});
-
-describe("내보내기(DO 쪽)", () => {
-  test("1회용 토큰: 해시만 저장 · 3분 뒤 만료 · 지우면 끝", async () => {
-    const db = freshDb();
-    const t0 = new Date("2026-12-06T10:00:00Z");
-    const token = await mintExportToken(db, { service_id: "S1", actor: { id: "kim@example.org" }, now: t0 });
-    expect(token).toMatch(/^[0-9a-f]{48}$/);
-    expect(db.get("SELECT token_hash FROM export_tokens").token_hash).not.toBe(token);
-    expect(await readExportToken(db, token, new Date(t0.getTime() + 60_000))).toEqual({ service_id: "S1" });
-    expect(await readExportToken(db, token, new Date(t0.getTime() + 4 * 60_000))).toBeNull();
-    expect(await readExportToken(db, "nope", t0)).toBeNull();
-    await dropExportToken(db, token);
-    expect(await readExportToken(db, token, t0)).toBeNull();
+    await bucket.put("media/not-a-media-key.txt", new Uint8Array(1));   // 이름 규칙이 아닌 것은 건너뛴다
+    db.run("INSERT INTO media (key, kind, bytes, verified, status) VALUES (?,?,?,?,?)", keys[0], "image", 10, "sha256", "active");
+    const runs = [];
+    for (let i = 0; i < 10; i++) {
+      const r = await scanMedia({ db, bucket, batch: 2 });
+      runs.push(r);
+      if (r.done) break;
+    }
+    expect(runs.map((r) => r.seen)).toEqual([2, 2, 2]);                 // 6개(5 + 이름 틀린 1)를 2개씩
+    expect(runs.at(-1).done).toBe(true);
+    expect(runs.reduce((n, r) => n + r.listed, 0)).toBe(4);             // 이미 있던 keys[0]은 그대로(INSERT OR IGNORE)
+    expect(db.get("SELECT verified FROM media WHERE key = ?", keys[0]).verified).toBe("sha256");
+    expect(db.get("SELECT COUNT(*) n FROM media WHERE verified = 'migrated'").n).toBe(4);
+    expect(db.get("SELECT v FROM do_meta WHERE k = 'media_listed'").v).toBe("1");
+    expect(db.get("SELECT v FROM do_meta WHERE k = 'media_cursor'")).toBeNull();
+    expect(await scanMedia({ db, bucket, batch: 2 })).toEqual({ seen: 0, listed: 0, done: true });
+    expect(mediaKeyOf(`/uploads/${keys[1]}?v=1`)).toBe(keys[1]);
   });
 
-  test("굽는 브라우저 헤더: 로컬 = 개발 우회(localhost만) · 배포 = 서비스 토큰 · 없으면 null", () => {
-    expect(renderHeaders({ LYRA_DEV_AUTH_BYPASS: "1" }, "http://127.0.0.1:8787", "t")).toEqual({ "x-lyra-export-token": "t", "x-lyra-dev-bot": "export-render" });
-    expect(renderHeaders({ LYRA_DEV_AUTH_BYPASS: "1" }, "https://lyra.example.org", "t")).toBeNull();
-    expect(renderHeaders({ LYRA_EXPORT_CLIENT_ID: "id", LYRA_EXPORT_CLIENT_SECRET: "sec" }, "https://lyra.example.org", "t"))
-      .toEqual({ "x-lyra-export-token": "t", "CF-Access-Client-Id": "id", "CF-Access-Client-Secret": "sec" });
-    expect(exportPageUrl("https://h", { service_id: "S", slide_ids: ["a", "b"], numbers: false })).toBe("https://h/export/?service_id=S&ids=a%2Cb");
-  });
-
-  test(".lyra 매니페스트: 첨부는 R2 키 그대로 · CRC 없는 첨부는 pending · 참조만이면 파일명에 _참조만", async () => {
-    const db = freshDb();
-    const k1 = `${"1".repeat(64)}.png`, k2 = `${"2".repeat(64)}.mp4`;
-    db.run("INSERT INTO media (key, kind, bytes, crc32, status) VALUES (?,?,?,?,?)", k1, "image", 10, 123, "active");
-    db.run("INSERT INTO media (key, kind, bytes, status) VALUES (?,?,?,?)", k2, "video", 20, "active");
-    // 도구는 시험 공용 런타임으로 싣고(tests/_setup.js), 부를 때는 DO 모양의 ctx를 넘긴다(클라우드와 같은 조건).
-    const { reg } = await setup();
-    const execute = reg.execute;
-    const storage = { async head(key) { const k = key.replace(/^uploads\//, ""); const r = db.get("SELECT bytes FROM media WHERE key = ?", k); return r ? { size: r.bytes } : null; } };
-    const ctx = { db, storage, local: false, events: { publish() {} }, actor: { kind: "user", id: "kim@example.org", role: "admin" } };
-    const svc = await execute("create_service", { title: "합성", date: "2026-12-06", worship_part: "1부" }, ctx);
-    await execute("add_slide", { service_id: svc.service_id, background: { type: "video", url: `/uploads/${k2}` }, elements: [{ type: "image", url: `/uploads/${k1}`, x: 0, y: 0, w: 1, h: 1 }] }, ctx);
-    const m = await packageManifest(ctx, { service_id: svc.service_id });
-    expect(m.filename).toBe("2026-12-06_1부_합성.lyra");
-    expect(m.entries).toEqual([{ name: `assets/${k1}`, r2_key: `media/${k1}`, size: 10, crc32: 123 }]);
-    expect(m.pending).toEqual([k2]);
-    expect(JSON.parse(m.service_json).asset_refs.map((r) => r.sha256)).toEqual(expect.arrayContaining(["1".repeat(64), "2".repeat(64)]));
-    const ref = await packageManifest(ctx, { service_id: svc.service_id, include_assets: false });
-    expect(ref.filename).toEndWith("_참조만.lyra");
-    expect(ref.entries).toEqual([]);
-    expect(ref.pending).toEqual([]);
-    expect(mediaKeyOf(`/uploads/${k1}?v=1`)).toBe(k1);
-  });
-
-  test(".lyra 매니페스트: R2에만 있고 media 행이 없는 파일(스캔 뒤에 옮겨진 것)은 그 자리에서 행을 만들고 pending · R2 head는 모르는 키만 한 번씩", async () => {
-    const db = freshDb();
-    const k3 = `${"3".repeat(64)}.png`, gone = `${"4".repeat(64)}.png`, known = `${"5".repeat(64)}.png`;
-    db.run("INSERT INTO media (key, kind, bytes, crc32, status) VALUES (?,?,?,?,?)", known, "image", 7, 99, "active");
-    const { reg } = await setup();
-    const r2 = new Map([[`uploads/${k3}`, { size: 33, uploaded: new Date("2026-11-01T00:00:00Z") }], [`uploads/${known}`, { size: 7 }]]);
-    const heads = [];
-    const ctx = { db, storage: { async head(key) { heads.push(key); return r2.get(key) ?? null; } }, local: false, events: { publish() {} },
-      actor: { kind: "user", id: "kim@example.org", role: "admin" } };
-    const svc = await reg.execute("create_service", { title: "합성", date: "2026-12-06", worship_part: "1부" }, ctx);
-    await reg.execute("add_slide", { service_id: svc.service_id, elements: [
-      { type: "image", url: `/uploads/${k3}`, x: 0, y: 0, w: 0.5, h: 1 }, { type: "image", url: `/uploads/${gone}`, x: 0.5, y: 0, w: 0.5, h: 1 },
-      { type: "image", url: `/uploads/${known}`, x: 0, y: 0, w: 0.1, h: 0.1 }] }, ctx);
-    heads.length = 0;
-    const m = await packageManifest(ctx, { service_id: svc.service_id });
-    expect(heads.sort()).toEqual([`uploads/${k3}`, `uploads/${gone}`].sort());   // 표에 있는 known은 R2에 묻지 않는다
-    expect(m.entries.map((e) => e.name)).toEqual([`assets/${known}`]);
-    expect(m.pending).toEqual([k3]);          // 예전에는 "파일 없음"으로 조용히 빠졌다
-    expect(m.skipped.map((x) => x.url)).toEqual([`/uploads/${gone}`]);
-    expect(db.get("SELECT kind, bytes, verified, status, uploaded_at FROM media WHERE key = ?", k3))
-      .toEqual({ kind: "image", bytes: 33, verified: "migrated", status: "active", uploaded_at: "2026-11-01T00:00:00.000Z" });
+  test("중간에 멈춰도(알람이 끊겨도) 자리를 기억해 이어 읽는다", async () => {
+    const db = freshDb(), bucket = fakeR2();
+    for (let i = 0; i < 3; i++) await bucket.put(`media/${String(i + 5).repeat(64)}.mp4`, rand(4, i));
+    expect(await scanMedia({ db, bucket, batch: 1 })).toMatchObject({ seen: 1, done: false });
+    expect(db.get("SELECT v FROM do_meta WHERE k = 'media_cursor'").v).toBeTruthy();
+    const r2 = await scanMedia({ db, bucket, batch: 5 });   // 자리는 do_meta(DO 저장소)에 있으니 DO가 내려갔다 떠도 이어진다
+    expect(r2).toMatchObject({ seen: 2, listed: 2, done: true });
+    expect(db.get("SELECT COUNT(*) n FROM media").n).toBe(3);
+    expect(db.get("SELECT kind FROM media LIMIT 1").kind).toBe("video");
   });
 });
 

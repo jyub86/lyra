@@ -281,26 +281,3 @@ export async function uploadToCloud(file, callTool, opts = {}) {
   return { url, filename: file.name || filename, already, ...(posterUrl ? { poster: posterUrl } : {}) };
 }
 
-/**
- * 이미 올라간 영상들 중 대표 프레임이 없는 것을 채운다(1단계 이전 도구로 옮긴 영상 등).
- * PDF·이미지 내보내기 전에 부른다 — 서버(Browser Run)는 영상을 디코딩하지 않고 대표 프레임을 그린다.
- * @param urls 영상 주소들(/uploads/…)
- * @returns 새로 만든 개수
- */
-export async function ensurePosters(urls, callTool, backgroundsByUrl = {}) {
-  let made = 0;
-  for (const url of new Set(urls)) {
-    try {
-      await callTool("get_video_poster", { url });
-      continue;   // 이미 있다
-    } catch (e) {
-      if (e.code !== "NOT_FOUND") continue;
-    }
-    const at = backgroundsByUrl[url]?.poster_time ?? null;
-    const frame = await videoFrame(url, { at });
-    if (!frame?.blob) continue;
-    const r = await uploadToCloud(frame.blob, callTool, { posterFor: url }).catch(() => null);
-    if (r) made++;
-  }
-  return made;
-}

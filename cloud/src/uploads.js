@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS media (
   name         TEXT,                  -- 원래 파일명
   bytes        INTEGER,
   duration     REAL, width INTEGER, height INTEGER, codec TEXT,
-  crc32        INTEGER,               -- .lyra 스트리밍 zip용(업로드 때 브라우저가, 옛 파일은 DO 알람이 채운다)
+  crc32        INTEGER,               -- 업로드 때 브라우저가 준 값(기록만 — 클라우드 .lyra 내보내기를 없애 쓰는 곳이 없다)
   poster_key   TEXT,                  -- posters/<sha256>.jpg
   verified     TEXT,                  -- sha256(R2가 확인) | client(클라이언트가 계산) | migrated(이전 도구가 확인)
   uploaded_at  TEXT, uploaded_by TEXT,

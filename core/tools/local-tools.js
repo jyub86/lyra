@@ -11,7 +11,7 @@ export async function loadLocalTools() {
     import("./update.tools.js"),           // 실행파일 교체
     import("./media-local.tools.js"),      // ffmpeg·LibreOffice(import_pdf·루프 영상·대표 프레임)
     import("./bible-ref-local.tools.js"),  // 서버 경로 PDF에서 성구 뽑기(pdf.js)
-    import("./package-local.tools.js"),    // 서버 경로의 .lyra 가져오기
+    import("./package-local.tools.js"),    // .lyra 만들기·서버 경로의 .lyra 가져오기(클라우드에는 내보내기가 없다)
     // 실행파일에 심은 글꼴 목록(assets.generated.js — bun 번들러 전용 import). 같은 파일(fonts.json)을
     // JSON으로도 import하면 Bun이 경로별로 한 번만 실어 "file" 쪽(경로 문자열)이 이긴다 → 클라우드판은 따로.
     import("./font.tools.js"),

@@ -7,7 +7,7 @@
     "assets": "bun run scripts/build-assets.js",
     "dev": "bun run scripts/build-assets.js && wrangler dev",
     "dev:local": "bun run scripts/build-assets.js && wrangler dev --port 8787 --ip 127.0.0.1 --persist-to \"${LYRA_DEV_STATE:-$HOME/.lyra-cloud-dev}\" --var LYRA_DEV_AUTH_BYPASS:1 --var LYRA_DEV_USER:${LYRA_DEV_USER:-admin@example.org} --var LYRA_MIGRATE_TOKEN:dev-migrate-token",
-    "dev:write": "bun run scripts/build-assets.js && wrangler dev --port 8787 --ip 127.0.0.1 --persist-to \"${LYRA_DEV_STATE:-$HOME/.lyra-cloud-dev}\" --var LYRA_DEV_AUTH_BYPASS:1 --var LYRA_DEV_USER:${LYRA_DEV_USER:-admin@example.org} --var LYRA_MIGRATE_TOKEN:dev-migrate-token --var LYRA_READONLY:0 --var LYRA_UPLOAD_SECRET:dev-upload-secret --var LYRA_EXPORT_CLIENT_ID:export-render",
+    "dev:write": "bun run scripts/build-assets.js && wrangler dev --port 8787 --ip 127.0.0.1 --persist-to \"${LYRA_DEV_STATE:-$HOME/.lyra-cloud-dev}\" --var LYRA_DEV_AUTH_BYPASS:1 --var LYRA_DEV_USER:${LYRA_DEV_USER:-admin@example.org} --var LYRA_MIGRATE_TOKEN:dev-migrate-token --var LYRA_READONLY:0 --var LYRA_UPLOAD_SECRET:dev-upload-secret",
     "check": "bun run scripts/build-assets.js && wrangler deploy --dry-run --outdir dist",
     "deploy:config": "bun run scripts/deploy-config.js",
     "deploy": "bun run scripts/build-assets.js && wrangler deploy --config .wrangler.deploy.jsonc",

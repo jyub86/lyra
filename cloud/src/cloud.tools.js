@@ -71,7 +71,7 @@ register({
       filename: { type: "string", description: "원래 파일명(확장자로 종류를 정한다)" },
       bytes: { type: "integer", description: "파일 크기(바이트)" },
       sha256: { type: "string", description: "파일 내용의 sha256(64자리 16진수)" },
-      crc32: { type: "integer", description: "CRC32(선택 — .lyra 내보내기에 쓴다. 없으면 서버가 나중에 계산)" },
+      crc32: { type: "integer", description: "CRC32(선택 — 기록만 한다)" },
       duration: { type: "number", description: "영상·오디오 길이(초, 선택)" },
       width: { type: "integer" }, height: { type: "integer" },
       codec: { type: "string", description: "영상 코덱(예: avc1.64001f, 선택)" },
@@ -138,49 +138,92 @@ register({
   },
 });
 
-// ── 내려받기 링크(설계 3.7.5) — .lyra 패키지나 미디어 파일 하나를 셸(curl)로 받을 수 있는 15분짜리 서명 주소 ──────
+// ── 내려받기 링크(설계 3.7.5) — 미디어 파일 하나를 셸(curl)로 받을 수 있는 15분짜리 서명 주소 ──────
+// 클라우드에는 내보내기가 없다(오너 결정 2026-12-04: PDF·이미지·.lyra는 설치판에서만) — 예배 .lyra 링크는 없앴다.
 const LINK_TTL = 15 * 60;
 register({
   name: "get_download_link",
-  title: "내려받기 링크 만들기",
+  title: "미디어 내려받기 링크 만들기",
   access: "read",
-  description: "예배 하나를 .lyra 패키지로(service_id), 또는 미디어 파일 하나를(url: /uploads/<sha256>.<ext>) 내려받을 15분짜리 주소를 돌려준다. " +
-    "셸에서 curl -fL -o <파일> '<url>' 로 받는다. 패키지는 링크를 만든 사람의 권한으로 내려받을 때 다시 만든다(그 사이 바뀐 내용이 들어간다). " +
-    "include_assets=false면 첨부 없이 참조만 담는다(가볍다). 결과에 파일 내용은 들어 있지 않다.",
+  description: "미디어 파일 하나(url: /uploads/<sha256>.<ext>)를 내려받을 15분짜리 주소를 돌려준다. 셸에서 curl -fL -o <파일> '<url>' 로 받는다. " +
+    "결과에 파일 내용은 들어 있지 않다. 예배를 파일(PDF·이미지·.lyra)로 내보내는 일은 클라우드에서 하지 않는다 — 보여 줄 때는 보기 링크(create_view_link)를 쓴다.",
   input_schema: {
     type: "object",
-    properties: {
-      service_id: { type: "string", description: ".lyra로 받을 예배" },
-      include_assets: { type: "boolean", default: true, description: "패키지에 이미지·영상을 함께 담을지" },
-      url: { type: "string", description: "받을 미디어 주소(/uploads/<sha256>.<ext>) — service_id 대신" },
-    },
+    properties: { url: { type: "string", description: "받을 미디어 주소(/uploads/<sha256>.<ext>)" } },
+    required: ["url"],
   },
-  handler: async ({ service_id, include_assets = true, url }, ctx) => {
+  handler: async ({ url }, ctx) => {
     const sign = ctx.cloud?.signDownload;
     if (!sign) throw Object.assign(new Error("내려받기 링크가 설정되지 않았습니다(LYRA_UPLOAD_SECRET이 필요합니다 — cloud/README.md)"), { code: "NOT_CONFIGURED" });
-    if (!!service_id === !!url) throw Object.assign(new Error("service_id와 url 중 하나만 주세요"), { code: "INVALID_INPUT" });
     const exp = Math.floor(Date.now() / 1000) + LINK_TTL;
     const o = ctx.cloud.publicOrigin || "";
-    const out = (path, extra) => ({ ...extra, url: o + path, expires_at: new Date(exp * 1000).toISOString(), curl: `curl -fL -o '${extra.filename}' '${o + path}'` });
-    if (service_id) {
-      const svc = ctx.db.get("SELECT id, title, date, worship_part FROM services WHERE id = ?", String(service_id));
-      if (!svc) throw Object.assign(new Error(`없는 예배입니다: ${service_id}`), { code: "NOT_FOUND" });
-      if (!ctx.cloud.identity) throw Object.assign(new Error("신원 정보가 없어 링크를 만들 수 없습니다"), { code: "FORBIDDEN" });
-      const safe = (x) => String(x || "").replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, "_").slice(0, 80);
-      const filename = `${svc.date}_${safe(svc.worship_part)}_${safe(svc.title)}${include_assets ? "" : "_참조만"}.lyra`;
-      const path = await sign({ kind: "package", service_id: svc.id, include_assets: include_assets !== false, who: ctx.cloud.identity, exp });
-      // 옮겨 온 파일의 CRC32가 아직이면 받을 때 409(MEDIA_PENDING)가 난다 — 지금 검사를 깨워 둔다.
-      await ctx.cloud.kickMediaScan?.(100).catch?.(() => {});
-      return out(path, { kind: "package", filename });
-    }
     const m = /^\/uploads\/([0-9a-f]{64}\.[a-z0-9]{1,10})$/.exec(String(url).split(/[?#]/)[0]);
     if (!m) throw Object.assign(new Error("클라우드 미디어 주소(/uploads/<sha256>.<ext>)가 아닙니다"), { code: "INVALID_INPUT" });
     const head = await ctx.storage.head(`uploads/${m[1]}`);
     if (!head) throw Object.assign(new Error(`파일이 없습니다: ${url}`), { code: "NOT_FOUND" });
-    const name = ctx.db.get("SELECT name FROM media WHERE key = ?", m[1])?.name || m[1];
-    const path = await sign({ kind: "media", name: m[1], filename: name, exp });
-    return out(path, { kind: "media", filename: name, bytes: head.size });
+    const filename = ctx.db.get("SELECT name FROM media WHERE key = ?", m[1])?.name || m[1];
+    const path = await sign({ kind: "media", name: m[1], filename, exp });
+    return { kind: "media", filename, bytes: head.size, url: o + path, expires_at: new Date(exp * 1000).toISOString(), curl: `curl -fL -o '${filename}' '${o + path}'` };
   },
+});
+
+// ── 공개 보기 링크(/v/<토큰>) — 로그인 없이 예배 하나를 보기만(view-links.js) ─────────────────────────────
+// 편집자·관리자만(min_role editor — 주보 봇·검토자는 못 만든다). 원격 MCP에도 같은 규칙으로 보인다.
+const viewOf = (ctx) => {
+  if (!ctx.cloud?.views) throw Object.assign(new Error("보기 링크는 클라우드에서만 씁니다"), { code: "NOT_CONFIGURED" });
+  return ctx.cloud.views;
+};
+const EXPIRES_ON = { type: "string", description: "만료 — YYYY-MM-DD(그날 끝까지, 한국 시간) 또는 시간대가 있는 시각(예: 2026-12-06T13:00+09:00 = 예배가 끝나는 시각까지). " +
+  "비우면 예배일 + 14일(이미 지난 예배면 오늘 + 14일). 최대 365일." };
+
+register({
+  name: "create_view_link",
+  title: "보기 링크 만들기",
+  access: "change",
+  min_role: "editor",
+  description: "예배 하나를 로그인 없이 볼 수 있는 공개 주소(https://<호스트>/v/<토큰>)를 만든다. 보는 사람은 넘겨 보기만 한다(숨긴 장은 빠진다, " +
+    "편집·발표 조작 없음). **주소는 이 결과에서 한 번만 보인다**(서버에는 토큰의 해시만 남는다) — 잃어버리면 새로 만들고 예전 것은 취소한다. " +
+    "주소를 아는 사람은 누구나 볼 수 있으니 필요한 사람에게만 보내라.",
+  input_schema: {
+    type: "object",
+    properties: { service_id: { type: "string" }, expires_on: EXPIRES_ON },
+    required: ["service_id"],
+  },
+  handler: async ({ service_id, expires_on }, ctx) => viewOf(ctx).create({ service_id, expires_on, actor: ctx.actor, origin: ctx.cloud.publicOrigin }),
+});
+
+register({
+  name: "list_view_links",
+  title: "보기 링크 목록",
+  access: "read",
+  min_role: "editor",
+  description: "보기 링크 목록(만든 사람·만료·취소·상태·요청 수). 주소(토큰)는 들어 있지 않다 — hint(끝 4자)로 구분한다. service_id를 주면 그 예배 것만.",
+  input_schema: { type: "object", properties: { service_id: { type: "string" } } },
+  handler: ({ service_id }, ctx) => ({ links: viewOf(ctx).list({ service_id }), limits: viewOf(ctx).limits }),
+});
+
+register({
+  name: "update_view_link",
+  title: "보기 링크 만료일 바꾸기",
+  access: "change",
+  min_role: "editor",
+  description: "보기 링크의 만료를 바꾼다(늘리거나 줄이기 — 날짜 또는 시각). 취소한 링크는 되살리지 않는다.",
+  input_schema: {
+    type: "object",
+    properties: { link_id: { type: "string" }, expires_on: EXPIRES_ON },
+    required: ["link_id", "expires_on"],
+  },
+  handler: ({ link_id, expires_on }, ctx) => viewOf(ctx).update({ link_id, expires_on }),
+});
+
+register({
+  name: "revoke_view_link",
+  title: "보기 링크 취소",
+  access: "change",
+  min_role: "editor",
+  description: "보기 링크를 취소한다. 다음 요청부터 바로 막힌다(이미 열려 있는 화면은 받아 둔 장까지만 보이고, 새 파일은 못 받으며 다시 확인할 때 닫힌다).",
+  input_schema: { type: "object", properties: { link_id: { type: "string" } }, required: ["link_id"] },
+  handler: ({ link_id }, ctx) => viewOf(ctx).revoke({ link_id, actor: ctx.actor }),
 });
 
 // ── MCP 관리(설계 3.7.3) — 편집기(관리자)에서만. 원격 MCP에는 내놓지 않는다 ───────────────────────────

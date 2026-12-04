@@ -9,7 +9,7 @@
 import { validate } from "../lib/validate.js";
 import { getRuntime } from "../runtime/index.js";
 import { seedBuiltins } from "../templates/builtins.js";
-import { ACCESS, requiredRole, roleAllows, toActor } from "./access.js";
+import { ACCESS, ROLES, requiredRole, roleAllows, roleAtLeast, toActor } from "./access.js";
 
 const tools = new Map();
 
@@ -28,6 +28,8 @@ const tools = new Map();
 //   읽기 전용 모드에서도 허용한다 — 읽기 전용 설치판은 비상 발표 노드라 넘기기는 돼야 한다.
 // remote: false = 원격(클라우드) MCP에는 내놓지 않는다(설계 3.7.4의 "대체"·"비노출" 중 local이 아닌 것).
 //   발표 조작(예배 중 LLM이 화면을 넘기면 안 된다), base64 도구(업로드 링크로 바뀐다), 편집기 전용 프로토콜.
+// min_role: access가 정하는 역할보다 더 높은 역할이 필요할 때만(예: 공개 보기 링크 = "editor" — 자동화 봇·검토자 불가).
+//   역할 검사(refusal)와 MCP 목록이 같이 본다.
 // annotations: 드물게 자동값을 덮어쓸 때만(예: 인터넷에 나가는 openWorldHint).
 export function register(def) {
   if (!def?.name || typeof def.handler !== "function") {
@@ -38,6 +40,7 @@ export function register(def) {
   if (tools.has(def.name)) throw new Error(`duplicate tool: ${def.name}`);
   const read = def.access === "read" ? true : def.access === "local" ? !!def.read : false;
   if (def.read != null && !!def.read !== read) throw new Error(`register ${def.name}: read가 access(${def.access})와 맞지 않습니다`);
+  if (def.min_role != null && !ROLES.includes(def.min_role)) throw new Error(`register ${def.name}: min_role은 ${ROLES.join("|")} 중 하나여야 합니다`);
   tools.set(def.name, {
     live: false,
     remote: true,
@@ -99,6 +102,9 @@ export function refusal(tool, ctx) {
   if (!roleAllows(role, tool.access)) {
     return fail("FORBIDDEN", `${tool.name}: 권한이 없습니다(역할 ${role ?? "없음"}, 필요 ${requiredRole(tool.access)} 이상)`);
   }
+  if (tool.min_role && !roleAtLeast(role, tool.min_role)) {
+    return fail("FORBIDDEN", `${tool.name}: 권한이 없습니다(역할 ${role ?? "없음"}, 필요 ${tool.min_role} 이상)`);
+  }
   return null;
 }
 
@@ -156,7 +162,6 @@ async function loadAll() {
     import("./track.tools.js"),
     import("./template.tools.js"),
     import("./song.tools.js"),
-    import("./package.tools.js"),
     import("./outline.tools.js"),
     import("./whoami.tools.js"),
     import("./snapshot.tools.js"),

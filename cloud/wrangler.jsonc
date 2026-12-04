@@ -22,7 +22,8 @@
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none",
     // 이 경로들은 자산이 아니라 Worker가 먼저 받는다(자산 이름이 우연히 겹쳐도 가리지 않게).
-    "run_worker_first": ["/api/*", "/ws", "/mcp", "/uploads/*", "/_migrate/*"]
+    // /v/<토큰>…(공개 보기 링크)은 Worker가, 그 화면 파일 /v/_/…은 정적 자산이 그대로 준다(요청 한도와 무관).
+    "run_worker_first": ["/api/*", "/ws", "/mcp", "/uploads/*", "/_migrate/*", "/v/*", "!/v/_/*"]
   },
 
   // 교회당 Durable Object 1개 — SQLite 백엔드(무료 플랜은 SQLite만 된다).
@@ -34,11 +35,11 @@
   // 미디어(내용 주소: media/<sha256>.<ext>). 슬라이드의 url은 /uploads/<sha256>.<ext> 그대로.
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lyra-media" }],
 
-  // PDF·이미지 내보내기 — Browser Run(헤드리스 크롬)이 /export 화면을 굽는다(quickAction "pdf").
-  // 무료 플랜: 하루 10분 · 10초에 1번. wrangler dev에서는 이 컴퓨터의 크롬으로 돈다.
-  // 배포판에서는 그 크롬이 Access를 지나야 하므로 내보내기 전용 서비스 토큰이 필요하다(cloud/README.md):
-  //   wrangler secret put LYRA_EXPORT_CLIENT_ID · LYRA_EXPORT_CLIENT_SECRET
-  "browser": { "binding": "BROWSER" },
+  // 내보내기(PDF·이미지·.lyra)는 클라우드에 없다(오너 결정 2026-12-04 — 설치판에서만). Browser Run 바인딩도 두지 않는다.
+
+  // 공개 보기 링크(/v/<토큰>)의 몰아치기 막기 — 링크 하나당 Cloudflare 위치별 60초에 1,200번(근사).
+  // 하루 한도(링크마다 10,000 · 전체 30,000)는 DO가 센다(view-links.js — LYRA_VIEW_DAILY_LIMIT · LYRA_VIEW_DAILY_TOTAL).
+  "ratelimits": [{ "name": "VIEW_RATE", "namespace_id": "1001", "simple": { "limit": 1200, "period": 60 } }],
 
   "vars": {
     // 1단계는 읽기 전용(쓰기 도구는 READONLY로 거절). 갈아타는 날 "0"으로 바꾼다(cloud/README.md 체크리스트).

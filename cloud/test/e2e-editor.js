@@ -3,22 +3,21 @@
 //   cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write   (+ migrate.js members — e2e-write.js 머리말 참고)
 //   bun run cloud/test/e2e-editor.js [크롬 경로]
 // 확인: 설치판 전용 메뉴 숨김 · H.264 영상 올리기(코덱 검사·대표 프레임) · HEVC 거절 · PDF 가져오기(pdf.js → WebP)
-//       · 주보 성구 추출(브라우저) · PPTX 안내 · PDF/이미지/.lyra 내보내기(편집기 버튼) · 대표 프레임 없는 옛 영상 채우기
-//       · .lyra 다시 가져오기. 필요: 구글 크롬(H.264 디코딩), ffmpeg(시험 영상 만들기 — libx265가 없으면 HEVC 확인은 건너뛴다).
+//       · 주보 성구 추출(브라우저) · PPTX 안내 · 내보내기 메뉴 없음(클라우드) · 보기 링크(편집기에서 만들기 → 새 브라우저 문맥에서
+//       로그인 없이 보기 · 넘기기 · 취소) · 검토자에게는 보기 링크 버튼이 없다.
+//       필요: 구글 크롬(H.264 디코딩), ffmpeg(시험 영상 만들기 — libx265가 없으면 HEVC 확인은 건너뛴다).
 // 합성 데이터만 쓴다. 로컬 주소에만 돈다.
 import { spawn } from "node:child_process";
-import { readFileSync, readdirSync, rmSync, mkdirSync, mkdtempSync, statSync, existsSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { unzipSync } from "fflate";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const CHROME = process.argv[2] || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SP = mkdtempSync(join(tmpdir(), "lyra-e2e-editor-"));
 const BASE = "http://127.0.0.1:8787";
-const DL = join(SP, "downloads");
-mkdirSync(DL, { recursive: true }); mkdirSync(join(SP, "media"), { recursive: true });
+mkdirSync(join(SP, "media"), { recursive: true });
 const ff = (...a) => Bun.spawnSync(["ffmpeg", "-loglevel", "error", "-y", ...a]).exitCode === 0;
 if (!ff("-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(SP, "media/h264.mp4"))
   || !ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", join(SP, "media/h264-moovlast.mp4"))) {
@@ -47,11 +46,23 @@ function connect(wsUrl) {
 }
 const browser = connect(ver.webSocketDebuggerUrl);
 await browser.ready;
-await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: DL, eventsEnabled: true });
 
 async function tab(url) {
   const t = await (await fetch(`http://127.0.0.1:9334/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json();
-  const c = connect(t.webSocketDebuggerUrl);
+  return attach(t.webSocketDebuggerUrl);
+}
+// 새 브라우저 문맥(쿠키·저장소를 나누지 않는 "처음 보는 사람") + 처음부터 붙일 헤더(개발 우회 사용자 바꾸기)
+async function freshTab(url, headers = null) {
+  const ctxId = (await browser.send("Target.createBrowserContext", {})).result.browserContextId;
+  const targetId = (await browser.send("Target.createTarget", { url: "about:blank", browserContextId: ctxId })).result.targetId;
+  const T = await attach(`ws://127.0.0.1:9334/devtools/page/${targetId}`);
+  if (headers) { await T.send("Network.enable"); await T.send("Network.setExtraHTTPHeaders", { headers }); }
+  await T.send("Page.enable");
+  await T.send("Page.navigate", { url });
+  return T;
+}
+async function attach(wsUrl) {
+  const c = connect(wsUrl);
   await c.ready;
   await c.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await c.send("Runtime.enable");
@@ -66,15 +77,6 @@ async function tab(url) {
   };
   return { ev, shot, setFile, send: c.send, errors, close: c.close };
 }
-const waitDownload = async (re, ms = 60000) => {
-  const t0 = Date.now();
-  while (Date.now() - t0 < ms) {
-    const f = readdirSync(DL).find((n) => re.test(n) && !n.endsWith(".crdownload"));
-    if (f) { await sleep(300); return join(DL, f); }
-    await sleep(250);
-  }
-  return null;
-};
 // 편집기는 처음에(그리고 새로 고칠 때마다) 가장 최근 날짜(또는 발표 중인) 예배를 연다 — 다른 시험이 남긴 예배가 있어도
 // 이 시험의 예배로 고정한다.
 const pickService = (T, id) => T.ev(`(async () => { const sel = document.getElementById('service-select'); sel.value = ${JSON.stringify(id)}; sel.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 1500)); return sel.value; })()`);
@@ -134,56 +136,65 @@ try {
   const dlg = await T.ev(`window.__dialogs.slice(-1)[0] || ''`);
   check("PPTX → PDF로 저장해 가져오라는 안내(클라우드에 LibreOffice 없음)", /LibreOffice/.test(dlg) && /PDF/.test(dlg), dlg.split("\n")[0]);
 
-  // ⑥ 대표 프레임 없는 영상(1단계에서 옮긴 것처럼) → PDF 내보내기 전에 편집기가 만든다
-  // 실행마다 다른 영상(메타데이터만 다르게) — 두 번째 실행에서도 "대표 프레임 없음"부터 시작한다
-  Bun.spawnSync(["ffmpeg", "-loglevel", "error", "-y", "-i", join(SP, "media/h264.mp4"), "-c", "copy", "-metadata", `comment=run-${Date.now()}`, join(SP, "media/old.mp4")]);
-  const vbytes = readFileSync(join(SP, "media/old.mp4"));
-  const vsha = new Bun.CryptoHasher("sha256").update(vbytes).digest("hex");
-  const c = await api("create_upload", { filename: "old.mp4", bytes: vbytes.length, sha256: vsha });
-  if (!c.already) { await fetch(new URL(c.urls[0], BASE), { method: "PUT", headers: { "content-type": c.content_type }, body: vbytes }); await api("finish_upload", { upload_id: c.upload_id }); }
-  const oldUrl = `/uploads/${vsha}.mp4`;
-  await api("add_slide", { service_id: S, background: { type: "video", url: oldUrl, loop: true, muted: true }, elements: [{ type: "text", text: "영상 위 합성 가사", x: 0.1, y: 0.4, w: 0.8, h: 0.2, size: 5, color: "#ffffff" }] });
-  const noPoster = await fetch(`${BASE}/api/tools/get_video_poster`, { method: "POST", headers: { "content-type": "application/json", ...ED }, body: JSON.stringify({ url: oldUrl }) });
+  // ⑥ 내보내기는 클라우드에 없다(오너 결정 2026-12-04) — 메뉴 자체가 숨는다 · 보기 링크 버튼은 편집자 이상에게
+  const ui2 = await T.ev(`({ exp: document.getElementById('export-btn').hidden, vl: document.getElementById('viewlink-btn').hidden })`);
+  check("내보내기 메뉴 없음 · 보기 링크 버튼 있음(관리자)", ui2.exp === true && ui2.vl === false, JSON.stringify(ui2));
+
+  // ⑦ 보기 링크: 편집기에서 만들기(숨긴 장 하나 두고) → 새 브라우저 문맥에서 로그인 없이 보기
+  for (const t of ["합성 둘째 장", "합성 셋째 장"]) await api("add_slide", { service_id: S, elements: [{ type: "text", text: t, x: 0.1, y: 0.4, w: 0.8, h: 0.2, size: 6 }] });
+  const all = (await api("get_service", { service_id: S })).slides;
+  await api("update_slide", { slide_id: all[0].id, fields: { hidden: true } });
   await T.ev(`location.reload(), true`); await sleep(3000);
   await T.ev(`window.__dialogs = []; window.alert = (m) => window.__dialogs.push(String(m)); window.confirm = (m) => (window.__dialogs.push(String(m)), true); true`);
   await pickService(T, S);
-  await T.ev(`document.getElementById('export-btn').click(), true`); await sleep(300);
-  let t0 = Date.now();
-  await T.ev(`document.getElementById('export-pdf-btn').click(), true`);
-  const pdfPath = await waitDownload(/\.pdf$/);
-  const nSlides = (await api("get_service", { service_id: S })).slides.length;
-  const poster = await api("get_video_poster", { url: oldUrl });
-  let pages = 0;
-  if (pdfPath) { const { getDocument } = await import(join(REPO, "node_modules/pdfjs-dist/legacy/build/pdf.mjs")); pages = (await getDocument({ data: new Uint8Array(readFileSync(pdfPath)), isEvalSupported: false }).promise).numPages; }
-  check("PDF 내보내기(편집기 버튼) · 대표 프레임 없던 영상은 그 자리에서 만들어 올림", pdfPath && pages === nSlides && noPoster.status !== 200 && /posters/.test(poster.url || ""), `${pages}/${nSlides}쪽 · ${pdfPath ? (statSync(pdfPath).size / 1024).toFixed(0) + "KB" : "-"} · ${Date.now() - t0}ms`);
+  await T.ev(`document.getElementById('viewlink-btn').click(), true`); await sleep(800);
+  const exp0 = await T.ev(`document.getElementById('viewlink-exp').value`);
+  await T.ev(`document.getElementById('viewlink-create').click(), true`);
+  const link = await T.ev(`(async () => { for (let i = 0; i < 50; i++) { const v = document.getElementById('viewlink-url').value; if (v) return v; await new Promise(r => setTimeout(r, 100)); } return ''; })()`);
+  const ymd = (ms) => new Date(ms + 9 * 3600_000).toISOString().slice(0, 10);
+  const capYmd = ymd(Date.parse(`${ymd(Date.now())}T12:00:00+09:00`) + 365 * 86400_000);   // 시험 예배는 2030 — 기본 만료는 오늘 + 365일로 깎인다
+  check("편집기 → 보기 링크 만들기(기본 만료 = 예배일 + 14일, 최대 오늘 + 365일)", /^http:\/\/127\.0\.0\.1:8787\/v\/[A-Za-z0-9_-]{43}$/.test(link) && exp0 === capYmd, `만료 ${exp0} · ${await T.ev(`document.querySelector('.toast')?.textContent || ''`)}`);
+  const rows = await T.ev(`document.querySelectorAll('#viewlink-list .vl-row').length`);
+  await T.shot(join(SP, "editor-viewlink.png"));
+  const V = await freshTab(link);
+  await sleep(2500);
+  const want = all.length - 1;
+  const v1 = await V.ev(`({ count: document.getElementById('count').textContent, title: document.getElementById('title').textContent, msg: document.getElementById('msg').hidden,
+    stage: document.querySelectorAll('#deck .stage, #deck > *').length, top: document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('#deck') ? 'deck' : document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.id, robots: document.querySelector('meta[name=robots]')?.content,
+    urls: performance.getEntriesByType('resource').map(e => new URL(e.name).pathname) })`);
+  const onlyView = v1.urls.every((u) => u.startsWith("/v/"));
+  check("새 문맥(로그인 없음)에서 열림 · 숨긴 장 빠짐 · 첫 장", v1.count === `1 / ${want}` && v1.title === "합성 클라우드 편집" && v1.msg === true && v1.top === "deck" && v1.stage > 0 && /noindex/.test(v1.robots || ""), `${v1.count} · 요소 ${v1.stage} · 맨 위 ${v1.top}`);
+  check("보기 화면이 부른 주소는 전부 /v/…(도구·WebSocket·/uploads 없음)", onlyView && v1.urls.some((u) => /\/v\/[^/]{43}\/data$/.test(u)), v1.urls.filter((u) => !u.startsWith("/v/")).join(",") || `${v1.urls.length}개`);
+  await V.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+  await V.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+  await sleep(600);
+  const c2 = await V.ev(`document.getElementById('count').textContent`);
+  for (const type of ["mousePressed", "mouseReleased"]) await V.send("Input.dispatchMouseEvent", { type, x: 100, y: 400, button: "left", clickCount: 1 });
+  await sleep(600);
+  const c3 = await V.ev(`document.getElementById('count').textContent`);
+  check("키보드로 다음 · 화면 왼쪽 탭으로 이전", c2 === `2 / ${want}` && c3 === `1 / ${want}`, `${c2} → ${c3}`);
+  const img = await V.ev(`(async () => { const i = [...document.querySelectorAll('#deck img')].find(x => x.src.includes('/m/')); if (!i) return null; await i.decode().catch(() => {}); return [new URL(i.src).pathname.replace(/[^/]{43}/, '<t>'), i.naturalWidth]; })()`);
+  check("이미지는 /v/<t>/m/<sha256> 로 받아 그린다", !img || (/^\/v\/<t>\/m\/[0-9a-f]{64}\.webp$/.test(img[0]) && img[1] > 0), img ? img.join(" · ") : "(첫 장 이미지 없음)");
+  await V.shot(join(SP, "viewer.png"));
+  check("보기 화면 오류 없음", V.errors.length === 0, V.errors.slice(0, 3).join(" | "));
 
-  // ⑦ 이미지 내보내기(서버 PDF → pdf.js → WebP zip)
-  await sleep(10500);   // Browser Run: 10초에 1번(무료) — 로컬도 같은 규칙을 흉내 낼 수 있어 비켜 간다
-  await T.ev(`document.getElementById('export-btn').click(), true`); await sleep(300);
-  t0 = Date.now();
-  await T.ev(`document.getElementById('export-img-btn').click(), true`);
-  const zipPath = await waitDownload(/이미지\.zip$/);
-  let imgs = [];
-  if (zipPath) imgs = Object.entries(unzipSync(new Uint8Array(readFileSync(zipPath))));
-  const webp = imgs.filter(([n, b]) => /\.webp$/.test(n) && String.fromCharCode(...b.subarray(8, 12)) === "WEBP");
-  check("이미지 내보내기 → zip(장마다 WebP)", zipPath && webp.length === nSlides, `${webp.length}/${nSlides}장 · ${imgs.map(([n]) => n).join(",")} · ${Date.now() - t0}ms`);
-  if (webp[3]) await Bun.write(join(SP, "export-004.webp"), webp[3][1]);
+  // ⑧ 편집기에서 취소 → 보는 화면이 다시 확인할 때 닫힌다
+  await T.ev(`document.querySelector('#viewlink-list .vl-row button.danger').click(), true`);
+  await sleep(1200);
+  const st = await T.ev(`document.querySelector('#viewlink-list .vl-row b')?.textContent || ''`);
+  await V.ev(`document.dispatchEvent(new Event('visibilitychange')), true`);
+  await sleep(1200);
+  const closed = await V.ev(`({ msg: document.getElementById('msg').hidden ? '' : document.getElementById('msg').textContent, deck: document.getElementById('deck').children.length })`);
+  check("편집기에서 취소 → 목록 '취소됨' · 보던 화면도 닫힘", rows >= 1 && /취소됨/.test(st) && /취소/.test(closed.msg) && closed.deck === 0, `${st} · ${closed.msg.split("\n")[0]}`);
+  V.close();
 
-  // ⑧ .lyra 내보내기 → 다시 가져오기
-  await T.ev(`document.getElementById('export-btn').click(), true`); await sleep(300);
-  await T.ev(`document.getElementById('export-pkg-btn').click(), true`);
-  const lyraPath = await waitDownload(/\.lyra$/);
-  const entries = lyraPath ? Object.keys(unzipSync(new Uint8Array(readFileSync(lyraPath)))) : [];
-  check(".lyra 내보내기(편집기 버튼)", lyraPath && entries.includes("service.json") && entries.filter((n) => n.startsWith("assets/")).length === 2, `${entries.length}개 항목`);
-  const svcsBefore = (await api("list_services")).length;
-  await T.setFile("#import-file", lyraPath);
-  await waitIdle(T);
-  const svcs = await api("list_services");
-  const imported = svcs.find((s) => !s.id || s.id !== S) && svcs.length === svcsBefore + 1 ? svcs.filter((s) => s.title === "합성 클라우드 편집").find((s) => s.id !== S) : null;
-  const imp = imported ? await api("get_service", { service_id: imported.id }) : null;
-  const orig = await api("get_service", { service_id: S });
-  check(".lyra 가져오기(브라우저가 풀고 첨부는 이미 있으면 건너뜀) → 같은 슬라이드", imp && imp.slides.length === orig.slides.length && JSON.stringify(imp.slides.map((s) => s.elements[0]?.url ?? s.background?.url ?? null)) === JSON.stringify(orig.slides.map((s) => s.elements[0]?.url ?? s.background?.url ?? null)),
-    `${svcsBefore}→${svcs.length}개 예배 · 안내: ${await T.ev(`document.getElementById('add-msg')?.textContent || ''`)}`);
+  // ⑨ 검토자에게는 보기 링크 버튼이 없다(서버도 FORBIDDEN — e2e-view.js)
+  const R = await freshTab(`${BASE}/editor/?service=${S}`, { "x-lyra-dev-user": "reviewer@example.org" });
+  await sleep(3500);
+  const r1 = await R.ev(`({ role: (document.body.classList.contains('cloud')), vl: document.getElementById('viewlink-btn').hidden, exp: document.getElementById('export-btn').hidden })`);
+  check("검토자: 보기 링크·내보내기 버튼 없음", r1.role && r1.vl === true && r1.exp === true, JSON.stringify(r1));
+  R.close();
+  await api("update_slide", { slide_id: all[0].id, fields: { hidden: false } });
 
   check("페이지 오류 없음", T.errors.length === 0, T.errors.slice(0, 3).join(" | "));
   await T.shot(join(SP, "editor-final.png"));
@@ -192,5 +203,5 @@ try {
   console.error(e);
   results.push(false);
 } finally { chrome.kill(); }
-console.log(`\n${results.filter(Boolean).length}/${results.length} 통과 · 내려받은 파일·화면: ${SP}`);
+console.log(`\n${results.filter(Boolean).length}/${results.length} 통과 · 화면: ${SP}`);
 process.exit(results.every(Boolean) ? 0 : 1);

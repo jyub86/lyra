@@ -1,0 +1,29 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #fff; font: 15px/1.4 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+.screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+/* 16:9를 화면에 맞춘다(발표 화면과 같은 배치). 휴대폰 세로면 위아래가 남는다. */
+.deck { position: relative; width: min(100vw, 177.78vh); aspect-ratio: 16 / 9; overflow: hidden; }
+.deck .slide-layers { position: absolute; inset: 0; width: 100%; }
+.deck > .layer-bg { position: absolute; inset: 0; z-index: 0; }
+.deck .slide-layers.on-live-bg { background: transparent; }
+
+.bar {
+  position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; max-width: calc(100vw - 24px);
+  background: rgba(15, 17, 24, .78); border: 1px solid rgba(255, 255, 255, .14); border-radius: 999px;
+  transition: opacity .4s; z-index: 5;
+}
+.bar.fade { opacity: 0; pointer-events: none; }
+.nav { min-width: 40px; height: 36px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, .1); color: #fff; font-size: 15px; cursor: pointer; }
+.nav:hover { background: rgba(255, 255, 255, .2); }
+.nav:disabled { opacity: .35; cursor: default; }
+.title { max-width: 42vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: rgba(255, 255, 255, .75); font-size: 13px; padding: 0 4px; }
+.count { color: #fff; font-variant-numeric: tabular-nums; font-size: 14px; padding: 0 4px; white-space: nowrap; }
+@media (max-width: 520px) { .title { display: none; } }
+
+.msg {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+  padding: 24px; background: #0b0c10; color: #e8e8ee; font-size: 17px; z-index: 10; white-space: pre-line;
+}
+/* hidden 속성이 display:flex에 지지 않게(안 그러면 빈 막이 장을 덮는다 — e2e-editor가 잡았다) */
+.msg[hidden] { display: none; }

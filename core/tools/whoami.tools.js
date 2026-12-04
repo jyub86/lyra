@@ -24,7 +24,7 @@ register({
   description: "지금 이 도구를 부르는 쪽(actor)이 누구로 보이는지 돌려준다: 종류(local·user·bot)·id·역할·경로(http·cli·mcp)·클라이언트, " +
     "슬라이드에 남는 이름(updated_by), 읽기 전용 모드 여부. 무인 작업을 시작하기 전 점검용.",
   input_schema: { type: "object", properties: {} },
-  handler: (_a, { actor, readonly, local }) => ({
+  handler: (_a, { actor, readonly, local, readonly_info }) => ({
     kind: actor?.kind ?? null,
     id: actor?.id ?? null,
     role: actor?.role ?? null,
@@ -32,6 +32,7 @@ register({
     client: actor?.client ?? null,
     updated_by: actorLabel(actor),
     readonly: !!readonly,
+    ...(readonly && readonly_info ? { readonly_reason: readonly_info } : {}),
     local: !!local,
     ...expiry(actor?.expires_on),
   }),

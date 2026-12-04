@@ -1,4 +1,4 @@
-# Lyra 클라우드 — 1단계(미리보기, 읽기 전용) · 2단계(편집 · 원격 MCP 쓰기 준비 중)
+# Lyra 클라우드 — 1단계(미리보기, 읽기 전용) · 2단계(편집 · 원격 MCP 쓰기 · 공존 — 옮기는 날만 남음)
 
 설치판(Bun 실행파일)과 **같은 Tool Registry·도구 코드**를 Cloudflare 위에서 돌린다. 설계는 `lyra-cloud-design.md` 2·3·7·8.1장.
 
@@ -37,7 +37,8 @@
 | `src/media-scan.js` | 옛 파일 media 행 만들기 · CRC32 채우기(DO 알람) |
 | `src/exports-do.js` · `src/exports-worker.js` | 내보내기: 1회용 토큰 · .lyra 매니페스트(DO) / PDF(Browser Run)·.lyra 스트리밍(Worker) |
 | `src/zip-stream.js` | 무압축 zip을 길이를 미리 알고 흘려 쓰기(FixedLengthStream) |
-| `migrate/migrate.js` | 이전 도구(오너의 맥에서 실행) |
+| `migrate/migrate.js` | 이전 도구(오너의 맥에서 실행) — `plan`·`run`·`members`·`verify` + 옮기는 날 `sync`(바뀐 행만 · 지운 행 지우기) |
+| `migrate/rollback.js` | 되돌리기 — DO 덤프 + R2 → 설치판 `worship.db` + `uploads/`(클라우드에 쓰지 않는다) |
 | `scripts/build-assets.js` | `client/`·`themes/`·`data/fonts` → `public/`(복사만) |
 | `scripts/deploy-config.js` | 주소를 넣은 배포 설정(`.wrangler.deploy.jsonc`, git 제외) |
 | `test/*.test.js` | 단위 시험(루트 `bun run test`에 같이 돈다) |
@@ -45,6 +46,7 @@
 | `test/e2e-write.js` | 2단계 쓰기 경로 27개 — `bun run dev:write`에 대고(합성 데이터) |
 | `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기 12개 |
 | `test/e2e-mcp.js` | 원격 MCP 쓰기 31개 — 역할별 목록·봇·업로드·`build_weekly_service`·내려받기 링크·로그·한도(합성 데이터) |
+| `test/e2e-cutover.js` | 옮기는 날·되돌리기 18개 — wrangler dev를 읽기 전용 → 쓰기 가능으로 스스로 띄워 sync·verify·설치판 읽기 전용·이번 주 받기·rollback(합성 데이터) |
 | `../scripts/lyra-remote.js` | 주보 자동화용 셸 클라이언트(whoami 확인 · 업로드 · 도구 호출) — Claude Code와 같은 설정 파일을 읽는다 |
 | `test/cpu-bench.mjs` | Worker·DO의 요청당 CPU를 V8(Node)에서 잰다 |
 
@@ -121,10 +123,11 @@ npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8787/mcp --transport 
 주소는 저장소에 넣지 않는다: `bun run deploy:config <주소>` → `.wrangler.deploy.jsonc`(git 제외)에 커스텀 도메인·`LYRA_HOSTNAME`이 들어간다.
 비밀값은 `npx wrangler secret put`으로만: `ACCESS_TEAM_DOMAIN`(https://<팀>.cloudflareaccess.com), `ACCESS_AUD`(편집기 앱·/mcp 앱 AUD를 쉼표로),
 `LYRA_MIGRATE_TOKEN`(이전이 끝나면 `wrangler secret delete`). 순서는 PR 본문의 체크리스트를 따른다 — **Access 보호를 확인하기 전에는 실데이터를 올리지 않는다.**
+클라우드를 원본으로 바꾸는 날(쓰기 열기 · `--writable`)의 순서·되돌리기는 `docs/cloud-cutover.md`.
 
 ## 아직 아닌 것
 
-- 설치판 읽기 전용·되돌리기(2단계 ④), 영상 정리 Cron(4단계).
+- 영상 정리 Cron(4단계) · 오프라인 발표 PWA(3단계).
 - 편집기 실행 취소의 actor — 지금은 `tab:<id>`로 내 변경을 찾는다(클라우드 HTTP actor는 이메일이라 3단계에서 맞춘다).
 - 예전(2025년판) MCP 클라이언트는 무상태라 `client` 이름을 못 남긴다(2026-07-28판은 요청마다 실어 와서 남는다).
 
@@ -287,6 +290,33 @@ bun run cloud/test/e2e-mcp.js       # 31개
 | `lyra-remote.js upload` 100MiB(relay 멀티파트) | 약 1초 · sha256 일치 |
 
 Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략값이다. DO의 실제 CPU는 스테이징 Workers Logs로 잰다.
+
+## 공존 · 옮기는 날 · 되돌리기(2단계 4번)
+
+순서·결정할 것·명령은 **`docs/cloud-cutover.md`**(한국어 체크리스트). 여기는 무엇이 있는지만.
+
+- **설치판 읽기 전용 표시** `data/READONLY`(`scripts/lyra-readonly.js on --cloud-url … | off | status`, 또는 빈 파일): 켤 때 읽어
+  `LYRA_READONLY=1`과 같게 한다(환경변수를 **명시하면** 그쪽이 이긴다 — `0`이면 파일이 있어도 쓰기). 같은 데이터 폴더의 서버·CLI·stdio MCP가 모두 읽기 전용.
+  `whoami.readonly_reason`(클라우드 주소)을 편집기가 배너로 보여 주고, 시작 창에도 찍힌다.
+- **"☁ 클라우드에서 이번 주 예배 받기"**(`pull_cloud_service`, 설치판 전용 · 원격 비노출 · 도구 플래그 `mirror` = 읽기 전용에서도 허용):
+  `cloud.json`(데이터 폴더) → `LYRA_CLOUD_CONFIG` → `~/.config/lyra/mcp-cloud.json` 순서로 주보 자동화와 **같은 설정 형식**(`core/lib/cloud-config.js`)을 읽어
+  HTTP `list_services` → 오늘(KST) 이후 가장 가까운 날의 예배 전부 → `export_service(assets:false)` + 첨부를 `/uploads/<sha256>.<ext>`에서 **하나씩**
+  (sha256 확인 · 같은 이름이 있으면 건너뜀 · 주소 그대로) → `import_service`. 같은 클라우드 예배를 다시 받으면 예전 사본을 지운다(발표 중이면 남긴다).
+  대응표는 settings `cloud_mirrors`(설치판 전용 — sync·rollback이 옮기지 않는다). 상태는 `cloud_mirror_status`(토큰 값은 보이지 않는다).
+  설계는 ".lyra를 받아"였지만 첨부를 하나씩 받는 쪽을 골랐다 — `/uploads`는 Worker CPU 0~2ms, `.lyra`는 Worker가 이어 붙여 105MB에 41~84ms(아래 실측).
+- **옮기는 날 `migrate.js sync`**: 앱 표 9개(예배·장·템플릿·테마·설정·스냅샷·찬양 3)를 클라우드 덤프와 비교해 **다른 행만** `/_migrate/rows`로,
+  설치판에 없는 행은 새 끝점 **`/_migrate/prune`** 으로 지운다(앱 표만 · 템플릿은 custom만 · 설정·콘텐츠 표 거절 · 예배를 지우면 그 장도).
+  클라우드가 쓰기 가능이면 sync도 prune도 거절한다(`/_migrate/status`가 `readonly`를 알려 준다 · `--force`로만). 예산을 넘으면 쓰기 전에 멈춘다.
+  미디어는 `media-verify`로 R2에 이미 있는 것을 표시한 뒤 새 것만 올린다(새 작업 폴더여도 210MB를 다시 보내지 않는다).
+- **되돌리기 `rollback.js`**: 표 전부를 `/_migrate/dump`로 받아 새 데이터 폴더의 `worship.db`를 만든다(바탕 DB가 있으면 그 위에 — 콘텐츠 표·맥 설정 유지,
+  열은 양쪽에 있는 것만, 한 트랜잭션). 첨부는 바탕 `uploads/`에서 **sha256으로 찾아 복사**(옮기기 전 이름이 ULID라 이름으로는 못 찾는다), 없는 것만
+  `/uploads`에서 받아 확인. integrity_check · foreign_key_check · 표·예배별 행 수 · 첨부 전부 → `rollback-report.md`.
+
+| 시험 | 결과 |
+|---|---|
+| `cloud/test/cutover.test.js` · `tests/coexist.test.js` | 5 + 8개(가짜 DO · 가짜 클라우드 HTTP 서버) |
+| `bun run cloud/test/e2e-cutover.js`(wrangler dev 두 번) | 18/18 — sync 미리 보기(+2/−1) → 실제 → verify 일치 → 다시 0행 · 설치판 읽기 전용(CLI 종료코드 2) · 쓰기 가능 클라우드는 sync 거절 · 클라우드 편집 → 읽기 전용 설치판이 받기(sha256) · 다시 받기 = 사본 교체 · rollback → 설치판 서버로 3/3 예배 · 6/6 첨부 대조 |
+| 스테이징(배포 환경, 591개·214.6MB) | rollback 바탕 없이 **29초**(전부 받음) · 바탕 폴더로 **1.5초**(592개 복사 · 1개 받음) · 되돌린 폴더로 설치판 서버를 띄워 예배 4/4 · 첨부 590/590 sha256 일치 |
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
 

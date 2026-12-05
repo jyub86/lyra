@@ -28,6 +28,18 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.30 (휴대폰·아이패드 편집기)** — 구현 기준(현행). 2026-12-05 "휴대폰에서 예배 탭이 안 눌린다"
+> - 원인: 휴대폰(≤767px) 상단바가 **가로 스크롤 상자**(`overflow-x:auto`)였다. 스크롤 상자는 안쪽 `position:absolute` 메뉴(⚙예배·＋추가)를
+>   자기 높이(44px)로 잘라서, 눌러도 메뉴는 열렸는데(hidden=false) 화면에는 안 보였다. ⚙예배·속성·▶발표는 화면 밖에 있기도 했다.
+>   → **`.topbar`에 overflow를 다시 두지 말 것**(`tests/editor-mobile.test.js`가 지킨다).
+> - 휴대폰: 상단바 두 줄(예배 고르기·▶발표 / 리스트·타일·＋추가·⚙예배 — flex `order` + `.topbar::after` 줄바꿈), 메뉴는 상단바 아래
+>   **고정 시트**(`--menu-top`을 `wireMenu`가 열 때 잰다). 캔버스 줄 칸 나눔 숨김·"4 / 42"가 잘리지 않게.
+> - 손가락 기기 = **`@media (pointer: coarse)`** 안에서만: 단추 44px · 목록 ▲▼◉✕ 40px · 선택 손잡이 22px · 입력칸 16px(사파리 확대 방지) ·
+>   select는 `appearance:none`(웹킷이 높이를 무시) · 아이패드 세로/가로 상단바 줄바꿈 없음 · 목록 300px. 마우스 데스크톱·터치 노트북은 그대로.
+>   화면 높이 `100dvh`(대체 100vh) · 키보드가 입력칸을 가리면 `visualViewport`를 보고 가운데로 · 속성 단추 "⚙ 속성"(⚙ 예배와 구분).
+> - 시험: `tests/editor-mobile.test.js`(소스 가드) · `cloud/test/e2e-mobile.js`(wrangler dev 8787 수동 → 헤드리스 크롬 터치 흉내, 390/360/820/1180 + 데스크톱 1440, 66개).
+>   스테이징에서 발표중 표시만 못 본다 — 브라우저 WebSocket에는 서비스 토큰이 안 실린다(시험 도구 한계, 사람 로그인은 된다).
+
 > ⚠️ **v4.29 (클라우드: 관리자 멤버 관리 화면 · Access 맞추기 스위치 · 멤버 기록)** — 구현 기준(현행). 운영 = **`docs/cloud-cutover.md` 9절**, 설계 = `cloud/README.md` "멤버 관리"
 > - **편집기 ⚙예배 → 👥 멤버 관리**(관리자 · 쓰기 가능일 때만): 목록(이메일·역할·더한 사람·더한 날·마지막 접속) · 더하기(이메일+역할) · 역할 바꾸기 · 빼기 ·
 >   서비스 토큰은 보기 + **등록 빼기**(`remove_service_principal` — 이름으로, Lyra 등록만 · Access 토큰은 따로 · `bot:weekly-bulletin`은 `confirm`에 이름을 그대로 ·

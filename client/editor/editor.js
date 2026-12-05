@@ -3845,7 +3845,12 @@ function wireMenu(btnId, panelId, { closeOnItem = false } = {}) {
     e.stopPropagation();
     const willOpen = panel.hidden;
     closeMenus();
-    if (willOpen) { panel.hidden = false; openMenu = panel; }
+    if (willOpen) {
+      // 휴대폰에선 메뉴가 상단바 아래에 고정된 시트다(CSS) — 상단바가 두 줄이라 높이를 열 때 잰다. 넓은 화면은 이 값을 안 쓴다.
+      const bar = btn.closest(".topbar");
+      if (bar) panel.style.setProperty("--menu-top", `${Math.round(bar.getBoundingClientRect().bottom + 4)}px`);
+      panel.hidden = false; openMenu = panel;
+    }
   };
   // 항목은 나중에 그려지기도 하므로(＋추가의 템플릿 목록) 위임으로 닫는다.
   if (closeOnItem) panel.addEventListener("click", (e) => { if (e.target.closest(".menu-item")) closeMenus(); });
@@ -3860,6 +3865,20 @@ function closeMenusOnOutside(e) {
 }
 document.addEventListener("click", closeMenusOnOutside);
 document.addEventListener("pointerdown", closeMenusOnOutside);
+
+// 화면 키보드가 입력칸을 가리지 않게(터치 기기) — 키보드가 다 올라온 뒤 그 칸이 보이는 영역 밖이면 가운데로 굴린다.
+// 속성 서랍·모달은 스크롤 상자라 scrollIntoView가 그 안에서 움직인다. 캔버스 안 글자 편집은 건드리지 않는다(캔버스가 밀린다).
+document.addEventListener("focusin", (e) => {
+  if (!document.body.classList.contains("touch")) return;
+  const el = e.target;
+  if (!el.matches?.("input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=range]), textarea, [contenteditable=true]") || el.closest("#preview")) return;
+  setTimeout(() => {
+    if (document.activeElement !== el) return;
+    const vv = window.visualViewport, r = el.getBoundingClientRect();
+    const top = vv ? vv.offsetTop : 0, bottom = vv ? vv.offsetTop + vv.height : innerHeight;
+    if (r.bottom > bottom - 8 || r.top < top) el.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, 350);
+});
 
 // 속성 서랍(태블릿·좁은 화면)도 같은 문제 — 배경막이 없어서 바깥을 눌러도 안 닫혔다.
 // 아래 탭으로 화면을 전환하는 휴대폰 모드(data-pane)에서는 탭 상태와 어긋나므로 제외한다.

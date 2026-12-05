@@ -674,3 +674,37 @@ body.touch .slide-row .row-acts button {
 .vl-row .vl-meta { color: var(--muted, #9aa); }
 .vl-row.off { opacity: .55; }
 .vl-row input[type=date] { font-size: 12px; }
+
+/* 👥 멤버 관리 모달(클라우드 · 관리자) */
+.mem-body { display: flex; flex-direction: column; gap: 8px; overflow: auto; min-height: 0; padding-right: 2px; }
+.mem-seats { font-size: 12px; }
+.mem-access { border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px; padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+.mem-access.auto { border-left-color: #2ea043; }
+.mem-access.manual { border-left-color: #e0af68; }
+.mem-access .mem-acc-head { font-size: 13px; }
+.mem-access textarea, .mem-result textarea { width: 100%; min-height: 78px; font: 11px/1.45 ui-monospace, monospace; resize: vertical; }
+.mem-access summary, .mem-result summary { cursor: pointer; color: var(--accent); }
+.mem-access details > :not(summary), .mem-result details > :not(summary) { margin-top: 4px; }
+.mem-access .mem-acc-row, .mem-result .mem-acc-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.mem-drift { display: flex; flex-direction: column; gap: 4px; }
+.mem-drift .mem-chip { display: inline-flex; gap: 6px; align-items: center; }
+.mem-add { display: flex; gap: 8px; align-items: center; }
+.mem-add input { flex: 1; min-width: 0; }
+.mem-result { border: 1px dashed var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+.mem-result.ok { border-color: #2ea043; }
+.mem-result.warn { border-color: #e0af68; }
+.mem-list { display: flex; flex-direction: column; gap: 6px; }
+.mem-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.mem-row .mem-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.mem-row .mem-meta { grid-column: 1 / -1; color: var(--muted); }
+.mem-row select { font-size: 12px; padding: 4px 6px; }
+.mem-row.sp { grid-template-columns: minmax(0, 1fr) auto; }
+.mem-me { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: #0b0e14; font-size: 11px; font-weight: 700; }
+.mem-log-box summary { cursor: pointer; }
+.mem-log { display: flex; flex-direction: column; gap: 3px; font-size: 12px; max-height: 30vh; overflow: auto; }
+.mem-log div { color: var(--muted); }
+.mem-log b { color: var(--fg); font-weight: 600; }
+@media (max-width: 600px) {
+  .mem-add { flex-wrap: wrap; }
+  .mem-add input { flex-basis: 100%; }
+}

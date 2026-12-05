@@ -71,6 +71,7 @@
         <button id="new-service" class="menu-item">＋ 새 예배 순서</button>
         <button id="edit-service" class="menu-item">✎ 이름·날짜 수정</button>
         <button id="dup-service" class="menu-item">⧉ 복제(다른 이름으로)</button>
+        <button id="members-btn" class="menu-item" hidden title="누가 Lyra에 들어오나 — 멤버 더하기·역할·빼기(클라우드 · 관리자)">👥 멤버 관리… <span class="mi-sub">로그인할 사람 · 역할</span></button>
         <button id="diag-btn" class="menu-item">🩺 상태 점검… <span class="mi-sub">콘텐츠 등록 · 외부 프로그램</span></button>
         <button id="del-service" class="menu-item danger">🗑 이 예배 삭제</button>
         <div class="menu-sep"></div>
@@ -418,6 +419,43 @@
       </div>
       <div class="section-title">이 예배의 링크</div>
       <div id="viewlink-list" class="vl-list"><p class="muted ex-note">불러오는 중…</p></div>
+    </div>
+  </div>
+
+  <!-- 👥 멤버 관리(클라우드 · 관리자) — Lyra 멤버 표(역할)를 고친다. Cloudflare Access 로그인 목록은 서버 스위치가 켜져 있으면 같이 바뀌고,
+       꺼져 있으면 이 화면이 "따로 맞추세요"와 붙여 넣을 명령을 보여 준다. 서버가 같은 규칙(관리자만 · 마지막 관리자 · 자기 자신)을 지킨다. -->
+  <div id="members-modal" class="modal-overlay" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <strong>👥 멤버 관리</strong>
+        <span id="mem-seats" class="muted mem-seats"></span>
+        <span class="spacer"></span>
+        <button id="members-close" class="mini">닫기 ✕</button>
+      </div>
+      <div class="mem-body">
+        <p class="muted ex-note">Lyra에 들어오려면 <b>두 곳</b>에 있어야 합니다 — ① Cloudflare Access 로그인 목록(이메일 코드 로그인 · 사진·영상 파일)
+          ② 이 멤버 표(역할: 관리자 · 편집자 · 검토자).</p>
+        <div id="mem-access" class="mem-access"></div>
+        <div class="section-title">멤버 더하기</div>
+        <form id="mem-add" class="mem-add" autocomplete="off">
+          <input id="mem-email" type="email" placeholder="이메일 (예: name@example.org)" required />
+          <select id="mem-role" title="역할">
+            <option value="editor">편집자</option>
+            <option value="reviewer">검토자 (읽기만)</option>
+            <option value="admin">관리자</option>
+          </select>
+          <button id="mem-add-btn" type="submit" class="primary-sm">＋ 더하기</button>
+        </form>
+        <div id="mem-result" class="mem-result" hidden></div>
+        <div class="section-title">멤버 <span id="mem-count" class="muted"></span></div>
+        <div id="mem-list" class="mem-list"><p class="muted ex-note">불러오는 중…</p></div>
+        <div class="section-title">서비스 토큰 <span class="muted">(보기만 — 주보 봇 · 방송실 PC)</span></div>
+        <div id="mem-sp" class="mem-list"></div>
+        <details id="mem-log-box" class="mem-log-box">
+          <summary class="section-title">바꾼 기록</summary>
+          <div id="mem-log" class="mem-log"></div>
+        </details>
+      </div>
     </div>
   </div>
 

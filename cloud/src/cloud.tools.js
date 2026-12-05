@@ -6,6 +6,8 @@ import { register } from "../../core/tools/registry.js";
 import FONTS from "../../data/fonts/fonts.json" with { type: "json" };
 import { ROLES } from "../../core/tools/access.js";
 import { readMcpLog } from "./mcp-guard.js";
+// 멤버 관리(관리자 · 원격 MCP 비노출) — 편집기 "👥 멤버 관리"
+import "./members.tools.js";
 
 // 설치판 content_status는 원본 폴더(data/source/*.json)까지 본다. 클라우드는 **DB가 원본**이라
 // 표의 행 수만 본다(원본 파일 칸은 비운다). 0행이면 아직 이전 도구로 옮기지 않은 것.

@@ -28,6 +28,20 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.29 (클라우드: 관리자 멤버 관리 화면 · Access 맞추기 스위치 · 멤버 기록)** — 구현 기준(현행). 운영 = **`docs/cloud-cutover.md` 9절**, 설계 = `cloud/README.md` "멤버 관리"
+> - **편집기 ⚙예배 → 👥 멤버 관리**(관리자 · 쓰기 가능일 때만): 목록(이메일·역할·더한 사람·더한 날·마지막 접속) · 더하기(이메일+역할) · 역할 바꾸기 · 빼기 ·
+>   서비스 토큰은 읽기만(클라이언트 ID 없음) · 변경 기록. 도구 6개 `cloud/src/members.tools.js`(list/add/set_member_role/remove_member · access_sync_status ·
+>   sync_access_members) = **`min_role: "admin"` + `remote: false`** → 원격 MCP 목록에 없다(mcp_max_role 그대로 editor). 멤버 도구는 `changed`를 방송하지 않는다.
+> - 규칙(`cloud/src/members.js`): 역할 admin/editor/reviewer · 이메일 소문자+형식 · 50명(Access 무료 좌석) · **마지막 관리자 낮추기·빼기 거절** · **자기 자신 역할 바꾸기·빼기 거절**
+>   (자기 보호는 사람(kind user)만 — 그래서 마지막 관리자 시험은 관리자 봇으로 한다). `members.added_by`·`last_seen_at`(날짜가 바뀔 때만 = 멤버당 하루 1행) ·
+>   `members_log`(1,000줄, 100번째마다 정리 · migrate.js members는 새로 들거나 바뀐 행만 `import`).
+> - **Access 맞추기 = 스위치**(`cloud/src/access-sync.js`, 기본 꺼짐): 꺼져 있으면 결과·화면이 할 일 + 붙여 넣을 `cf zero-trust access policies get/update` 명령
+>   (이메일 전체) + 대시보드 순서를 준다. 켜면(`LYRA_ACCESS_SYNC=1` + `CF_ACCOUNT_ID`·`CF_ACCESS_POLICY_ID`·`CF_ACCESS_SYNC_TOKEN`, 선택 `LYRA_ACCESS_KEEP`)
+>   그 정책 하나만 GET → 이메일만 차이 → PUT(읽기 전용 필드만 뺀 나머지 그대로) → 다시 GET 확인. 부르는 사람·KEEP은 빼지 않는다 · decision allow 확인 · 실패해도 Lyra 변경은 남고 명령을 준다.
+>   **토큰(Account · Access: Apps and Policies · Edit)은 정책 하나로 좁혀지지 않는다** — 만들기·운영 Access 변경은 오너 승인 뒤(아직 안 만들었다).
+> - 시험: `bun run test` **188개**(`cloud/test/members.test.js` 20 — 도구 역할·노출은 `_members-probe.js`를 따로 띄운 프로세스에서), `cloud/test/e2e-members.js` 29개
+>   (wrangler dev 8790을 수동 → 가짜 Cloudflare API(`_fake-cf-access.js`, `LYRA_CF_API` — 사용자 문서에 적지 않는다)로 자동 · 헤드리스 크롬). 스테이징 23/23 · 멤버 도구 CPU Worker 0~2ms · DO 0~1ms.
+
 > ⚠️ **v4.28 (클라우드 2단계 ⑤: 공개 보기 링크 · 클라우드 내보내기 제거 · 무료 플랜)** — 구현 기준(현행). 운영 = **`docs/cloud-cutover.md` 8절**
 > - **오너 결정(2026-12-04)**: 클라우드에는 **내보내기 없음**(PDF·이미지·.lyra — 설치판만) · **Workers 무료 플랜 유지**(클라우드 경로의 어떤 요청도
 >   Worker CPU 10ms 이하) · 편집자 로그인 = **이메일 OTP**(계정 전체 IdP로 켜 둠 — 운영 Access 앱은 그대로, 옮기는 날 멤버 이메일만 더한다) ·

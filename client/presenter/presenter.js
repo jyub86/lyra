@@ -416,6 +416,14 @@ function onPresent(msg) {
   applyPresent(msg);
 }
 
+// 같은 브라우저의 편집기가 로그아웃하기 전에 묻는다("여기 발표 화면 열려 있나?"). 로그아웃은 이 브라우저 전체의 로그인 쿠키를
+// 지워 이 창도 서버와 끊긴다(넘기기는 로컬 우선이라 계속되지만 고친 내용·리모컨·아직 안 받은 영상이 안 온다) → 편집기가 미리 알리고 묻는다.
+// 발표 화면에는 로그아웃 단추를 두지 않는다 — 예배 중에 잘못 눌러 로그인이 풀리면 안 된다.
+try {
+  const bc = new BroadcastChannel("lyra-presenter");
+  bc.onmessage = (e) => { if (e.data?.type === "who") bc.postMessage({ type: "here", ask: e.data.ask, tab: CLIENT_ID }); };
+} catch { /* BroadcastChannel이 없는 브라우저 — 편집기는 0으로 본다 */ }
+
 function connectWs() {
   const ws = new WebSocket(wsUrl("/ws?role=presenter"));
   ws.onmessage = (ev) => {

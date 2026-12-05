@@ -80,6 +80,17 @@ a { color: var(--accent); text-decoration: none; }
 .peer-note { margin: 6px 10px 0; padding: 6px 10px; border-radius: 6px; font-size: 12px; background: rgba(224, 165, 38, .12); border: 1px solid #e0a526; color: #f2c15b; }
 .present-btn { background: var(--accent); color: #0b0e14 !important; font-weight: 700; padding: 7px 12px; border-radius: 6px; }
 .present-btn:hover { filter: brightness(1.06); }
+/* 계정(클라우드에서만 — 설치판은 로그인이 없다): 상단바 맨 오른쪽 동그라미(이메일 첫 글자). 누르면 이메일·역할·로그아웃 */
+.account-btn { width: 32px; height: 32px; padding: 0; border-radius: 50%; flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; line-height: 1; }
+.account-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.account-panel { min-width: 248px; max-width: min(320px, calc(100vw - 16px)); padding: 8px; gap: 6px; }
+.acct-who { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 2px 10px 0; }
+.acct-email { font-weight: 700; color: var(--fg); overflow-wrap: anywhere; }
+.acct-role { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.acct-note { font-size: 12px; line-height: 1.5; margin: 2px 10px 4px; }
+.menu-item.acct-logout { justify-content: center; border: 1px solid rgba(247,118,142,.55); color: var(--danger); font-weight: 700; }
+.menu-item.acct-logout:hover { background: rgba(247,118,142,.12); }
 
 .layout { flex: 1; display: grid; grid-template-columns: 280px 1fr 320px; min-height: 0; }
 .col { min-height: 0; min-width: 0; overflow: auto; }
@@ -629,6 +640,9 @@ button:disabled:hover { border-color: var(--line); }
   .topbar .seg { order: 5; }
   .topbar .menu { order: 6; flex: 1 1 0; min-width: 0; }
   .topbar .menu-btn { width: 100%; }
+  /* 계정 동그라미는 1줄 ▶ 발표 옆 — 2줄의 메뉴처럼 늘리지 않는다(메뉴는 다른 메뉴와 같은 고정 시트로 열린다) */
+  .topbar .account-menu { order: 3; flex: 0 0 auto; }
+  .topbar .account-btn { width: 32px; }
   /* 메뉴는 화면에 고정한 시트로 — 상단바 바로 아래(--menu-top은 열 때 wireMenu가 잰다)부터 아래 탭 위까지.
      버튼 오른쪽 끝에 붙이던 예전 위치는 좁은 화면에서 왼쪽이 화면 밖으로 나갔다(＋추가 x=-14px). */
   .menu-panel, .menu-panel.wide {
@@ -762,6 +776,7 @@ body.touch .slide-row .row-acts button {
   .topbar .present-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0 14px; }
   .seg-btn { min-height: 42px; padding: 6px 14px; }   /* + 위아래 테두리 1px = 44 */
   .props-toggle { height: 44px; }
+  .topbar .account-btn { width: 44px; height: 44px; font-size: 16px; }
   .menu-item { min-height: 44px; align-items: center; }
   .menu-panel .set-row { min-height: 40px; }
   .menu-panel .set-row select { min-height: 36px; }

@@ -2826,20 +2826,29 @@ function removeSlides(ids) {
   render();
   return job;
 }
-// 발표에서 숨김/보임 토글(편집기엔 남음). 멀티셀렉이면 선택 전체에 적용.
+// 여러 장 동작의 입구 — 모두 **id 목록**을 받고, 화면을 먼저 바꾼 뒤 도구를 한 번 부른다(실패하면 최신으로 되돌림).
+//   setHidden(ids, hidden) · removeSlides(ids) · setBackgrounds(ids, bg) · reorderTo(newIds) · 같은 요소 고치기는 commitEls(fields).
+//   선택(state.selectedSet)을 어떻게 만들든(⌘/Shift 클릭 · 터치 선택 모드) 이 함수들에 id만 넘기면 된다.
+// 발표에서 숨김/보임 — 이미 그런 장은 안 보낸다. 돌려주는 약속은 서버가 받아 준 뒤 끝난다.
+function setHidden(ids, hidden) {
+  const next = !!hidden;
+  const targets = ids.filter((sid) => { const s = slideById(sid); return s && !!s.hidden !== next; });
+  for (const sid of targets) slideById(sid).hidden = next ? 1 : 0;
+  const job = !targets.length ? Promise.resolve() : sendWrite(next ? "숨기기" : "보이기", async () => {
+    const sent = snapshotSlides(targets);
+    const r = await callTool("set_slide_hidden", { slide_ids: targets, hidden: next, base_revs: revsOf(targets) });
+    await settleWrite(r.revs, sent);
+  });
+  render();   // 요청을 먼저 보내고 그린다(queueWrite)
+  return job;
+}
+// 목록의 ◉ — 그 장의 반대로. 멀티셀렉이면 선택 전체에 적용.
 function toggleHidden(id) {
   const targetIds = state.selectedSet.has(id) && state.selectedSet.size > 1 ? [...state.selectedSet] : [id];
   const cur = slideById(id);
   if (!cur) return Promise.resolve();
   const next = !cur.hidden;
-  const ids = targetIds.filter((sid) => { const s = slideById(sid); return s && !!s.hidden !== next; });   // 이미 그런 장은 안 보낸다
-  for (const sid of ids) slideById(sid).hidden = next ? 1 : 0;
-  const job = !ids.length ? Promise.resolve() : sendWrite(next ? "숨기기" : "보이기", async () => {
-    const sent = snapshotSlides(ids);
-    const r = await callTool("set_slide_hidden", { slide_ids: ids, hidden: next, base_revs: revsOf(ids) });
-    await settleWrite(r.revs, sent);
-  });
-  render();   // 요청을 먼저 보내고 그린다(queueWrite)
+  const job = setHidden(targetIds, next);
   toast(next ? `${targetIds.length}개 숨김(발표에서 건너뜀)` : `${targetIds.length}개 다시 보임`);
   return job;
 }

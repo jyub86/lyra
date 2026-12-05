@@ -47,6 +47,8 @@
 > - **편집기 = 낙관적 쓰기**: 화면을 먼저 바꾸고(요소 고치기·서식 복사는 서버와 **같은** `core/lib/element-match.js`의 `patchElements`·`copyStyleElements`) →
 >   `queueWrite`(한 줄로 세움 · 비어 있으면 그 자리에서 보냄) → `settleWrite`가 결과 revs로 rev만 맞춘다(보낸 rev + 1이 아니면 그 사이 남도 고친 것 → 그 장만 `get_slides`).
 >   **쓰기 뒤 get_service 없음.** 실패: CONFLICT = 몇 장·몇 번째인지 배너 + 최신으로, 그 밖 = 토스트 + 최신으로. 내 쓰기가 가는 중이면 남의 알림은 미뤘다가 반영.
+>   **여러 장 동작의 입구는 id 목록을 받는다**: `setHidden(ids, hidden)` · `removeSlides(ids)` · `setBackgrounds(ids, bg)` · `reorderTo(newIds)` (같은 요소 고치기 = `commitEls(fields)`).
+>   선택을 어떻게 만들든(⌘/Shift 클릭 · 터치 선택) id만 넘기면 된다 — 도구를 직접 장마다 부르지 말 것.
 > - **실행 취소**: `history.observe(slides, mineIds)` — 쓰기 결과의 revs가 "이 탭이 쓴 장"이다. 클라우드는 `updated_by`가 로그인 이메일이라(같은 사람의 다른 탭도 같다)
 >   예전 판정으로는 **내용 고치기(숨기기·색·서식 복사·배경) 실행 취소가 클라우드에서 안 됐다** — 이것도 같이 고쳐졌다. 바뀐 장만 받아 왔을 때 `rebase(slides, ids, reordered)`.
 > - 실측(`cloud/test/e2e-bulk.js` — 합성 185장 · 편집기 A·B + 발표 화면 · 크롬 지연 100ms 흉내): 숨기기 50장 A 요청 51→1 · A 화면 5.6초→42ms · B 5.7초→0.46초 ·
@@ -54,7 +56,7 @@
 >   스테이징(무료 플랜): 숨기기 50장 예전 방식 51요청 3.8초 → 1요청 77~139ms, 묶음 도구 Worker CPU 0~2ms · DO 0~5ms.
 > - 남은 것: 장 **더하기**·예배 정보 바꾸기는 다른 화면이 여전히 전체를 다시 읽는다(목록 없는 알림) · 장을 더한 뒤의 실행 취소·다시 실행은 최신으로 다시 읽는다 ·
 >   여러 장 한 번에 고치기는 요청 2번(`set_slide_elements` + `update_elements`) · B·발표 화면은 알림 모으기 150ms + 한 번 왕복.
-> - 시험: `bun run test` **214개**(`tests/bulk.test.js` 21 — 묶음·충돌 목록·원자성·역할·순서 알림·여러 장 넣기·되살리기·서버/편집기 같은 결과·live-sync·실행 취소),
+> - 시험: `bun run test` **218개**(`tests/bulk.test.js` 21 — 묶음·충돌 목록·원자성·역할·순서 알림·여러 장 넣기·되살리기·서버/편집기 같은 결과·live-sync·실행 취소),
 >   `cloud/test/e2e-bulk.js`(dev:write를 띄운 뒤 — 27개 · `--latency=100 --json=<파일>`로 표를 뽑는다, 크롬 배경 창 늦추기를 꺼야 B·P 시각이 고르다).
 
 > ⚠️ **v4.30 (휴대폰·아이패드 편집기)** — 구현 기준(현행). 2026-12-05 "휴대폰에서 예배 탭이 안 눌린다"

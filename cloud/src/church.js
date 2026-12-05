@@ -5,7 +5,7 @@
 // 운영은 아직 읽기 전용(LYRA_READONLY="1"): 쓰기 도구는 Registry의 execute()가 READONLY로 거절한다.
 // 이전 도구의 적재(/_migrate/*)는 도구가 아니라 SQL로 바로 쓰므로 읽기 전용과 무관하다.
 // 2단계: 미디어 표·업로드(uploads.js), media 표 채우기 알람(media-scan.js), 공개 보기 링크(view-links.js).
-// 내보내기(PDF·이미지·.lyra)는 클라우드에 없다(오너 결정 2026-12-04 — 설치판에서만).
+// 내보내기(PDF·이미지·.lyra)는 클라우드에 없다(오너 결정 2026-12-04 — 설치판에서만). .lyra·예배 파일 가져오기도 없다(2026-12-05).
 import { DurableObject } from "cloudflare:workers";
 import { setRuntime } from "../../core/runtime/index.js";
 import { createEventBus } from "../../core/runtime/events.js";
@@ -32,7 +32,7 @@ export class Church extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.db = createDoDb(ctx.storage);
-    // uploads/ 에 쓰면(upload_media · import_service의 base64 첨부) media 표에도 남긴다.
+    // uploads/ 에 쓰면(upload_media 등 서버 안에서 올리는 도구) media 표에도 남긴다.
     this.storage = createR2Storage(env.MEDIA, { onPut: (key, info) => this.recordMedia(key, info) });
     this.events = createEventBus();
     this.readonly = readonlyFrom(env.LYRA_READONLY ?? "1");
@@ -198,12 +198,15 @@ export class Church extends DurableObject {
     if (p.startsWith("/api/export/")) {
       return json({ error: "클라우드에는 내보내기(PDF·이미지·.lyra)가 없습니다 — 설치판에서 하세요. 보여 줄 때는 보기 링크를 쓰세요.", code: "NOT_FOUND" }, 404);
     }
+    if (p === "/api/import-service") {
+      return json({ error: "클라우드에서는 예배 파일(.lyra·예전 JSON)을 가져오지 않습니다 — 설치판에서 하세요.", code: "NOT_FOUND" }, 404);
+    }
     if (p.startsWith("/api/")) {
       const origin = request.headers.get("x-lyra-client") || null;
       const res = await handleToolRoute(request, url, () => this.ctx_(actor, origin, { publicOrigin: url.origin, identity }));
       if (res) return res;
-      // 설치판의 멀티파트 특례(/api/upload · /api/import · /api/import-service · /api/bible-refs/extract)는 클라우드에 없다 —
-      // 편집기가 브라우저에서 한다(바로 올리기 · pdf.js).
+      // 설치판의 멀티파트 특례(/api/upload · /api/import · /api/bible-refs/extract)는 클라우드에 없다 —
+      // 편집기가 브라우저에서 한다(바로 올리기 · pdf.js). /api/import-service(.lyra 가져오기)는 위에서 이유와 함께 404.
       return json({ error: "클라우드에서는 편집기가 브라우저에서 처리합니다(새로 고침 후 다시 해 보세요)", code: "CLIENT_SIDE" }, 501);
     }
     return json({ error: "not found" }, 404);

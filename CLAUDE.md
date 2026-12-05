@@ -35,6 +35,11 @@
 > - **내보내기 제거**: `cloud/src/exports-do.js`·`exports-worker.js`·`zip-stream.js`·Browser Run 바인딩 삭제, DO `/api/export/*` = 404(이유 문장),
 >   편집기 내보내기 메뉴는 클라우드에서 숨김. `export_service_package`는 **`core/tools/package-local.tools.js`(설치판 전용)** 로 옮기고 `package.tools.js` 삭제
 >   (Registry 중립 목록에서 뺐다 — 클라우드 HTTP로 부를 수 있던 구멍). `get_download_link` = 미디어 하나만. `export_service`(JSON)는 남긴다(받기·가져오기).
+> - **.lyra 가져오기도 제거(오너 결정 2026-12-05)**: 클라우드 편집기의 📥 가져오기(브라우저가 .lyra·예전 JSON을 풀어 첨부를 올리던 `importServiceCloud`)·
+>   `/vendor/fflate.js`를 없애고 ⚙예배의 "파일" 칸을 이름표(`#menu-file-label`)째 감춘다. DO `/api/import-service` = 404(이유 문장).
+>   `import_service`는 **남긴다**(스냅샷 되살리기 · 설치판 .lyra·☁ 받기가 쓴다) — `url_map`(클라우드 .lyra 전용)을 빼고, **클라우드(`ctx.local=false`)에서는
+>   첨부(base64)가 든 페이로드를 `INVALID_INPUT`으로 거절**한다. 설치판의 .lyra 만들기·가져오기는 그대로(방송실 PC는 USB로 옮긴 .lyra를 받는다).
+>   시험: `bun run test` 169개(`tests/import.test.js` — 클라우드 거절 · 설치판 .lyra 왕복), `e2e-write.js` 29 · `e2e-editor.js` 17.
 > - **공개 보기 링크 `/v/<토큰>`**(`cloud/src/view-links.js`): 토큰 32바이트 base64url(43자) · DO `view_links`에 **sha256만**(+끝 4자 힌트) ·
 >   보이는 장만(id·background·elements·transition + 제목·날짜·테마 — 이메일·rev 없음) · 미디어 허용 목록 = 보이는 장의 `collectAssetUrls`
 >   (`/v/<토큰>/m/<sha256>.<ext>`) · DO 60초 캐시(`changed`·고치기·취소에 비움) · 기본 만료 = 예배일 + 14일(KST 그날 끝, 지났으면 오늘 + 14, **최대 365일** —

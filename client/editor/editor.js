@@ -2850,20 +2850,19 @@ async function exportPdf() {
   } finally { hideBusy(); }
 }
 
+// 예배 파일(.lyra 패키지 · 예전 JSON) 가져오기 — 설치판 전용. 클라우드에는 없다(오너 결정 2026-12-05 — 메뉴도 감춘다).
+// 방송실 PC 같은 설치판은 USB로 옮긴 .lyra를 여기로 받는다.
 async function importService(file) {
+  if (await isCloud()) { toast("클라우드에서는 예배 파일(.lyra)을 가져오지 않습니다 — 설치판에서 하세요"); return; }
   // 파일을 멀티파트로 그대로 전송(큰 파일도 클라이언트에서 파싱/재직렬화하지 않음).
   const mb = (file.size / 1048576).toFixed(0);
   showBusy("예배 순서 가져오는 중…", `${file.name} · ${mb}MB`);
   try {
-    let body;
-    if (await isCloud()) body = await importServiceCloud(file);
-    else {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("/api/import-service", { method: "POST", body: fd });
-      body = await res.json();
-      if (!res.ok) throw new Error(body.error || "가져오기 실패");
-    }
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch("/api/import-service", { method: "POST", body: fd });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || "가져오기 실패");
     await loadServices(body.service_id);
     hideBusy();
     // 첨부가 어떻게 처리됐는지 알려준다 — "참조만" 패키지를 받았을 때 무엇이 빠졌는지 알아야 한다.
@@ -2878,58 +2877,6 @@ async function importService(file) {
         `보낸 쪽에서 첨부까지 담아 다시 내보내거나, 해당 배경을 직접 지정해 주세요.`);
     }
   } catch (e) { hideBusy(); alert("가져오기 실패: " + e.message); }
-}
-
-// 클라우드 가져오기: 브라우저가 .lyra(zip)·예전 JSON을 풀어 첨부를 R2에 바로 올리고(같은 파일은 건너뛴다),
-// 옛 주소 → 새 주소(url_map)를 import_service에 넘긴다. 서버(DO)는 바이트를 보지 않는다.
-// 첨부가 없는 "참조만" 패키지라도 sha256이 적혀 있고 같은 파일이 이미 올라가 있으면 그걸 쓴다.
-async function importServiceCloud(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let payload, entries = {};
-  if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
-    const { unzipSync } = await import("/vendor/fflate.js");
-    entries = unzipSync(bytes);
-    if (!entries["service.json"]) throw new Error(".lyra 안에 service.json이 없습니다");
-    payload = JSON.parse(new TextDecoder().decode(entries["service.json"]));
-  } else {
-    try { payload = JSON.parse(new TextDecoder().decode(bytes)); }
-    catch { throw new Error("패키지를 읽지 못했습니다(.lyra 또는 예배 JSON이 아닙니다)"); }
-  }
-  const name = (url) => decodeURIComponent(String(url).split(/[?#]/)[0].split("/").pop() || "");
-  const data = {};   // 옛 url → 바이트
-  for (const a of payload.assets || []) {
-    if (a?.url && a?.data_base64) data[a.url] = Uint8Array.from(atob(a.data_base64), (c) => c.charCodeAt(0));
-  }
-  const refs = payload.asset_refs?.length ? payload.asset_refs : Object.keys(data).map((url) => ({ url }));
-  const url_map = {};
-  let restored = 0, reused = 0;
-  const missing = [];
-  let i = 0;
-  for (const r of refs) {
-    i++;
-    const n = name(r.url);
-    const raw = data[r.url] || entries[`assets/${n}`];
-    if (raw) {
-      const f = new File([raw], n, { type: "" });
-      const up = await uploadFile(f, { checkVideo: false, onProgress: uploadProgress(`첨부 ${i}/${refs.length}`) });
-      if (up.url !== r.url) url_map[r.url] = up.url;
-      up.already ? reused++ : restored++;
-      continue;
-    }
-    // 첨부가 없다 — 이미 같은 파일이 클라우드에 있나(내용 주소라 sha256으로 바로 안다).
-    const ext = (/\.([a-z0-9]{1,10})$/i.exec(n)?.[1] || "").toLowerCase();
-    const candidates = [r.url, r.sha256 && ext ? `/uploads/${r.sha256}.${ext}` : null].filter(Boolean);
-    let found = null;
-    for (const c of candidates) {
-      if (/^\/uploads\/[0-9a-f]{64}\.[a-z0-9]{1,10}$/.test(c) && (await fetch(c, { method: "HEAD" })).ok) { found = c; break; }
-    }
-    if (found) { if (found !== r.url) url_map[r.url] = found; reused++; }
-    else missing.push(r.url);
-  }
-  payload.assets = [];
-  setBusySub("예배 만드는 중");
-  const svc = await callTool("import_service", { payload, url_map });
-  return { ...svc, restored, reused, missing };
 }
 
 // ---- busy overlay: spinner + message + live elapsed time ----
@@ -4111,8 +4058,9 @@ function applyCloudUi(w = {}) {
   state.cloud = true;
   state.role = w.role || null;
   document.body.classList.add("cloud");
-  // 설치판 전용 + 클라우드에 없는 것(내보내기 — 오너 결정: PDF·이미지·.lyra는 설치판에서만)
-  for (const id of ["library-btn", "diag-btn", "export-btn"]) { const b = $(id); if (b) b.hidden = true; }
+  // 설치판 전용 + 클라우드에 없는 것(내보내기·.lyra 가져오기 — 오너 결정: 예배 파일은 설치판에서만).
+  // "파일" 칸은 내보내기·가져오기·☁ 받기(설치판 전용)뿐이라 이름표까지 감춘다.
+  for (const id of ["library-btn", "diag-btn", "export-btn", "import-btn", "menu-file-label"]) { const b = $(id); if (b) b.hidden = true; }
   // 보기 링크는 편집자·관리자만(서버도 같은 규칙 — create_view_link min_role editor). 읽기 전용(옮기기 전)이면 만들 수 없으니 감춘다.
   const vl = $("viewlink-btn");
   if (vl) vl.hidden = !["editor", "admin"].includes(state.role) || !!w.readonly;

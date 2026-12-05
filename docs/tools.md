@@ -196,13 +196,12 @@ _(입력 없음)_
 
 ### `import_service` — 예배 JSON 가져오기  _(추가)_
 
-공유용 JSON(worship-service/v2)을 받아 새 예배 순서로 가져온다.
+공유용 JSON(worship-service/v2)을 받아 새 예배 순서로 가져온다. get_service_snapshots의 payload를 넘기면 그 시점의 예배가 새 예배로 되살아난다. 첨부(assets base64)가 든 예배 파일은 설치판에서만 받는다 — 클라우드에는 .lyra·예배 파일 가져오기가 없고, 이미 올라간 /uploads 주소를 그대로 쓴다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `payload` | object | ✔ |  | worship-service/v2 객체 |
 | `title` | string |  |  | 가져올 제목(생략 시 payload 제목 사용) |
-| `url_map` | object |  |  | 첨부 주소 바꾸기 {예전 url: 새 url} — 첨부를 따로 올린 뒤 가져올 때(클라우드 편집기의 .lyra 가져오기) |
 
 ## 슬라이드(Slide)
 

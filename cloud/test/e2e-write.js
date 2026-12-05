@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// 2단계 ② 쓰기 경로(편집기 업로드·가져오기)와 "클라우드에 내보내기 없음"을 로컬 wrangler dev에서 한 번에 확인한다.
+// 2단계 ② 쓰기 경로(편집기 업로드·PDF 가져오기)와 "클라우드에 내보내기·.lyra 가져오기 없음"을 로컬 wrangler dev에서 한 번에 확인한다.
 //   cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write       # 읽기 전용 끔 + relay 업로드
 //   bun run cloud/migrate/migrate.js members --url http://127.0.0.1:8787 --state <작업 폴더> --file cloud/test/dev-members.json
 //   bun run cloud/test/e2e-write.js [http://127.0.0.1:8787] [--big]
@@ -111,17 +111,22 @@ check("내보내기 도구가 목록에 없다", names.length > 0 && !names.some
 const inner = await fetch(`${BASE}/api/_export/pdf-token`, { method: "POST", headers: { "content-type": "application/json", ...as(ED), "x-lyra-internal": "1" }, body: JSON.stringify({ service_id: S }) });
 check("내부 경로(/api/_*)는 밖에서 못 부른다", inner.status === 404 || inner.status === 403, String(inner.status));
 
-// ── 6. 가져오기(편집기와 같은 길: 첨부는 올리고 url_map으로) — 원본은 export_service(JSON) ─────────────
+// ── 6. 예배 파일 가져오기는 없다(오너 결정 2026-12-05) — export_service(JSON)와 스냅샷 되살리기는 남는다 ──────
 const exj = await api(ED, "export_service", { service_id: S, assets: false });
 const sj = exj.body;
 check("export_service(JSON, 첨부 없이)는 그대로(비상 사본 받기가 쓴다)", exj.status === 200 && sj.format === "worship-service/v2" && sj.slides?.length === 3, `${sj.slides?.length}장`);
-const old = "/uploads/01OLDULIDNAME.mp4";
-const payload = { ...sj, title: "가져온 합성", slides: sj.slides.map((s) => ({ ...s, background: s.background?.type === "video" ? { ...s.background, url: old } : s.background })) };
-const vbytes = new Uint8Array(await (await fetch(BASE + uv.url, { headers: as(ED) })).arrayBuffer());
-const re = await upload(ED, "01OLDULIDNAME.mp4", vbytes);
-const im = await api(ED, "import_service", { payload, url_map: { [old]: re.url } });
+const im = await api(ED, "import_service", { payload: { ...sj, title: "되살린 합성" } });
 const got = await api(ED, "get_service", { service_id: im.body.service_id });
-check("import_service + url_map(이미 있는 파일 → already)", re.already === true && got.body.slides?.[2]?.background?.url === uv.url, `${got.body.slides?.length}장`);
+check("import_service(첨부 없는 JSON — 스냅샷 되살리기) → 같은 주소 그대로", im.status === 200 && got.body.slides?.[2]?.background?.url === uv.url, `${got.body.slides?.length}장`);
+const vbytes = new Uint8Array(await (await fetch(BASE + uv.url, { headers: as(ED) })).arrayBuffer());
+const bundled = { ...sj, assets: [{ url: "/uploads/01OLDULIDNAME.mp4", data_base64: Buffer.from(vbytes.subarray(0, 4096)).toString("base64") }] };
+const imb = await api(ED, "import_service", { payload: bundled });
+check("import_service(첨부가 든 예배 파일) = 400 · 설치판 안내", imb.status === 400 && imb.body.code === "INVALID_INPUT" && /설치판/.test(imb.body.error || ""), `${imb.status} ${imb.body.code}`);
+const imr = await fetch(`${BASE}/api/import-service`, { method: "POST", headers: as(ED), body: new FormData() });
+const imrb = await imr.json().catch(() => ({}));
+check("/api/import-service(.lyra 가져오기) = 404 + 이유", imr.status === 404 && /가져오지 않습니다/.test(imrb.error || ""), String(imr.status));
+const vend = await fetch(`${BASE}/vendor/fflate.js`, { headers: as(ED) });
+check("/vendor/fflate.js(.lyra 풀기) 없음", vend.status === 404, String(vend.status));
 
 // ── 7. 큰 파일(멀티파트) ────────────────────────────────────────────────────────
 if (BIG) {

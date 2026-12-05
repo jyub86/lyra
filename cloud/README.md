@@ -11,6 +11,7 @@
 ```
 
 - **클라우드에는 내보내기가 없다**(오너 결정 2026-12-04): PDF·이미지·`.lyra` 내보내기는 설치판에서만. 보여 줄 때는 공개 보기 링크.
+  `.lyra`·예전 JSON **가져오기도 없다**(오너 결정 2026-12-05) — 설치판(방송실 PC 등)은 그대로 `.lyra`를 만들고 받는다.
 - **Workers 무료 플랜**에 맞춘다: 클라우드 경로의 어떤 요청도 Worker CPU 10ms를 넘지 않는다(아래 스테이징 실측).
 
 - **읽기 전용**(`LYRA_READONLY="1"`): 쓰기 도구는 Registry의 `execute()`가 `READONLY`로 거절한다. 발표 넘기기(`present_*`)만 된다.
@@ -47,8 +48,8 @@
 | `scripts/deploy-config.js` | 주소를 넣은 배포 설정(`.wrangler.deploy.jsonc`, git 제외) |
 | `test/*.test.js` | 단위 시험(루트 `bun run test`에 같이 돈다) |
 | `test/e2e-local.js` | 1단계 완료 기준 52개 — `wrangler dev`(읽기 전용)에 대고(성경 본문·4바이트 미디어 2개는 실데이터 사본이 있어야 통과) |
-| `test/e2e-write.js` | 2단계 쓰기 경로 26개 — `bun run dev:write`에 대고(합성 데이터 · 내보내기 경로가 404인지 포함) |
-| `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기 메뉴 없음·보기 링크(만들기·새 브라우저로 보기·넘기기·취소·검토자) 17개 |
+| `test/e2e-write.js` | 2단계 쓰기 경로 29개 — `bun run dev:write`에 대고(합성 데이터 · 내보내기·`.lyra` 가져오기 경로가 없는지 포함) |
+| `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기·`.lyra` 가져오기 메뉴 없음·보기 링크(만들기·새 브라우저로 보기·넘기기·취소·검토자) 17개 |
 | `test/e2e-mcp.js` | 원격 MCP 쓰기 35개 — 역할별 목록(보기 링크 도구는 편집자만)·봇·업로드·`build_weekly_service`·내려받기 링크·보기 링크·로그·한도(합성 데이터) |
 | `test/e2e-view.js` | 공개 보기 링크 48개 — `wrangler dev`를 스스로 띄워(포트 8789) 로그인 없이 열기·숨긴 장·미디어 허용 목록·취소·만료·하루 상한·역할·헤더 |
 | `test/e2e-cutover.js` | 옮기는 날·되돌리기 18개 — wrangler dev를 읽기 전용 → 쓰기 가능으로 스스로 띄워 sync·verify·설치판 읽기 전용·이번 주 받기·rollback(합성 데이터) |
@@ -164,7 +165,7 @@ DO는 판단·기록만 한다. 편집기는 `whoami.local`로 클라우드인�
 | PPT(.pptx) | LibreOffice | "PowerPoint에서 PDF로 저장해서" 안내(설치판에서는 그대로) |
 | 주보 성구 추출 | Node pdf.js + poppler | 브라우저 pdf.js — **같은 규칙 파일**(`core/lib/pdf-refs-core.js`, `client/shared`에 생성 사본) |
 | PDF·이미지·.lyra 내보내기 | 됨 | **없다**(오너 결정 2026-12-04) — 메뉴·`/api/export/*`(404)·MCP 도구 모두 없다. 보여 줄 때는 **공개 보기 링크**, 파일이 필요하면 설치판("이번 주 예배 받기" 사본)에서 |
-| .lyra·예전 JSON 가져오기 | 서버가 푼다 | 브라우저가 풀어 첨부를 올리고(같은 파일은 건너뜀) `import_service(url_map)` |
+| .lyra·예전 JSON 가져오기 | 서버가 푼다(`/api/import-service`) | **없다**(오너 결정 2026-12-05) — 메뉴(⚙예배의 "파일" 칸째)를 감추고 `/api/import-service` = 404(이유). `import_service`는 남는다(스냅샷 되살리기) — 첨부(base64)가 든 페이로드는 거절 |
 | 루프 영상 굽기 · PPT 라이브러리 · 상태 점검 · 업데이트 | 됨 | 설치판 전용(메뉴를 감추거나 누르면 이유를 말한다) |
 
 **올리기 주소 두 가지**(`src/uploads.js` — 클라이언트 코드는 같다):
@@ -322,7 +323,10 @@ Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략
   전체 하루 `LYRA_VIEW_DAILY_TOTAL`(30,000). 도구 4개는 `min_role: "editor"`(`core/tools/registry.js` — 역할 검사 한 곳에서, MCP 목록에서도 빠진다).
   나중에 발표 따라가기(live-follow)를 붙일 자리: 뷰어가 `/data`를 다시 읽는 구조 + 발표 상태는 DO에 있다(지금은 각자 넘긴다).
 - **내보내기 없음**: `/api/export/*` = 404, `export_service_package`는 설치판 전용(`core/tools/package-local.tools.js`), Browser Run 바인딩 없음.
-  `export_service`(JSON)는 남는다 — 설치판 "이번 주 예배 받기"와 클라우드 가져오기 흐름이 쓴다.
+  `export_service`(JSON)는 남는다 — 설치판 "이번 주 예배 받기"가 쓴다.
+- **`.lyra` 가져오기 없음**(오너 결정 2026-12-05): 편집기의 📥 가져오기(브라우저가 `.lyra`·예전 JSON을 풀어 첨부를 올리던 길)와 `/vendor/fflate.js`를 뺐다.
+  DO `/api/import-service` = 404(이유 문장). `import_service`는 남긴다 — 예배 스냅샷 되살리기(`get_service_snapshots` → `import_service`)와
+  설치판(`.lyra`·☁ 받기)이 쓴다. `url_map`(클라우드 `.lyra` 전용)은 없앴고, 클라우드에서는 **첨부(base64)가 든 페이로드를 `INVALID_INPUT`으로 거절**한다.
 - **편집 · 「발표 준비」(오프라인 캐시, 3단계)는 편집자 이상만**. 검토자 역할은 남겨 두었다(방송실 PC 토큰·MCP 읽기 전용 연결 — 존폐는 오너가 정한다).
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)

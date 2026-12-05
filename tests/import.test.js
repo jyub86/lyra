@@ -57,17 +57,53 @@ test("add_image_slides: 이미 올린 주소들 → 이미지 슬라이드(impor
   }
 });
 
-test("import_service url_map: 받은 쪽에서 새로 올린 주소로 바꿔 넣는다(첨부 바이트는 도구를 지나지 않는다)", async () => {
+// 클라우드에는 예배 파일(.lyra·예전 JSON) 가져오기가 없다(오너 결정 2026-12-05). import_service는 남는다 —
+// 스냅샷 되살리기(get_service_snapshots → import_service)와 설치판의 .lyra·☁ 받기가 쓴다.
+test("import_service: 클라우드(local=false)는 첨부가 든 페이로드를 거절 · 첨부 없는 페이로드는 받는다 · 설치판은 첨부 복원", async () => {
   const { service_id } = await call("create_service", { title: "원본", date: "2030-01-08", worship_part: "1부" });
-  const old = "/uploads/01OLDNAME.mp4", fresh = "/uploads/" + "c".repeat(64) + ".mp4";
-  await call("add_slide", { service_id, background: { type: "video", url: old }, elements: [{ type: "image", url: old, x: 0, y: 0, w: 1, h: 1 }] });
-  const payload = await call("export_service", { service_id, assets: false });
-  const r = await call("import_service", { payload, url_map: { [old]: fresh } });
-  const got = await call("get_service", { service_id: r.service_id });
-  expect(got.slides[0].background.url).toBe(fresh);
-  expect(got.slides[0].elements[0].url).toBe(fresh);
-  const e = await call("import_service", { payload, url_map: { [old]: "https://elsewhere/x.mp4" } }).catch((x) => x);
+  await call("add_slide", { service_id, elements: [{ type: "image", url: "/uploads/01OLDNAME.png", x: 0, y: 0, w: 1, h: 1 }] });
+  const bare = await call("export_service", { service_id, assets: false });
+  const bundled = { ...bare, assets: [{ url: "/uploads/01OLDNAME.png", data_base64: btoa(String.fromCharCode(...PNG)) }] };
+  const cloud = (args) => reg.execute("import_service", args,
+    { ...reg.makeCtx({ origin: "t" }), local: false, actor: { kind: "user", id: "ed@example.org", role: "editor", via: "http" } });
+
+  const e = await cloud({ payload: bundled }).catch((x) => x);
   expect(e.code).toBe("INVALID_INPUT");
+  expect(e.message).toContain("설치판");
+  const ok = await cloud({ payload: bare, title: "되살림" });
+  const got = await call("get_service", { service_id: ok.service_id });
+  expect(got.slides[0].elements[0].url).toBe("/uploads/01OLDNAME.png");   // 주소 그대로(이미 올라간 미디어)
+  // 예전 url_map(클라우드 편집기의 .lyra 가져오기용)은 없앴다 — 줘도 주소를 바꾸지 않는다.
+  expect(reg.get("import_service").input_schema.properties.url_map).toBeUndefined();
+
+  // 설치판은 예전처럼 첨부를 복원한다(USB로 옮긴 .lyra · 예전 JSON).
+  const local = await call("import_service", { payload: bundled });
+  const back = await call("get_service", { service_id: local.service_id });
+  const url = back.slides[0].elements[0].url;
+  expect(url).not.toBe("/uploads/01OLDNAME.png");
+  expect((await rt.storage.get(url.slice(1))).size).toBe(PNG.length);
+});
+
+// 설치판의 .lyra는 그대로다 — 방송실 PC(윈도우)는 USB로 옮긴 .lyra를 편집기 "📥 가져오기"(POST /api/import-service)로 받는다.
+test("설치판 .lyra: export_service_package → (다른 PC) POST /api/import-service → 첨부 복원 · 같은 주소", async () => {
+  const { handleApi } = await import("../adapters/http.js");
+  const { service_id } = await call("create_service", { title: "USB로 옮길 예배", date: "2030-01-09", worship_part: "1부" });
+  const { url } = await call("upload_media", { filename: "bg.png", data_base64: btoa(String.fromCharCode(...PNG)) });
+  await call("add_slide", { service_id, background: { type: "image", url } });
+  const pkg = await call("export_service_package", { service_id });
+  expect(pkg.assets).toBe(1);
+  const bytes = await (await rt.storage.get(pkg.key)).bytes();
+  await rt.storage.delete(url.slice(1));   // 받는 PC에는 그 파일이 없다
+  const fd = new FormData();
+  fd.append("file", new File([bytes], pkg.filename));
+  const u = new URL("http://x/api/import-service");
+  const res = await handleApi(new Request(u, { method: "POST", body: fd }), u);
+  const body = await res.json();
+  expect(res.status).toBe(200);
+  expect(body.restored).toBe(1);
+  const got = await call("get_service", { service_id: body.service_id });
+  expect(got.slides[0].background.url).toBe(url);
+  expect((await rt.storage.get(url.slice(1))).size).toBe(PNG.length);
 });
 
 test("saveUpload: 내용 주소 저장소(클라우드)면 이름 = sha256 · 같은 파일은 한 번만 쓴다", async () => {

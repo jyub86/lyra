@@ -8,7 +8,7 @@ import { actorLabel, actorKey } from "./access.js";
 // 예배 정보 쓰기의 기준 버전(services.rev). 주면 그 버전일 때만 고친다(아니면 CONFLICT).
 const BASE_REV = { type: "integer", description: "내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함" };
 import { saveUpload, assetKey } from "../lib/uploads.js";
-import { collectAssetUrls, remapAssets, remapTracks, isAssetUrl } from "../lib/asset-refs.js";
+import { collectAssetUrls, remapAssets, remapTracks } from "../lib/asset-refs.js";
 
 const SHARE_FORMAT = "worship-service/v2";
 const baseName = (u) => String(u || "").split("/").pop();
@@ -321,29 +321,29 @@ register({
   name: "import_service",
   title: "예배 JSON 가져오기",
   access: "add",
-  description: "공유용 JSON(worship-service/v2)을 받아 새 예배 순서로 가져온다.",
+  description: "공유용 JSON(worship-service/v2)을 받아 새 예배 순서로 가져온다. get_service_snapshots의 payload를 넘기면 " +
+    "그 시점의 예배가 새 예배로 되살아난다. 첨부(assets base64)가 든 예배 파일은 설치판에서만 받는다 — 클라우드에는 " +
+    ".lyra·예배 파일 가져오기가 없고, 이미 올라간 /uploads 주소를 그대로 쓴다.",
   input_schema: {
     type: "object",
     properties: {
       payload: { type: "object", description: "worship-service/v2 객체" },
       title: { type: "string", description: "가져올 제목(생략 시 payload 제목 사용)" },
-      url_map: {
-        type: "object", additionalProperties: { type: "string" },
-        description: "첨부 주소 바꾸기 {예전 url: 새 url} — 첨부를 따로 올린 뒤 가져올 때(클라우드 편집기의 .lyra 가져오기)",
-      },
     },
     required: ["payload"],
   },
-  handler: async ({ payload, title, url_map }, { db, storage, actor }) => {
+  handler: async ({ payload, title }, { db, storage, actor, local }) => {
     if (!payload || payload.format !== SHARE_FORMAT) {
       throw new Error(`unsupported format: ${payload?.format} (expected ${SHARE_FORMAT})`);
     }
+    // 클라우드에는 예배 파일(.lyra·예전 JSON) 가져오기가 없다(오너 결정 2026-12-05) — 첨부를 품은 페이로드는 거절한다.
+    // 첨부 없는 페이로드(스냅샷 되살리기 등)는 그대로 받는다. 설치판은 예전처럼 첨부를 복원한다(USB로 옮긴 .lyra).
+    if (!local && (payload.assets || []).some((a) => a?.data_base64)) {
+      throw Object.assign(new Error("클라우드에서는 첨부가 든 예배 파일(.lyra·예전 JSON)을 가져오지 않습니다 — 설치판에서 가져오세요. " +
+        "첨부 없는 예배 JSON(예: get_service_snapshots의 payload)은 가져올 수 있습니다."), { code: "INVALID_INPUT" });
+    }
     // 번들된 이미지 복원 → uploads에 저장하고 url을 새 경로로 매핑
     const map = {};
-    for (const [from, to] of Object.entries(url_map || {})) {
-      if (!isAssetUrl(from) || !isAssetUrl(to)) throw Object.assign(new Error(`url_map은 /uploads/… 주소끼리여야 합니다: ${from} → ${to}`), { code: "INVALID_INPUT" });
-      map[from] = to;
-    }
     for (const a of payload.assets || []) {
       if (!a?.url || !a?.data_base64) continue;
       const { url } = await saveUpload(storage, baseName(a.url), Buffer.from(a.data_base64, "base64"));

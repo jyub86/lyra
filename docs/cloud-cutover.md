@@ -236,6 +236,9 @@
       `update`는 include를 통째로 바꾼다 — get 결과에 이메일이 아닌 규칙(서비스 토큰 등)이 있으면 include에 그대로 붙이고 `name`은 get에서 본 그대로.
       대시보드로는: Zero Trust → Access → Policies → 멤버(이메일) 정책 → Include의 Emails → Save. 편집기 앱과 `/mcp` 앱이 같은 정책이라 **한 번이면 된다**.
       빼고 나서 Access를 안 고치면 그 사람은 편집기·MCP에는 못 들어오지만 미디어(`/uploads`) 주소는 아직 받을 수 있다 — 빼기는 Access까지 바로 한다.
+- [ ] **서비스 토큰 등록 빼기**: "서비스 토큰" 줄의 **빼기**(확인창) — 시험·임시 토큰 같은 남은 등록을 지운다. **Lyra 등록만** 지우므로 Access의 서비스 토큰은
+      따로 지운다(`cf zero-trust access service-tokens list`로 남았는지 보고 `… delete <id> --force`). 주보 봇(`bot:weekly-bulletin`)은 이름을 그대로 다시 적어야 빠진다.
+      배포 뒤 할 일(오너 승인 2026-12-05): 옮기는 날 남은 `check:cutover-temp`(편집자 · Access 토큰은 이미 없음)를 이걸로 지우고, 주보 봇(자동화)과 방송실 PC(검토자)만 남았는지 본다.
 - [ ] **기록**: 화면 맨 아래 "변경 기록"(누가 · 언제 · 무엇을 · Access 결과). 최근 1,000줄을 둔다.
 - [ ] (오너가 정하면) **Access 자동 맞추기 켜기**: API 토큰(`Account · Access: Apps and Policies · Edit`, 이 계정 하나 · 만료일 지정)을 만들고
       `wrangler secret put`으로 `CF_ACCOUNT_ID` · `CF_ACCESS_POLICY_ID` · `CF_ACCESS_SYNC_TOKEN` · `LYRA_ACCESS_KEEP`(오너 이메일) · `LYRA_ACCESS_SYNC`(`1`)을 넣는다.
@@ -244,6 +247,7 @@
       정책은 **재사용 정책**이어야 한다(앱 안에만 있는 정책은 PUT이 404 — `cf zero-trust access applications policies make-reusable <정책 id> --app-id <앱 id>`).
       토큰은 cf CLI로는 사용자 소유로만 만들어진다(계정 소유는 403). 명령과 대시보드 대안 · 만료 관리는 README "켜는 순서".
 
-시험: `cloud/test/members.test.js`(20개, 루트 `bun run test`) · `cloud/test/e2e-members.js` 29개(스스로 wrangler dev 8790 · 수동 → 가짜 Cloudflare API로 자동 · 헤드리스 크롬).
+시험: `cloud/test/members.test.js`(24개, 루트 `bun run test`) · `cloud/test/e2e-members.js` 33개(스스로 wrangler dev 8790 · 수동 → 가짜 Cloudflare API로 자동 · 헤드리스 크롬).
+스테이징(합성 서비스 토큰 · 2026-12-05): 서비스 토큰 빼기 — 관리자 아니면 403 · 도구로 빼기 · 다시 빼면 NOT_FOUND · 화면 확인창 → 빠짐 · 기록 · 자기 자신 잠김 · 끝난 뒤 목록이 처음과 같다 — 11/11.
 스테이징(합성 데이터 · 무료 플랜): 관리자 더하기 · 역할 바꾸기 · 빼기 · 편집자 · 검토자 403과 메뉴 없음 · 원격 MCP 목록에 없음 · 마지막 관리자 보호 · 자기 자신 보호 · 기록 — 23/23.
 CPU(`wrangler tail`): 멤버 도구 Worker 0~2ms · DO 0~1ms.

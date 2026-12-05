@@ -75,8 +75,25 @@ out.missing = (await run("remove_member", { email: "nobody@example.org" }, A)).c
 // ③ 목록 · 기록
 const ls = await run("list_members", {}, A);
 out.list = { me: ls.r?.me, members: ls.r?.members?.map((m) => `${m.email}:${m.role}`), sp: ls.r?.service_principals?.map((s) => `${s.name}:${s.role}`),
-  sp_keys: Object.keys(ls.r?.service_principals?.[0] || {}).sort(), seats: ls.r?.seats, mode: ls.r?.access?.mode,
+  sp_keys: Object.keys(ls.r?.service_principals?.[0] || {}).sort(), seats: ls.r?.seats, mode: ls.r?.access?.mode, protected: ls.r?.protected_principals,
   log: ls.r?.log?.map((l) => `${l.actor}|${l.action}|${l.email ?? ""}|${l.before ?? ""}>${l.after ?? ""}|${l.note ?? ""}`) };
+
+// ③-2 서비스 토큰 등록 빼기(합성 시험용 토큰): 관리자만 · 주보 봇은 이름 확인 · 기록
+upsertMembers(db, { service_principals: [{ client_id: "tmp.access", name: "check:synth-temp", role: "editor" }] });
+const spDenied = {};
+for (const role of ["reviewer", "automation", "editor"]) spDenied[role] = (await run("remove_service_principal", { name: "check:synth-temp" }, ctx(role))).code;
+const spGuard = {
+  none: (await run("remove_service_principal", { name: "bot:weekly-bulletin" }, A)).code,
+  wrong: (await run("remove_service_principal", { name: "bot:weekly-bulletin", confirm: "네" }, A)).code,
+};
+const spOk = await run("remove_service_principal", { name: "check:synth-temp" }, A);
+out.sp_remove = {
+  denied: spDenied, guarded: spGuard, ok: { ok: spOk.ok, ...spOk.r },
+  after: (await run("list_members", {}, A)).r?.service_principals?.map((s) => `${s.name}:${s.role}`),
+  again: (await run("remove_service_principal", { name: "check:synth-temp" }, A)).code,
+  log: (await run("list_members", {}, A)).r?.log?.map((l) => `${l.actor}|${l.action}|${l.email ?? ""}|${l.before ?? ""}>${l.after ?? ""}`)[0],
+  readonly: (await run("remove_service_principal", { name: "bot:weekly-bulletin", confirm: "bot:weekly-bulletin" }, ctx("admin", { readonly: true }))).code,
+};
 
 // ④ Access 자동(가짜 API): 더하기 → 정책에도 · 빼기 → 정책에서도(오너·서비스 토큰 규칙 · 나머지 필드는 그대로)
 const S = ctx("admin", { access: sync });

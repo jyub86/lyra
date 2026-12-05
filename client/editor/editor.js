@@ -4059,7 +4059,7 @@ async function copyViewLink() {
 // 꺼져 있으면 붙여 넣을 명령·대시보드 순서를 보여 준다. 막는 규칙(관리자만 · 마지막 관리자 · 자기 자신)은 서버가 정한다 —
 // 여기서 버튼을 흐리게 하는 것은 안내일 뿐이다.
 const ROLE_KO = { admin: "관리자", editor: "편집자", reviewer: "검토자", automation: "자동화" };
-const MEM_ACTION = { add: "더함", role: "역할", remove: "뺌", import: "이전 도구", access: "Access 맞추기" };
+const MEM_ACTION = { add: "더함", role: "역할", remove: "뺌", import: "이전 도구", access: "Access 맞추기", remove_principal: "서비스 토큰 뺌" };
 const mkEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric" }) : "");
 let memState = null;
@@ -4223,9 +4223,16 @@ async function renderMembers() {
   const sp = $("mem-sp");
   sp.replaceChildren();
   if (!r.service_principals.length) sp.append(mkEl("p", "muted ex-note", "없음"));
+  const guarded = new Set(r.protected_principals || []);
   for (const t of r.service_principals) {
     const row = mkEl("div", "mem-row sp");
-    row.append(mkEl("div", "mem-who", t.name), mkEl("span", "muted", ROLE_KO[t.role] || t.role),
+    const selfBot = t.name === r.me;   // 관리자 역할 봇이 화면을 쓸 때 — 자기 자신은 못 뺀다(서버도 같은 규칙)
+    const rm = mkEl("button", "mini danger", "빼기");
+    rm.type = "button";
+    rm.disabled = selfBot;
+    rm.title = selfBot ? "자기 자신은 뺄 수 없습니다" : guarded.has(t.name) ? "주보 자동화 토큰 — 이름을 다시 적어야 뺍니다" : "Lyra 등록 빼기(Access 토큰은 따로)";
+    rm.onclick = () => removePrincipalUi(t, guarded.has(t.name));
+    row.append(mkEl("div", "mem-who", t.name), mkEl("span", "muted", ROLE_KO[t.role] || t.role), rm,
       mkEl("div", "mem-meta", `${t.expires_on ? `등록 만료 ${t.expires_on} · ` : ""}` + (t.last_seen_at ? `마지막 접속 ${fmtDay(t.last_seen_at)}` : "아직 접속 안 함")));
     sp.append(row);
   }
@@ -4235,11 +4242,33 @@ async function renderMembers() {
   for (const l of r.log) {
     const d = mkEl("div");
     const what = l.action === "role" ? `${ROLE_KO[l.before] || l.before} → ${ROLE_KO[l.after] || l.after}`
-      : l.action === "add" || l.action === "import" ? (l.after ? `(${ROLE_KO[l.after] || l.after})` : "") : "";
+      : l.action === "add" || l.action === "import" ? (l.after ? `(${ROLE_KO[l.after] || l.after})` : "")
+      : l.action === "remove_principal" && l.before ? `(${ROLE_KO[l.before] || l.before})` : "";
     d.append(`${fmtKst(l.at)} · ${l.actor || "?"} · ${MEM_ACTION[l.action] || l.action} `, mkEl("b", null, l.email || ""), ` ${what}`);
     if (l.note) d.append(mkEl("span", null, ` · ${l.note}`));
     log.append(d);
   }
+}
+
+// 서비스 토큰 등록 빼기 — Lyra만 거절하게 된다. Cloudflare Access의 토큰은 그대로라 Access에서 따로 지운다(이미 지웠으면 할 일 없음).
+// 주보 봇(서버의 protected_principals)은 이름을 그대로 다시 적어야 뺀다 — 서버도 confirm으로 같은 확인을 한다.
+async function removePrincipalUi(t, guarded) {
+  const role = ROLE_KO[t.role] || t.role;
+  const base = `서비스 토큰 「${t.name}」(${role})의 Lyra 등록을 뺄까요?\n\n이 토큰으로 오는 다음 요청부터 Lyra가 거절합니다. ` +
+    "Cloudflare Access의 서비스 토큰 자체는 그대로라, 아직 남아 있다면 Access에서 따로 지워야 합니다.";
+  let confirmName = null;
+  if (guarded) {
+    const typed = prompt(`⚠️ 「${t.name}」은(는) 토요일 주보 자동 만들기가 쓰는 토큰입니다. 빼면 주보 자동화가 멈춥니다.\n\n` +
+      `그래도 빼려면 이름을 그대로 적으세요: ${t.name}`);
+    if (typed == null) return;
+    if (typed.trim() !== t.name) { alert("이름이 맞지 않아 빼지 않았습니다."); return; }
+    confirmName = typed.trim();
+  } else if (!confirm(base)) return;
+  try {
+    const x = await callTool("remove_service_principal", { name: t.name, ...(confirmName ? { confirm: confirmName } : {}) });
+    showMemberResult(`서비스 토큰 「${x.name}」(${ROLE_KO[x.before] || x.before})의 Lyra 등록을 뺐습니다.`, { note: x.note });
+  } catch (e) { alert("빼지 못했습니다: " + e.message); }
+  renderMembers();
 }
 
 async function submitAddMember(e) {

@@ -3,7 +3,8 @@
 //   bun run cloud/test/e2e-members.js [크롬 경로]     (wrangler dev를 스스로 두 번 띄운다 — 포트 8790, 임시 저장 폴더)
 //
 //   ① Access 수동(스위치 꺼짐 — 운영의 지금 상태): 역할별 HTTP(관리자만) · 원격 MCP 목록/호출에 없음 · 더하기·역할·빼기 + 붙여 넣을 명령 ·
-//      마지막 관리자 · 자기 자신 · 뺀 사람 다음 요청 403 · 마지막 접속 · "changed"를 돌리지 않음 · 편집기 화면(관리자만 버튼, 헤드리스 크롬)
+//      마지막 관리자 · 자기 자신 · 뺀 사람 다음 요청 403 · 마지막 접속 · "changed"를 돌리지 않음 · 편집기 화면(관리자만 버튼, 헤드리스 크롬) ·
+//      서비스 토큰 등록 빼기(화면 확인창 · 주보 봇은 이름 확인 · 뺀 토큰 다음 요청 403 · 기록)
 //   ② Access 자동(스위치 켬 — 가짜 Cloudflare API를 이 프로세스가 띄운다): 더하기·빼기가 정책에도 · 이메일이 아닌 규칙·오너 유지 ·
 //      Access와 비교 · 맞추기 · API 실패 때 Lyra 변경은 남고 할 일 안내 · 편집기 화면
 // 진짜 Access·토큰은 쓰지 않는다(스테이징도 스위치 꺼짐 — 자동 맞추기는 오너가 토큰을 승인한 뒤).
@@ -20,6 +21,7 @@ const CHROME = process.argv[2] || "/Applications/Google Chrome.app/Contents/MacO
 const PORT = Number(process.env.E2E_PORT || 8790);
 const BASE = `http://127.0.0.1:${PORT}`;
 const AD = "admin@example.org", ED = "editor@example.org", RV = "reviewer@example.org", BOT = "dev-bot-client.access", OPS = "dev-ops-admin.access";
+const TMP = "dev-synth-temp.access";   // 지울 시험용 서비스 토큰(합성) — 「check:synth-temp」(편집자)
 const results = [];
 const check = (name, ok, detail = "") => { results.push(!!ok); console.log(`${ok ? "✅" : "❌"} ${name}${detail ? ` — ${detail}` : ""}`); };
 const as = (who) => (who.includes("@") ? { "x-lyra-dev-user": who } : { "x-lyra-dev-bot": who });
@@ -111,7 +113,8 @@ try {
   // ════ ① Access 수동(스위치 꺼짐) ════
   await start();
   const opsFile = join(work, "ops.json");
-  await Bun.write(opsFile, JSON.stringify({ service_principals: [{ client_id: OPS, name: "bot:ops-admin", role: "admin", expires_on: "2099-12-31" }] }));
+  await Bun.write(opsFile, JSON.stringify({ service_principals: [{ client_id: OPS, name: "bot:ops-admin", role: "admin", expires_on: "2099-12-31" },
+    { client_id: TMP, name: "check:synth-temp", role: "editor" }] }));
   const m1 = loadMembers("cloud/test/dev-members.json"), m2 = loadMembers(opsFile);
   check("wrangler dev(쓰기 가능 · Access 수동) + 합성 멤버", m1.exitCode === 0 && m2.exitCode === 0, (m1.stderr + m2.stderr).toString().slice(-200));
 
@@ -120,7 +123,7 @@ try {
     check(`${label}는 목록도 더하기도 못 한다(403 FORBIDDEN)`, l.status === 403 && l.body.code === "FORBIDDEN" && a.status === 403 && a.body.code === "FORBIDDEN", `${l.status}/${a.status}`);
   }
   const mcpNames = async (who) => ((await rpc(who, "tools/list")).result?.tools ?? []).map((t) => t.name);
-  const memberTools = ["list_members", "add_member", "set_member_role", "remove_member", "access_sync_status", "sync_access_members"];
+  const memberTools = ["list_members", "add_member", "set_member_role", "remove_member", "remove_service_principal", "access_sync_status", "sync_access_members"];
   const leaked = [];
   for (const who of [AD, ED, RV, BOT]) leaked.push(...(await mcpNames(who)).filter((n) => memberTools.includes(n)));
   const mcpCall = await rpc(AD, "tools/call", { name: "list_members", arguments: {} });
@@ -128,7 +131,7 @@ try {
     leaked.join(",") || mcpCall.result?.content?.[0]?.text?.slice(0, 50));
 
   const ls0 = await api(AD, "list_members");
-  check("관리자 목록: 멤버 3 · 서비스 토큰(보기만, Client ID 없음) · 좌석 · 수동 안내", ls0.status === 200 && ls0.body.members.length === 3 && ls0.body.service_principals.length === 2
+  check("관리자 목록: 멤버 3 · 서비스 토큰(Client ID 없음) · 좌석 · 수동 안내", ls0.status === 200 && ls0.body.members.length === 3 && ls0.body.service_principals.length === 3
     && !JSON.stringify(ls0.body.service_principals).includes(".access") && ls0.body.seats.limit === 50 && ls0.body.access.mode === "manual" && /policies update/.test(ls0.body.access.commands),
     `${ls0.status} ${ls0.body.access?.mode}`);
 
@@ -179,7 +182,7 @@ try {
   const ui1 = await TA.ev(`({ rows: document.querySelectorAll('#mem-list .mem-row').length, me: !!document.querySelector('#mem-list .mem-me'),
     selfLocked: [...document.querySelectorAll('#mem-list .mem-row')].find(r => r.querySelector('.mem-me'))?.querySelector('button').disabled,
     sp: document.querySelectorAll('#mem-sp .mem-row').length, manual: document.getElementById('mem-access').className, seats: document.getElementById('mem-seats').textContent })`);
-  check("화면: 멤버 행 · 나 표시(빼기 잠김) · 서비스 토큰 · Access 수동 안내 · 좌석", ui1.rows === 3 && ui1.me && ui1.selfLocked && ui1.sp === 2 && /manual/.test(ui1.manual) && /50자리/.test(ui1.seats), JSON.stringify(ui1));
+  check("화면: 멤버 행 · 나 표시(빼기 잠김) · 서비스 토큰 · Access 수동 안내 · 좌석", ui1.rows === 3 && ui1.me && ui1.selfLocked && ui1.sp === 3 && /manual/.test(ui1.manual) && /50자리/.test(ui1.seats), JSON.stringify(ui1));
   await TA.ev(`(async () => { document.getElementById('mem-email').value = 'park.synth@example.org'; document.getElementById('mem-role').value = 'editor';
     document.getElementById('mem-add').requestSubmit(); await new Promise(r => setTimeout(r, 1500)); return true; })()`);
   const ui2 = await TA.ev(`({ rows: [...document.querySelectorAll('#mem-list .mem-who')].map(e => e.textContent), result: document.getElementById('mem-result').textContent,
@@ -189,6 +192,41 @@ try {
   await TA.shot(join(work, "members-manual.png"));
   const panelEd = await api(ED, "list_members");
   check("(서버) 편집자가 화면 없이 불러도 403", panelEd.status === 403);
+
+  // 서비스 토큰 등록 빼기 — 서버 규칙(관리자만 · 주보 봇은 이름 확인) → 화면(확인창) → 뺀 토큰은 다음 요청 403
+  const tmpWho = await api(TMP, "whoami");
+  const spEd = await api(ED, "remove_service_principal", { name: "check:synth-temp" });
+  const spGuard = await api(AD, "remove_service_principal", { name: "bot:weekly-bulletin" });
+  check("서비스 토큰 빼기: 편집자 403 · 주보 봇은 이름 확인 없이 403 · (빼기 전) 시험 토큰은 들어온다", spEd.status === 403 && spGuard.status === 403
+    && /confirm에 이름/.test(spGuard.body.error) && tmpWho.status === 200 && tmpWho.body.role === "editor", `${spEd.status}/${spGuard.status}/${tmpWho.status}`);
+  const ws2 = new WebSocket(`ws://127.0.0.1:${PORT}/ws?role=viewer`, { headers: as(ED) });
+  const got2 = [];
+  ws2.onmessage = (e) => got2.push(JSON.parse(e.data).type);
+  await new Promise((r) => (ws2.onopen = r));
+  // 주보 봇: 이름 입력창에서 취소 → 그대로 · 시험 토큰: 확인창 → 빠진다
+  const ui4 = await TA.ev(`(async () => {
+    window.__prompts = []; window.prompt = (m) => (window.__prompts.push(String(m)), null);
+    const rowOf = (n) => [...document.querySelectorAll('#mem-sp .mem-row')].find(r => r.querySelector('.mem-who').textContent === n);
+    rowOf('bot:weekly-bulletin').querySelector('button').click();
+    await new Promise(r => setTimeout(r, 800));
+    const keptBot = !!rowOf('bot:weekly-bulletin');
+    const before = window.__dialogs.length;
+    rowOf('check:synth-temp').querySelector('button').click();
+    await new Promise(r => setTimeout(r, 1500));
+    return { keptBot, prompt: window.__prompts[0] || '', confirm: window.__dialogs.slice(before).join(' | '),
+      sp: [...document.querySelectorAll('#mem-sp .mem-who')].map(e => e.textContent), result: document.getElementById('mem-result').textContent,
+      log: document.querySelector('#mem-log div')?.textContent || '' };
+  })()`);
+  await sleep(500);
+  ws2.close();
+  check("화면: 주보 봇 빼기는 이름 입력을 요구(취소하면 그대로)", ui4.keptBot && /주보 자동/.test(ui4.prompt) && /bot:weekly-bulletin/.test(ui4.prompt), ui4.prompt.slice(0, 60));
+  check("화면: 시험 토큰 빼기 → 한국어 확인창(Access 토큰은 따로) → 목록에서 빠지고 결과·기록", /Lyra 등록을 뺄까요/.test(ui4.confirm) && /Access/.test(ui4.confirm)
+    && ui4.sp.join(",") === "bot:ops-admin,bot:weekly-bulletin" && /Lyra 등록을 뺐습니다/.test(ui4.result) && /서비스 토큰 뺌 check:synth-temp \(편집자\)/.test(ui4.log),
+    JSON.stringify({ sp: ui4.sp, log: ui4.log.slice(0, 90) }));
+  const tmpAfter = await api(TMP, "whoami"), botAfter = await api(BOT, "whoami");
+  check("뺀 토큰은 다음 요청 403 NOT_MEMBER · 주보 봇은 그대로 · changed를 보내지 않는다", tmpAfter.status === 403 && tmpAfter.body.code === "NOT_MEMBER"
+    && botAfter.status === 200 && botAfter.body.role === "automation" && !got2.includes("changed"), `${tmpAfter.status} ${tmpAfter.body.code} / ${botAfter.status} / ${got2.join(",")}`);
+  await TA.shot(join(work, "members-sp-removed.png"));
   for (const T of [TA, TE, TR]) T.close();
   await stop();
 

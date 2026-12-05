@@ -30,8 +30,8 @@ CREATE TABLE IF NOT EXISTS service_principals (
 CREATE TABLE IF NOT EXISTS members_log (
   at     TEXT NOT NULL,          -- ISO 시각
   actor  TEXT,                   -- 바꾼 사람(이메일 · bot:<이름> · migrate)
-  action TEXT NOT NULL,          -- add | role | remove | import | access
-  email  TEXT,                   -- 대상 멤버
+  action TEXT NOT NULL,          -- add | role | remove | import | access | remove_principal(서비스 토큰 등록 빼기)
+  email  TEXT,                   -- 대상 멤버(remove_principal이면 서비스 토큰 이름)
   before TEXT,                   -- 바뀌기 전 역할
   after  TEXT,                   -- 바뀐 뒤 역할
   note   TEXT                    -- Access 반영 결과 등(짧게)
@@ -41,7 +41,9 @@ CREATE TABLE IF NOT EXISTS members_log (
 // 사람 멤버가 가질 수 있는 역할(화면·도구). automation은 주보 봇 같은 서비스 토큰 몫이다.
 export const MEMBER_ROLES = ["reviewer", "editor", "admin"];
 // 멤버 관리 도구 이름(members.tools.js) — 교회 DO가 이 도구들의 "changed"를 편집기에 돌리지 않는다(예배 내용이 아니다).
-export const MEMBER_TOOL_NAMES = new Set(["list_members", "add_member", "set_member_role", "remove_member", "access_sync_status", "sync_access_members"]);
+export const MEMBER_TOOL_NAMES = new Set(["list_members", "add_member", "set_member_role", "remove_member", "remove_service_principal", "access_sync_status", "sync_access_members"]);
+// 빼면 매주 일이 멈추는 서비스 토큰 — 이름을 그대로 다시 적어야(confirm) 뺀다(주보 자동화가 토요일에 조용히 멈추지 않게).
+export const PROTECTED_PRINCIPALS = ["bot:weekly-bulletin"];
 // Cloudflare Access 무료 플랜 좌석(로그인한 사람마다 한 자리). 멤버 수가 이만큼이면 더 받지 않는다.
 export const SEAT_LIMIT = 50;
 const LOG_KEEP = 1000;   // 멤버 변경은 드물다 — 1,000줄을 넘으면 오래된 것부터 지운다(가끔만)
@@ -130,8 +132,8 @@ const adminCount = (db) => db.get("SELECT COUNT(*) AS c FROM members WHERE role 
 export function listMembers(db) {
   return db.all("SELECT email, role, name, created_at, added_by, last_seen_at FROM members ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, email");
 }
-// 서비스 토큰(주보 봇 · 방송실 PC)은 화면에서 **보기만** 한다 — 바꾸는 일은 토큰을 만드는 사람(Access)과 migrate.js members가 한다.
-// Client ID는 비밀값은 아니지만 화면에 낼 이유가 없어 빼 둔다.
+// 서비스 토큰(주보 봇 · 방송실 PC)은 화면에서 보고 **빼기만** 한다(removePrincipal) — 더하거나 바꾸는 일은 토큰을 만드는 사람(Access)과
+// migrate.js members가 한다. Client ID는 비밀값은 아니지만 화면에 낼 이유가 없어 빼 둔다(그래서 빼기도 이름으로 고른다).
 export function listPrincipals(db) {
   return db.all("SELECT name, role, owner_email, expires_on, created_at, last_seen_at FROM service_principals ORDER BY name");
 }
@@ -186,6 +188,28 @@ export function removeMember(db, { email }, actor, { now = new Date().toISOStrin
     logId = logMemberChange(db, { actor: actorName(actor), action: "remove", email: e, before }, now);
   })();
   return { email: e, before, removed: true, log_id: logId };
+}
+
+// 서비스 토큰 등록 빼기(이름으로 — 화면에 Client ID가 없다). 그 토큰으로 오는 다음 요청부터 Lyra가 거절한다.
+// Cloudflare Access의 서비스 토큰 자체는 그대로다(그건 Access에서 지운다 — 이 함수는 Cloudflare를 부르지 않는다).
+// · 이름이 둘 이상이면 고르지 못하니 거절(CONFLICT) · 봇이 자기 자신은 못 뺀다 · PROTECTED_PRINCIPALS는 confirm에 이름을 그대로 적어야 뺀다.
+export function removePrincipal(db, { name, confirm = null }, actor, { now = new Date().toISOString() } = {}) {
+  const n = String(name ?? "").trim();
+  if (!n || n.length > 100) throw fail("INVALID_INPUT", "서비스 토큰 이름을 적으세요");
+  let row, logId;
+  db.transaction(() => {
+    const rows = db.all("SELECT client_id, role FROM service_principals WHERE name = ?", n);
+    if (!rows.length) throw fail("NOT_FOUND", `등록된 서비스 토큰이 아닙니다: ${n}`);
+    if (rows.length > 1) throw fail("CONFLICT", `같은 이름의 서비스 토큰이 ${rows.length}개입니다(${n}) — 화면에서는 고를 수 없습니다. migrate.js members로 정리하세요`);
+    row = rows[0];
+    if (actor?.kind === "bot" && actor.id === n) throw fail("FORBIDDEN", "자기 자신(이 서비스 토큰)은 뺄 수 없습니다");
+    if (PROTECTED_PRINCIPALS.includes(n) && String(confirm ?? "").trim() !== n) {
+      throw fail("FORBIDDEN", `${n}은(는) 주보 자동화가 쓰는 토큰이라 확인 없이 빼지 않습니다 — 정말 빼려면 confirm에 이름(${n})을 그대로 적으세요`);
+    }
+    db.run("DELETE FROM service_principals WHERE client_id = ?", row.client_id);
+    logId = logMemberChange(db, { actor: actorName(actor), action: "remove_principal", email: n, before: row.role, note: "서비스 토큰 — Access 토큰은 따로 지운다" }, now);
+  })();
+  return { name: n, before: row.role, removed: true, log_id: logId };
 }
 
 // 이전 도구·관리 작업이 멤버를 넣는다(덮어쓰기 — migrate.js members). 역할 이름을 확인한다. 바뀐 멤버는 기록에 남긴다(actor = migrate).

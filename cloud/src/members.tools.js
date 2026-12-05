@@ -3,14 +3,15 @@
 // 규칙(역할 검사는 Registry refusal 한 곳):
 //   · 관리자만(min_role admin) · **원격 MCP에는 내놓지 않는다**(remote: false — mcp_max_role이 editor라 어차피 못 부르지만, 목록에도 없게).
 //   · 마지막 관리자는 낮추거나 뺄 수 없다 · 자기 자신은 빼거나 역할을 바꿀 수 없다(members.js).
-//   · 사람 멤버 역할은 관리자 · 편집자 · 검토자. 서비스 토큰(주보 봇 · 방송실 PC)은 보기만.
+//   · 사람 멤버 역할은 관리자 · 편집자 · 검토자. 서비스 토큰(주보 봇 · 방송실 PC)은 보기 + 등록 빼기만(주보 봇은 이름을 다시 적어야 —
+//     PROTECTED_PRINCIPALS). Cloudflare Access의 서비스 토큰 자체는 Access에서 따로 지운다.
 //   · Access 멤버 정책: 스위치가 켜져 있으면 더하기·빼기 때 같이 고친다(access-sync.js), 꺼져 있으면 결과에 사람이 할 일
 //     (붙여 넣을 cf 명령 · 대시보드 순서)을 담는다. 역할 바꾸기는 Access와 무관하다(검토자도 로그인은 한다).
 //   · 바꾼 것은 모두 members_log에(누가·무엇을·언제 + Access 반영 결과).
 import { register } from "../../core/tools/registry.js";
 import {
-  MEMBER_ROLES, SEAT_LIMIT, listMembers, listPrincipals, readMemberLog, addMember, setMemberRole, removeMember,
-  logMemberChange, noteMemberLog, normEmail,
+  MEMBER_ROLES, SEAT_LIMIT, PROTECTED_PRINCIPALS, listMembers, listPrincipals, readMemberLog, addMember, setMemberRole, removeMember,
+  removePrincipal, logMemberChange, noteMemberLog, normEmail,
 } from "./members.js";
 import { manualPlan } from "./access-sync.js";
 
@@ -54,7 +55,7 @@ register({
   access: "read",
   min_role: "admin",
   remote: false,
-  description: "Lyra 멤버(이메일·역할·더한 사람·더한 때·마지막 접속 — 하루 단위)와 서비스 토큰(보기만), 최근 변경 기록, " +
+  description: "Lyra 멤버(이메일·역할·더한 사람·더한 때·마지막 접속 — 하루 단위)와 서비스 토큰(Client ID 없이 — protected_principals는 빼려면 이름 확인), 최근 변경 기록, " +
     "Access 멤버 정책을 맞추는 방식(auto = Worker가 같이 고침 · manual = 사람이 따로 — 붙여 넣을 명령 포함)을 돌려준다. 관리자만.",
   input_schema: { type: "object", properties: { log_limit: { type: "integer", default: 30 } } },
   handler: (args, ctx) => {
@@ -66,6 +67,7 @@ register({
       roles: MEMBER_ROLES,
       members,
       service_principals: listPrincipals(db),
+      protected_principals: PROTECTED_PRINCIPALS,
       admins: members.filter((m) => m.role === "admin").length,
       seats: { used: members.length, limit: SEAT_LIMIT },
       access: access.mode === "manual" ? { ...access, ...manualPlan(members.map((m) => m.email), cfgOf(ctx)) } : access,
@@ -116,6 +118,28 @@ register({
   handler: async (args, ctx) => {
     const r = removeMember(ctx.db, args, ctx.actor);
     return { ...r, access: await syncAfter(ctx, { remove: [r.email] }, r.log_id) };
+  },
+});
+
+register({
+  name: "remove_service_principal",
+  title: "서비스 토큰 등록 빼기",
+  access: "admin",
+  remote: false,
+  description: "서비스 토큰(주보 봇 · 방송실 PC · 시험용 등)의 Lyra 등록을 이름으로 뺀다 — 그 토큰으로 오는 다음 요청부터 Lyra가 거절한다. " +
+    "Cloudflare Access의 서비스 토큰 자체는 그대로라 Access에서 따로 지운다. 주보 봇(bot:weekly-bulletin)은 confirm에 이름을 그대로 적어야 뺀다. " +
+    "같은 이름이 둘 이상이면 거절(CONFLICT). 기록(members_log)에 남는다.",
+  input_schema: {
+    type: "object",
+    properties: {
+      name: { type: "string", description: "서비스 토큰 이름(목록의 이름 그대로, 예: check:cutover-temp)" },
+      confirm: { type: "string", description: "보호된 토큰(bot:weekly-bulletin)을 뺄 때만 — 이름을 그대로 다시 적는다" },
+    },
+    required: ["name"],
+  },
+  handler: (args, ctx) => {
+    const r = removePrincipal(ctx.db, args, ctx.actor);
+    return { ...r, note: "Lyra 등록만 뺐습니다 — Cloudflare Access의 서비스 토큰은 Zero Trust 대시보드(Access의 서비스 토큰 목록)나 cf 명령(cf zero-trust access service-tokens delete <id> --force)으로 따로 지우세요(이미 지웠다면 할 일 없음)" };
   },
 });
 

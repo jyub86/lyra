@@ -21,6 +21,7 @@ import { createAccessSync } from "./access-sync.js";
 import { createChurchMcp } from "./mcp.js";
 import { handleMigrate } from "./migrate-do.js";
 import { readPresence, presenceList } from "../../core/lib/presence.js";
+import { changedMessage } from "../../core/lib/changes.js";
 import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { scanMedia } from "./media-scan.js";
 import { VIEW_SQL, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
@@ -76,7 +77,7 @@ export class Church extends DurableObject {
     this.events.subscribe("changed", (info) => {
       if (MEMBER_TOOL_NAMES.has(info?.tool)) return;   // 멤버 관리는 예배 내용이 아니다 — 편집기를 다시 불러오게 하지 않는다
       this.viewer.invalidate();
-      this.broadcast({ type: "changed", tool: info?.tool, origin: info?.origin ?? null });
+      this.broadcast(changedMessage(info));   // 바뀐 예배·장 목록까지(core/lib/changes.js) — 받는 쪽이 그 장만 다시 받는다
     });
     this.events.subscribe("present", (state) => {
       const { origin, nonce, ...rest } = state || {};
@@ -208,7 +209,17 @@ export class Church extends DurableObject {
     }
     if (p.startsWith("/api/")) {
       const origin = request.headers.get("x-lyra-client") || null;
-      const res = await handleToolRoute(request, url, () => this.ctx_(actor, origin, { publicOrigin: url.origin, identity }));
+      // 이 도구 호출이 읽고 쓴 SQLite 행 수(무료 플랜 하루 한도 — 읽기 500만·쓰기 10만)를 응답 머리에 싣는다.
+      // 시작점은 본문을 다 읽은 뒤(ctx를 만들 때) 잡는다 — 그 뒤로는 I/O 없이 도구가 끝까지 돌아 다른 요청이 끼지 않는다.
+      let mark = null;
+      const res = await handleToolRoute(request, url, () => {
+        mark = { r: this.db.stats.rowsRead, w: this.db.stats.rowsWritten };
+        return this.ctx_(actor, origin, { publicOrigin: url.origin, identity });
+      });
+      if (res && mark) {
+        res.headers.set("x-lyra-rows-read", String(this.db.stats.rowsRead - mark.r));
+        res.headers.set("x-lyra-rows-written", String(this.db.stats.rowsWritten - mark.w));
+      }
       if (res) return res;
       // 설치판의 멀티파트 특례(/api/upload · /api/import · /api/bible-refs/extract)는 클라우드에 없다 —
       // 편집기가 브라우저에서 한다(바로 올리기 · pdf.js). /api/import-service(.lyra 가져오기)는 위에서 이유와 함께 404.

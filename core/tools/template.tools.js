@@ -9,18 +9,17 @@
 // → "내가 꾸민 가사 디자인"을 매주 가사만 넣어 재사용할 수 있다.
 import { register, get } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
-import { insertSlide } from "./slide.tools.js";
+import { insertSlidesAt } from "./slide.tools.js";
 import { touchService, parseSlide, writeSlide } from "./_helpers.js";
 import { BUILTIN_IDS, seedBuiltins, paramsFromTool } from "../templates/builtins.js";
 import { getBiblePassage, getHymn, getReading } from "../db/content.js";
 import { splitBible, splitHymn, splitReading, bibleAutoCapacity } from "../splitter.js";
-import { CONTENT_TYPES, matchKeys } from "../lib/element-match.js";
+import { CONTENT_TYPES, matchKeys, STYLE_FIELDS, copyStyleElements } from "../lib/element-match.js";
 
 const CONTENT_TOOL = { bible: "add_bible_slides", hymn: "add_hymn_slides", reading: "add_reading_slides" };
 
-// 서식(디자인)으로 취급하는 필드 — 내용은 건드리지 않고 이것만 덮어쓴다.
-export const STYLE_FIELDS = ["font", "size", "color", "align", "valign", "weight",
-  "line_height", "x", "y", "w", "h", "opacity"];
+// 서식(디자인)으로 취급하는 필드 — 내용은 건드리지 않고 이것만 덮어쓴다(정의는 element-match.js — 편집기와 같이 쓴다).
+export { STYLE_FIELDS };
 
 // 본문(가사·성경 본문 등)을 그리는 요소인지. style은 본문에만 적용한다 —
 // 제목·참조처럼 부속 요소까지 같이 키우면 배치가 무너진다.
@@ -236,49 +235,33 @@ register({
     },
     required: ["source_slide_id", "target_slide_ids"],
   },
-  handler: ({ source_slide_id, target_slide_ids, include_background, fields }, { db, actor }) => {
+  changes: true,
+  handler: ({ source_slide_id, target_slide_ids, include_background, fields }, { db, actor, changes }) => {
     const row = db.query("SELECT * FROM slides WHERE id = ?").get(source_slide_id);
     if (!row) throw new Error(`unknown slide: ${source_slide_id}`);
     const src = parseSlide(row);
-    const use = Array.isArray(fields) && fields.length
-      ? STYLE_FIELDS.filter((f) => fields.includes(f))
-      : STYLE_FIELDS;
-
-    // 원본의 "역할 → 서식" 표를 만든다.
-    const srcEls = src.elements || [];
-    const styleByKey = new Map();
-    matchKeys(srcEls).forEach((key, i) => {
-      const e = srcEls[i];
-      const style = {};
-      for (const f of use) if (e[f] !== undefined) style[f] = e[f];
-      styleByKey.set(key, style);
-    });
-
-    const services = new Set();
+    const services = new Map();   // service_id → { id: rev }
     const revs = {};
     let changed = 0, matched = 0;
     const tx = db.transaction(() => {
-      for (const id of target_slide_ids) {
+      const q = db.query("SELECT * FROM slides WHERE id = ?");
+      for (const id of new Set(target_slide_ids)) {
         if (id === source_slide_id) continue;
-        const r = db.query("SELECT * FROM slides WHERE id = ?").get(id);
+        const r = q.get(id);
         if (!r) throw new Error(`unknown slide: ${id}`);
-        const tgt = parseSlide(r);
-        const els = tgt.elements || [];
-        const keys = matchKeys(els);
-        const next = els.map((e, i) => {
-          const style = styleByKey.get(keys[i]);
-          if (!style) return e;                       // 짝이 없는 요소는 건드리지 않는다
-          matched += 1;
-          return { ...e, ...style };
-        });
-        const cols = { elements: JSON.stringify(next) };
+        // 짝짓기·적용 규칙은 편집기와 같은 함수(element-match.js) — 편집기가 화면에 먼저 그린 것과 같아야 한다.
+        const { elements, hits } = copyStyleElements(src.elements, parseSlide(r).elements, fields);
+        matched += hits;
+        if (!hits && !include_background) continue;   // 짝이 하나도 없는 장은 바뀌는 게 없다 — 쓰지 않는다
+        const cols = { elements: JSON.stringify(elements) };
         if (include_background) cols.background = src.background == null ? null : JSON.stringify(src.background);
         const w = writeSlide(db, id, cols, { actor });   // 한 문장으로 쓰고 rev +1
         revs[id] = w.rev;
         changed += 1;
-        services.add(w.service_id);
+        if (!services.has(w.service_id)) services.set(w.service_id, {});
+        services.get(w.service_id)[id] = w.rev;
       }
-      for (const sid of services) touchService(db, sid);
+      for (const [sid, rv] of services) { touchService(db, sid); changes?.slides(sid, rv); }
     });
     tx();
     return { ok: true, slides: changed, elements: matched, revs };
@@ -383,8 +366,7 @@ register({
     const toAdd = templateSlides(db, template_id, params, style);
     const ids = [];
     const tx = db.transaction(() => {
-      let pos = position;
-      for (const s of toAdd) { ids.push(insertSlide(db, service_id, s, pos, actor)); if (pos != null) pos += 1; }
+      ids.push(...insertSlidesAt(db, service_id, toAdd, position, actor));   // 뒤의 장은 한 번만 민다
       touchService(db, service_id);
     });
     tx();

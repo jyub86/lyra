@@ -28,6 +28,35 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.31 (여러 장 한 번에 바꾸기 속도 — 묶음 도구 · 바뀐 장만 알림 · 낙관적 편집기)** — 구현 기준(현행). 실측 표 = `cloud/README.md` "여러 장 한 번에 바꾸기"
+> - 왜: 클라우드 첫 실사용 날(2026-12-05) 여러 장을 골라 숨기기가 느렸다. 원인 셋: ① 편집기가 **장마다 따로** 불렀다(숨기기·지우기 50장 = 요청 50번 —
+>   지연 100ms면 5.5초, 스테이징 실측 3.8초) ② 쓰기마다 편집기가 `get_service`로 **예배 전체**(185장 · 136KB · 행 읽기 186)를 다시 읽었고, 다른 편집기·발표 화면도
+>   "changed"마다 전체를 다시 읽었다(다른 예배를 고쳐도) ③ 지우기는 장마다 `closeGap`(뒤 장 전부 position 쓰기 — 50장 = 행 쓰기 14,050), 순서는 모든 장을 다시 썼다.
+> - **묶음 도구**(새 도구 없음 — 역할·노출·원격 MCP 수 그대로): `set_slide_hidden`·`remove_slide`·`set_slide_background`가 `slide_ids` + `base_revs`({id: rev})를 받는다 =
+>   한 트랜잭션 · 알림 한 번. base_revs가 하나라도 낡으면 **아무것도 안 바뀌고** CONFLICT, `conflict.conflicts`에 어긋난 장 **전부**(편집기가 "몇 번째 장"을 보여 준다).
+>   `slide_id` 하나로 부르면 예전 결과 모양 그대로. 쓰기 결과에 `revs`({id: 새 rev}) — update_elements·remove_elements·copy_slide_style도(짝 없는 장은 안 쓴다).
+>   자리: 지우기 = 남은 자리를 한 번에(`writeOrder` — **자리가 바뀐 장만** 쓴다, position은 색인 열이라 장당 행 쓰기 2) · 순서 = 바뀐 장만 · 여러 장 넣기 =
+>   `makeRoom` 한 번(`insertSlidesAt`) · `restore_slides` = 최종 순서를 메모리에서 계산해 한 번에. 자동화 봇의 "자기 예배만 지우기"는 묶음에서도 예배마다 본다.
+> - **"changed" 알림에 바뀐 것을 싣는다**: 도구 플래그 `changes: true` → Registry가 `ctx.changes`(`core/lib/changes.js` `createChangeLog`)를 주고 핸들러가 적는다 →
+>   `{service_id, slides:{id: rev}, removed?, order?([id…] 새 순서 전체 | true), full?}`. 200장 넘게 바뀌었거나 여러 예배면 full/빈 값. **플래그를 달면 바꾼 장을
+>   빠짐없이 적어야 한다**(빠지면 다른 화면이 낡은 채 남는다). 플래그 없는 도구(장 더하기·예배 정보·트랙 등)는 예전처럼 목록 없이 → 받는 쪽이 전체를 다시 읽는다.
+>   WS로는 `changedMessage()`가 고른 필드만(설치판 `adapters/ws.js` · DO 공용).
+> - **받는 쪽 `client/shared/live-sync.js`**(편집기·발표 공용 순수 모듈 — 커밋한다, 생성 사본 아님): `mergeChange`로 모아(150ms) `planSync` →
+>   none(다른 예배 · 이미 그 rev) / partial(`get_slides(slide_ids)`로 **그 장만** · 지운 장 빼기 · 알림의 순서로 다시 세우기) / full(모르는 장 · 순서 모름 · 100장 넘게 받아야 함).
+>   `get_slides`에 `slide_ids`를 주면 `{service_id, slides, missing}`. 발표 화면은 지금 장·순서가 바뀔 때만 다시 그린다.
+> - **편집기 = 낙관적 쓰기**: 화면을 먼저 바꾸고(요소 고치기·서식 복사는 서버와 **같은** `core/lib/element-match.js`의 `patchElements`·`copyStyleElements`) →
+>   `queueWrite`(한 줄로 세움 · 비어 있으면 그 자리에서 보냄) → `settleWrite`가 결과 revs로 rev만 맞춘다(보낸 rev + 1이 아니면 그 사이 남도 고친 것 → 그 장만 `get_slides`).
+>   **쓰기 뒤 get_service 없음.** 실패: CONFLICT = 몇 장·몇 번째인지 배너 + 최신으로, 그 밖 = 토스트 + 최신으로. 내 쓰기가 가는 중이면 남의 알림은 미뤘다가 반영.
+> - **실행 취소**: `history.observe(slides, mineIds)` — 쓰기 결과의 revs가 "이 탭이 쓴 장"이다. 클라우드는 `updated_by`가 로그인 이메일이라(같은 사람의 다른 탭도 같다)
+>   예전 판정으로는 **내용 고치기(숨기기·색·서식 복사·배경) 실행 취소가 클라우드에서 안 됐다** — 이것도 같이 고쳐졌다. 바뀐 장만 받아 왔을 때 `rebase(slides, ids, reordered)`.
+> - 실측(`cloud/test/e2e-bulk.js` — 합성 185장 · 편집기 A·B + 발표 화면 · 크롬 지연 100ms 흉내): 숨기기 50장 A 요청 51→1 · A 화면 5.6초→42ms · B 5.7초→0.46초 ·
+>   행 읽기 708→253 · 쓰기 100→51 / 지우기 50장 행 쓰기 14,050→281 · 읽기 21,483→401 / 한 장 고치기 행 읽기 561→7.
+>   스테이징(무료 플랜): 숨기기 50장 예전 방식 51요청 3.8초 → 1요청 77~139ms, 묶음 도구 Worker CPU 0~2ms · DO 0~5ms.
+> - 남은 것: 장 **더하기**·예배 정보 바꾸기는 다른 화면이 여전히 전체를 다시 읽는다(목록 없는 알림) · 장을 더한 뒤의 실행 취소·다시 실행은 최신으로 다시 읽는다 ·
+>   여러 장 한 번에 고치기는 요청 2번(`set_slide_elements` + `update_elements`) · B·발표 화면은 알림 모으기 150ms + 한 번 왕복.
+> - 시험: `bun run test` **214개**(`tests/bulk.test.js` 21 — 묶음·충돌 목록·원자성·역할·순서 알림·여러 장 넣기·되살리기·서버/편집기 같은 결과·live-sync·실행 취소),
+>   `cloud/test/e2e-bulk.js`(dev:write를 띄운 뒤 — 27개 · `--latency=100 --json=<파일>`로 표를 뽑는다, 크롬 배경 창 늦추기를 꺼야 B·P 시각이 고르다).
+
 > ⚠️ **v4.30 (휴대폰·아이패드 편집기)** — 구현 기준(현행). 2026-12-05 "휴대폰에서 예배 탭이 안 눌린다"
 > - 원인: 휴대폰(≤767px) 상단바가 **가로 스크롤 상자**(`overflow-x:auto`)였다. 스크롤 상자는 안쪽 `position:absolute` 메뉴(⚙예배·＋추가)를
 >   자기 높이(44px)로 잘라서, 눌러도 메뉴는 열렸는데(hidden=false) 화면에는 안 보였다. ⚙예배·속성·▶발표는 화면 밖에 있기도 했다.
@@ -39,6 +68,7 @@
 >   화면 높이 `100dvh`(대체 100vh) · 키보드가 입력칸을 가리면 `visualViewport`를 보고 가운데로 · 속성 단추 "⚙ 속성"(⚙ 예배와 구분).
 > - 시험: `tests/editor-mobile.test.js`(소스 가드) · `cloud/test/e2e-mobile.js`(wrangler dev 8787 수동 → 헤드리스 크롬 터치 흉내, 390/360/820/1180 + 데스크톱 1440, 66개).
 >   스테이징에서 발표중 표시만 못 본다 — 브라우저 WebSocket에는 서비스 토큰이 안 실린다(시험 도구 한계, 사람 로그인은 된다).
+
 
 > ⚠️ **v4.29 (클라우드: 관리자 멤버 관리 화면 · Access 맞추기 스위치 · 멤버 기록)** — 구현 기준(현행). 운영 = **`docs/cloud-cutover.md` 9절**, 설계 = `cloud/README.md` "멤버 관리"
 > - **편집기 ⚙예배 → 👥 멤버 관리**(관리자 · 쓰기 가능일 때만): 목록(이메일·역할·더한 사람·더한 날·마지막 접속) · 더하기(이메일+역할) · 역할 바꾸기 · 빼기 ·

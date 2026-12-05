@@ -2,6 +2,7 @@
 // Bridges the present_* tools (which publish on the event bus) to presenter clients.
 // Tools stay transport-agnostic; this is the only place that knows about sockets.
 // (클라우드는 같은 일을 교회 Durable Object가 한다 — cloud/src/church.js)
+import { changedMessage } from "../core/lib/changes.js";
 import { loadPresentState } from "../core/tools/present.tools.js";
 import { readPresence, presenceList } from "../core/lib/presence.js";
 
@@ -84,5 +85,6 @@ export function wireWebSocketEvents(events) {
 
   // Any content mutation (edit from any client/CLI/MCP) → tell clients to refresh.
   // origin = 변경을 만든 탭의 id. 편집기는 자기 origin이면 무시하고 남의 변경만 반영한다.
-  events.subscribe("changed", (info) => broadcast({ type: "changed", tool: info?.tool, origin: info?.origin ?? null }));
+  // 바뀐 예배·장 목록이 있으면 함께 싣는다(core/lib/changes.js) — 받는 쪽이 예배 전체 대신 그 장만 다시 받는다.
+  events.subscribe("changed", (info) => broadcast(changedMessage(info)));
 }

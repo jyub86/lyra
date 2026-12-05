@@ -14,9 +14,9 @@ export function nextPosition(db, table, fkCol, fkVal) {
   return row.m + 1;
 }
 
-// Insert at an explicit position by shifting later rows down by one.
-export function makeRoom(db, table, fkCol, fkVal, position) {
-  db.query(`UPDATE ${table} SET position = position + 1 WHERE ${fkCol} = ? AND position >= ?`).run(fkVal, position);
+// Insert at an explicit position by shifting later rows down by `count` (여러 장을 한 자리에 넣을 때 한 번만 민다).
+export function makeRoom(db, table, fkCol, fkVal, position, count = 1) {
+  db.query(`UPDATE ${table} SET position = position + ? WHERE ${fkCol} = ? AND position >= ?`).run(count, fkVal, position);
 }
 
 // Close the gap left by a removed row so positions stay dense.

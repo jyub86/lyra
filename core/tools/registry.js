@@ -10,6 +10,7 @@ import { validate } from "../lib/validate.js";
 import { getRuntime } from "../runtime/index.js";
 import { seedBuiltins } from "../templates/builtins.js";
 import { ACCESS, ROLES, requiredRole, roleAllows, roleAtLeast, toActor } from "./access.js";
+import { createChangeLog } from "../lib/changes.js";
 
 const tools = new Map();
 
@@ -30,6 +31,8 @@ const tools = new Map();
 //   발표 조작(예배 중 LLM이 화면을 넘기면 안 된다), base64 도구(업로드 링크로 바뀐다), 편집기 전용 프로토콜.
 // min_role: access가 정하는 역할보다 더 높은 역할이 필요할 때만(예: 공개 보기 링크 = "editor" — 자동화 봇·검토자 불가).
 //   역할 검사(refusal)와 MCP 목록이 같이 본다.
+// changes: true = 핸들러가 ctx.changes(core/lib/changes.js)에 자기가 바꾼 장을 **빠짐없이** 적는다 →
+//   "changed" 알림에 그 목록이 실려 다른 화면이 예배 전체 대신 그 장만 다시 받는다. 없으면 받는 쪽이 전체를 다시 읽는다.
 // annotations: 드물게 자동값을 덮어쓸 때만(예: 인터넷에 나가는 openWorldHint).
 export function register(def) {
   if (!def?.name || typeof def.handler !== "function") {
@@ -123,12 +126,14 @@ export async function execute(name, args = {}, ctx = makeCtx()) {
     err.errors = errors;
     throw err;
   }
-  const result = await tool.handler(value, ctx);
+  // changes: true인 도구는 자기가 바꾼 장을 적는다(core/lib/changes.js) → 알림에 실어 다른 화면이 그 장만 다시 받는다.
+  const changes = tool.changes ? createChangeLog() : null;
+  const result = await tool.handler(value, changes ? { ...ctx, changes } : ctx);
   // Broadcast a content-change signal so presenter/other clients live-refresh.
   // Skip read tools and live(present_*) tools (which emit their own "present" state events).
   // ctx.origin = 변경을 일으킨 클라이언트 id(HTTP 헤더 x-lyra-client). 그 탭은 이미
   // 자기 화면을 갱신했으므로 다시 불러오지 않도록 구분자로 실어보낸다.
-  if (!tool.read && !tool.live) ctx.events.publish("changed", { tool: name, origin: ctx?.origin ?? null });
+  if (!tool.read && !tool.live) ctx.events.publish("changed", { tool: name, origin: ctx?.origin ?? null, ...(changes?.summary() ?? {}) });
   return result;
 }
 

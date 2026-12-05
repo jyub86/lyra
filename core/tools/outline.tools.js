@@ -97,7 +97,7 @@ register({
   name: "get_slides",
   title: "슬라이드 원본 나눠 읽기",
   access: "read",
-  description: "예배의 슬라이드 원본(배경·요소 전체 JSON)을 나눠서 돌려준다. slide_ids를 주면 그 장들만(예배 순서대로), " +
+  description: "예배의 슬라이드 원본(배경·요소 전체 JSON)을 나눠서 돌려준다. slide_ids를 주면 그 장들만(예배 순서대로 · 없는 id는 missing), " +
     `아니면 offset부터 limit장(기본 30, 최대 ${MAX_SLIDES}). 다음 쪽이 있으면 next_offset을 준다. 장 목록은 get_service_outline으로 먼저 본다.`,
   input_schema: {
     type: "object",
@@ -111,14 +111,17 @@ register({
   },
   handler: ({ service_id, slide_ids, offset = 0, limit = 30 }, { db }) => {
     serviceRow(db, service_id);
-    const all = db.query("SELECT * FROM slides WHERE service_id = ? ORDER BY position").all(service_id);
     if (slide_ids?.length) {
       if (slide_ids.length > MAX_SLIDES) throw new Error(`slide_ids는 한 번에 ${MAX_SLIDES}개까지입니다`);
-      const want = new Set(slide_ids);
-      const slides = all.filter((r) => want.has(r.id)).map(parseSlide);
+      // 그 장들만 하나씩 읽는다(행 읽기 = 장수). 예배 전체를 훑으면 185장 예배에서 한 장을 받아도 행 읽기 185다 —
+      // 편집기·발표 화면이 "changed" 알림을 받을 때마다 바뀐 장만 이걸로 받는다(core/lib/changes.js).
+      const q = db.query("SELECT * FROM slides WHERE id = ?");
+      const slides = [...new Set(slide_ids)].map((id) => q.get(id)).filter((r) => r && r.service_id === service_id)
+        .sort((a, b) => a.position - b.position).map(parseSlide);
       const found = new Set(slides.map((s) => s.id));
-      return { service_id, total: all.length, slides, missing: slide_ids.filter((id) => !found.has(id)) };
+      return { service_id, slides, missing: slide_ids.filter((id) => !found.has(id)) };
     }
+    const all = db.query("SELECT * FROM slides WHERE service_id = ? ORDER BY position").all(service_id);
     const from = Math.max(0, offset | 0);
     const n = Math.min(MAX_SLIDES, Math.max(1, limit | 0));
     const slides = all.slice(from, from + n).map(parseSlide);

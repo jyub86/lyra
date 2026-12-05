@@ -16,7 +16,9 @@ import { fileURLToPath } from "node:url";
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const CHROME = process.argv[2] || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SP = mkdtempSync(join(tmpdir(), "lyra-e2e-editor-"));
-const BASE = "http://127.0.0.1:8787";
+// 다른 작업이 8787·9334를 쓰고 있으면 E2E_PORT · E2E_CDP_PORT로 비켜 간다(wrangler dev --port도 같이)
+const BASE = `http://127.0.0.1:${process.env.E2E_PORT || 8787}`;
+const CDP = process.env.E2E_CDP_PORT || 9334;
 mkdirSync(join(SP, "media"), { recursive: true });
 const ff = (...a) => Bun.spawnSync(["ffmpeg", "-loglevel", "error", "-y", ...a]).exitCode === 0;
 if (!ff("-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(SP, "media/h264.mp4"))
@@ -34,8 +36,8 @@ async function api(tool, args = {}) {
 }
 
 const chrome = spawn(CHROME,
-  ["--headless=new", "--remote-debugging-port=9334", `--user-data-dir=${SP}/profile`, "--no-first-run", "--window-size=1440,900", "about:blank"], { stdio: "ignore" });
-let ver; for (let i = 0; i < 40; i++) { try { ver = await (await fetch("http://127.0.0.1:9334/json/version")).json(); break; } catch { await sleep(250); } }
+  ["--headless=new", `--remote-debugging-port=${CDP}`, `--user-data-dir=${SP}/profile`, "--no-first-run", "--window-size=1440,900", "about:blank"], { stdio: "ignore" });
+let ver; for (let i = 0; i < 40; i++) { try { ver = await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json(); break; } catch { await sleep(250); } }
 
 function connect(wsUrl) {
   const ws = new WebSocket(wsUrl); let id = 0; const wait = new Map(); const handlers = [];
@@ -48,14 +50,14 @@ const browser = connect(ver.webSocketDebuggerUrl);
 await browser.ready;
 
 async function tab(url) {
-  const t = await (await fetch(`http://127.0.0.1:9334/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json();
+  const t = await (await fetch(`http://127.0.0.1:${CDP}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json();
   return attach(t.webSocketDebuggerUrl);
 }
 // 새 브라우저 문맥(쿠키·저장소를 나누지 않는 "처음 보는 사람") + 처음부터 붙일 헤더(개발 우회 사용자 바꾸기)
 async function freshTab(url, headers = null) {
   const ctxId = (await browser.send("Target.createBrowserContext", {})).result.browserContextId;
   const targetId = (await browser.send("Target.createTarget", { url: "about:blank", browserContextId: ctxId })).result.targetId;
-  const T = await attach(`ws://127.0.0.1:9334/devtools/page/${targetId}`);
+  const T = await attach(`ws://127.0.0.1:${CDP}/devtools/page/${targetId}`);
   if (headers) { await T.send("Network.enable"); await T.send("Network.setExtraHTTPHeaders", { headers }); }
   await T.send("Page.enable");
   await T.send("Page.navigate", { url });
@@ -154,18 +156,23 @@ try {
   const link = await T.ev(`(async () => { for (let i = 0; i < 50; i++) { const v = document.getElementById('viewlink-url').value; if (v) return v; await new Promise(r => setTimeout(r, 100)); } return ''; })()`);
   const ymd = (ms) => new Date(ms + 9 * 3600_000).toISOString().slice(0, 10);
   const capYmd = ymd(Date.parse(`${ymd(Date.now())}T12:00:00+09:00`) + 365 * 86400_000);   // 시험 예배는 2030 — 기본 만료는 오늘 + 365일로 깎인다
-  check("편집기 → 보기 링크 만들기(기본 만료 = 예배일 + 14일, 최대 오늘 + 365일)", /^http:\/\/127\.0\.0\.1:8787\/v\/[A-Za-z0-9_-]{43}$/.test(link) && exp0 === capYmd, `만료 ${exp0} · ${await T.ev(`document.querySelector('.toast')?.textContent || ''`)}`);
+  check("편집기 → 보기 링크 만들기(기본 만료 = 예배일 + 14일, 최대 오늘 + 365일)", new RegExp(`^${BASE.replace(/\./g, "\\.")}/v/[A-Za-z0-9_-]{43}$`).test(link) && exp0 === capYmd, `만료 ${exp0} · ${await T.ev(`document.querySelector('.toast')?.textContent || ''`)}`);
   const rows = await T.ev(`document.querySelectorAll('#viewlink-list .vl-row').length`);
   await T.shot(join(SP, "editor-viewlink.png"));
+  const hidDefault = await T.ev(`document.getElementById('viewlink-hidden').checked`);
   const V = await freshTab(link);
   await sleep(2500);
-  const want = all.length - 1;
-  const v1 = await V.ev(`({ count: document.getElementById('count').textContent, title: document.getElementById('title').textContent, msg: document.getElementById('msg').hidden,
-    stage: document.querySelectorAll('#deck .stage, #deck > *').length, top: document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('#deck') ? 'deck' : document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.id, robots: document.querySelector('meta[name=robots]')?.content,
-    urls: performance.getEntriesByType('resource').map(e => new URL(e.name).pathname) })`);
+  const want = all.length;   // 새 링크 기본 = 숨긴 장 포함(숨김 표시)
+  const v1 = await V.ev(`({ cards: document.querySelectorAll('#list .card').length, hid: document.querySelectorAll('#list .card.is-hidden .tag.hid').length,
+    single: document.getElementById('single').hidden, title: document.getElementById('title').textContent, msg: document.getElementById('msg').hidden,
+    robots: document.querySelector('meta[name=robots]')?.content, urls: performance.getEntriesByType('resource').map(e => new URL(e.name).pathname) })`);
   const onlyView = v1.urls.every((u) => u.startsWith("/v/"));
-  check("새 문맥(로그인 없음)에서 열림 · 숨긴 장 빠짐 · 첫 장", v1.count === `1 / ${want}` && v1.title === "합성 클라우드 편집" && v1.msg === true && v1.top === "deck" && v1.stage > 0 && /noindex/.test(v1.robots || ""), `${v1.count} · 요소 ${v1.stage} · 맨 위 ${v1.top}`);
+  check("새 문맥(로그인 없음)에서 열림 · 전체 장 목록 · 숨긴 장도 '숨김' 표시로(새 링크 기본 = 포함)", hidDefault === true && v1.cards === want && v1.hid === 1 && v1.single === true && v1.title === "합성 클라우드 편집" && v1.msg === true && /noindex/.test(v1.robots || ""), `${v1.cards}장 · 숨김 ${v1.hid}`);
   check("보기 화면이 부른 주소는 전부 /v/…(도구·WebSocket·/uploads 없음)", onlyView && v1.urls.some((u) => /\/v\/[^/]{43}\/data$/.test(u)), v1.urls.filter((u) => !u.startsWith("/v/")).join(",") || `${v1.urls.length}개`);
+  const at = await V.ev(`(() => { const r = document.querySelector('#list .card[data-i="1"] .frame').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  for (const type of ["mousePressed", "mouseReleased"]) await V.send("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button: "left", clickCount: 1 });
+  await sleep(700);
+  const c1 = await V.ev(`({ open: !document.getElementById('single').hidden, count: document.getElementById('count').textContent })`);
   await V.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
   await V.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
   await sleep(600);
@@ -173,10 +180,21 @@ try {
   for (const type of ["mousePressed", "mouseReleased"]) await V.send("Input.dispatchMouseEvent", { type, x: 100, y: 400, button: "left", clickCount: 1 });
   await sleep(600);
   const c3 = await V.ev(`document.getElementById('count').textContent`);
-  check("키보드로 다음 · 화면 왼쪽 탭으로 이전", c2 === `2 / ${want}` && c3 === `1 / ${want}`, `${c2} → ${c3}`);
-  const img = await V.ev(`(async () => { const i = [...document.querySelectorAll('#deck img')].find(x => x.src.includes('/m/')); if (!i) return null; await i.decode().catch(() => {}); return [new URL(i.src).pathname.replace(/[^/]{43}/, '<t>'), i.naturalWidth]; })()`);
-  check("이미지는 /v/<t>/m/<sha256> 로 받아 그린다", !img || (/^\/v\/<t>\/m\/[0-9a-f]{64}\.webp$/.test(img[0]) && img[1] > 0), img ? img.join(" · ") : "(첫 장 이미지 없음)");
+  check("목록에서 장을 누르면 크게 · 키보드로 다음 · 화면 왼쪽 탭으로 이전", c1.open && c1.count === `2 / ${want}` && c2 === `3 / ${want}` && c3 === `2 / ${want}`, `${c1.count} → ${c2} → ${c3}`);
+  await V.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await sleep(500);
+  const img = await V.ev(`(async () => { const i = [...document.querySelectorAll('#list img')].find(x => x.src.includes('/m/')); if (!i) return null; await i.decode().catch(() => {}); return [new URL(i.src).pathname.replace(/[^/]{43}/, '<t>'), i.naturalWidth]; })()`);
+  check("Esc로 목록 · 이미지는 /v/<t>/m/<sha256> 로 받아 그린다", (await V.ev(`document.getElementById('single').hidden`)) && (!img || (/^\/v\/<t>\/m\/[0-9a-f]{64}\.webp$/.test(img[0]) && img[1] > 0)), img ? img.join(" · ") : "(이미지 없음)");
   await V.shot(join(SP, "viewer.png"));
+
+  //    편집기 목록 행의 "숨긴 장" 칸을 끄면 → 보는 화면이 다시 확인할 때 숨긴 장이 빠진다
+  await T.ev(`document.querySelector('#viewlink-list .vl-row .vl-hid input').click(), true`);
+  await sleep(1200);
+  const offRow = await T.ev(`document.querySelector('#viewlink-list .vl-row .vl-hid input').checked`);
+  await V.ev(`document.dispatchEvent(new Event('visibilitychange')), true`);
+  await sleep(1500);
+  const v2 = await V.ev(`({ cards: document.querySelectorAll('#list .card').length, hid: document.querySelectorAll('#list .card.is-hidden').length })`);
+  check("편집기에서 '숨긴 장' 끄기 → 보는 화면에서 숨긴 장이 빠진다", offRow === false && v2.cards === want - 1 && v2.hid === 0, `${v2.cards}장 · 숨김 ${v2.hid}`);
   check("보기 화면 오류 없음", V.errors.length === 0, V.errors.slice(0, 3).join(" | "));
 
   // ⑧ 편집기에서 취소 → 보는 화면이 다시 확인할 때 닫힌다
@@ -185,8 +203,8 @@ try {
   const st = await T.ev(`document.querySelector('#viewlink-list .vl-row b')?.textContent || ''`);
   await V.ev(`document.dispatchEvent(new Event('visibilitychange')), true`);
   await sleep(1200);
-  const closed = await V.ev(`({ msg: document.getElementById('msg').hidden ? '' : document.getElementById('msg').textContent, deck: document.getElementById('deck').children.length })`);
-  check("편집기에서 취소 → 목록 '취소됨' · 보던 화면도 닫힘", rows >= 1 && /취소됨/.test(st) && /취소/.test(closed.msg) && closed.deck === 0, `${st} · ${closed.msg.split("\n")[0]}`);
+  const closed = await V.ev(`({ msg: document.getElementById('msg').hidden ? '' : document.getElementById('msg').textContent, cards: document.querySelectorAll('#list .card').length, deck: document.getElementById('deck').children.length })`);
+  check("편집기에서 취소 → 목록 '취소됨' · 보던 화면도 닫힘", rows >= 1 && /취소됨/.test(st) && /취소/.test(closed.msg) && closed.cards === 0 && closed.deck === 0, `${st} · ${closed.msg.split("\n")[0]}`);
   V.close();
 
   // ⑨ 검토자에게는 보기 링크 버튼이 없다(서버도 FORBIDDEN — e2e-view.js)

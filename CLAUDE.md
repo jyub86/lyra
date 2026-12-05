@@ -28,6 +28,17 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.32 (공개 보기 링크: 전체 장 목록 · 숨긴 장 포함 스위치)** — 구현 기준(현행). 운영 = **`docs/cloud-cutover.md` 8절** (v4.28의 "보이는 장만"을 대체)
+> - **숨긴 장 = 링크마다** `view_links.include_hidden`: 새 링크 기본 **1(포함 — "숨김" 표시 + 흐린 틀)**, **이 기능 전 링크는 0(빼기)**(만든 사람이 "숨긴 장은 빠진다"를 보고 보냈다 —
+>   `migrateViewLinks`가 열을 DEFAULT 0으로 비파괴 추가). `create_view_link`·`update_view_link`(만료일 또는 숨긴 장 — 둘 중 하나 이상)에 `include_hidden`(참/거짓만).
+>   편집기 🔗 보기 링크 = 만들기 옆 "숨긴 장 포함"(기본 켬) + 목록 행마다 "숨긴 장". 미디어 허용 목록도 같은 규칙(빼기 링크에서 숨긴 장 파일 404).
+>   `/data`에 `include_hidden`·숨긴 장의 `hidden: true`·`posters`(대표 프레임이 있는 영상 sha). 대표 프레임 = 새 경로 **`/v/<토큰>/p/<영상 sha256>.jpg`**(R2 `posters/<sha>.jpg`, 같은 허용 목록).
+> - **화면(`client/viewer/`)**: 기본 = **전체 장 목록**(16:9 · 장 번호 · 순서 제목(`bind` label/title) · 가까운 장만 그리고 멀어진 장은 지운다(IntersectionObserver 둘) ·
+>   **목록에서는 영상을 틀지 않고 대표 프레임**) · 바로 가기(순서 제목·장 번호) · ⊞ 작게 보기(기기에 기억). 장을 누르면 **한 장씩 크게**(예전 화면 — 키·탭·밀기 ·
+>   아래로 밀기/Esc = 목록 · 영상은 여기서 재생 · `#p=N` + history — 휴대폰 뒤로 가기 = 목록 · 닫으면 보던 자리, 넘겼으면 마지막 본 장). `content-visibility`는 쓰지 않는다.
+> - 실측(스테이징, 170장): 처음 = 화면 1 + data 1 + 그림 17 + 대표 프레임 1 · 끝까지 Worker 156 / DO 155 · `/data` DO 4ms(캐시 없을 때) · 모든 경로 Worker ≤4ms.
+>   Cloudflare 분석 비콘은 HTML에 끼워 넣어지지만 CSP가 막는다(요청 시도는 DevTools에 보인다 — 응답 0).
+> - 시험: `bun run test` **222개**(`view.test.js` 17), `e2e-view.js` **97개**(휴대폰·아이패드·PC 화면 사진), `e2e-editor.js` **18개**(`E2E_PORT`·`E2E_CDP_PORT`로 비켜 갈 수 있다).
 > ⚠️ **v4.31 (여러 장 한 번에 바꾸기 속도 — 묶음 도구 · 바뀐 장만 알림 · 낙관적 편집기)** — 구현 기준(현행). 실측 표 = `cloud/README.md` "여러 장 한 번에 바꾸기"
 > - 왜: 클라우드 첫 실사용 날(2026-12-05) 여러 장을 골라 숨기기가 느렸다. 원인 셋: ① 편집기가 **장마다 따로** 불렀다(숨기기·지우기 50장 = 요청 50번 —
 >   지연 100ms면 5.5초, 스테이징 실측 3.8초) ② 쓰기마다 편집기가 `get_service`로 **예배 전체**(185장 · 136KB · 행 읽기 186)를 다시 읽었고, 다른 편집기·발표 화면도

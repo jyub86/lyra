@@ -4231,6 +4231,7 @@ async function openViewLinks() {
   if (!state.serviceId) { toast("예배를 먼저 선택하세요"); return; }
   $("viewlink-made").hidden = true;
   $("viewlink-url").value = "";
+  $("viewlink-hidden").checked = true;   // 새 링크 기본 = 숨긴 장도 "숨김" 표시로 보인다(밖에 보낼 링크면 끈다)
   const exp = $("viewlink-exp");
   exp.value = defaultViewExpiry();
   exp.min = ymdKst(new Date());
@@ -4256,6 +4257,18 @@ async function renderViewLinks() {
     const meta = document.createElement("div"); meta.className = "vl-meta";
     meta.textContent = `${l.created_by || "?"} · ${fmtKst(l.created_at)} 만듦 · 요청 ${l.hits}회` + (l.revoked_at ? ` · ${fmtKst(l.revoked_at)} 취소` : "");
     info.append(b, meta);
+    // 숨긴 장 포함 — 링크마다. 바꾸면 다음 요청부터(이미 열린 화면은 다시 확인할 때) 듣는다.
+    const hid = document.createElement("label");
+    hid.className = "vl-hid";
+    hid.title = "숨긴 장(발표에서 건너뛰는 장)도 '숨김' 표시와 함께 보여 줍니다";
+    const hidBox = document.createElement("input");
+    hidBox.type = "checkbox"; hidBox.checked = !!l.include_hidden; hidBox.disabled = l.state === "revoked";
+    hidBox.onchange = async () => {
+      try { await callTool("update_view_link", { link_id: l.id, include_hidden: hidBox.checked }); toast(hidBox.checked ? "숨긴 장도 보여 줍니다" : "숨긴 장을 뺐습니다"); }
+      catch (e) { toast(e.message); }
+      renderViewLinks();
+    };
+    hid.append(hidBox, " 숨긴 장");
     const exp = document.createElement("input");
     exp.type = "date"; exp.value = ymdKst(new Date(l.expires_at)); exp.title = "만료일(그날 끝까지)"; exp.disabled = !!l.revoked_at;
     exp.onchange = async () => {
@@ -4271,14 +4284,14 @@ async function renderViewLinks() {
       catch (e) { toast(e.message); }
       renderViewLinks();
     };
-    row.append(info, exp, rv);
+    row.append(info, hid, exp, rv);
     box.append(row);
   }
 }
 async function createViewLink() {
   if (!state.serviceId) return;
   try {
-    const r = await callTool("create_view_link", { service_id: state.serviceId, expires_on: $("viewlink-exp").value || undefined });
+    const r = await callTool("create_view_link", { service_id: state.serviceId, expires_on: $("viewlink-exp").value || undefined, include_hidden: $("viewlink-hidden").checked });
     $("viewlink-url").value = r.url || (location.origin + r.path);
     $("viewlink-made").hidden = false;
     $("viewlink-url").select();

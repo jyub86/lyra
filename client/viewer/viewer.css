@@ -1,29 +1,155 @@
+/* 공개 보기 화면(/v/<토큰>) — 전체 장 목록(기본) + 한 장씩 크게(#single). 휴대폰·아이패드·PC 모두. */
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #fff; font: 15px/1.4 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
-.screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
-/* 16:9를 화면에 맞춘다(발표 화면과 같은 배치). 휴대폰 세로면 위아래가 남는다. */
-.deck { position: relative; width: min(100vw, 177.78vh); aspect-ratio: 16 / 9; overflow: hidden; }
+:root {
+  --bg: #0b0c10; --panel: rgba(15, 17, 24, .92); --line: rgba(255, 255, 255, .12);
+  --fg: #ecedf2; --muted: #9aa0ad; --accent: #7aa2f7; --hidden: #f0b45a;
+  --gutter: 16px; --tile-min: 340px; --top-h: 60px;
+}
+html { background: var(--bg); color-scheme: dark; }
+body {
+  margin: 0; min-height: 100%; background: var(--bg); color: var(--fg);
+  font: 15px/1.4 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+/* 한 장씩 보기가 열려 있는 동안 뒤의 목록이 굴러가지 않게(닫으면 보던 자리로 되돌린다 — viewer.js) */
+html.lock, html.lock body { overflow: hidden; }
+button { font: inherit; }
+
+/* ── 위 막대(제목 · 도구) — 목록에서만 ─────────────────────────────────────────── */
+.top {
+  position: sticky; top: 0; z-index: 4;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: max(10px, env(safe-area-inset-top)) max(var(--gutter), env(safe-area-inset-right)) 10px max(var(--gutter), env(safe-area-inset-left));
+  background: var(--panel); border-bottom: 1px solid var(--line);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+.head { flex: 1 1 220px; min-width: 0; }
+.ttl { margin: 0; font-size: 17px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.sub .hid-note { color: var(--hidden); }
+.tools { display: flex; gap: 6px; flex: 0 0 auto; }
+.tbtn {
+  min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px;
+  background: rgba(255, 255, 255, .06); color: var(--fg); font-size: 14px; cursor: pointer; white-space: nowrap;
+}
+.tbtn:hover { background: rgba(255, 255, 255, .13); }
+.tbtn:focus-visible, .frame:focus-visible, .nav:focus-visible, .jump-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tbtn.icon { min-width: 36px; padding: 0 8px; font-size: 16px; }
+.tbtn.primary { background: var(--accent); border-color: var(--accent); color: #0b0c10; font-weight: 700; }
+.tbtn.primary:hover { background: #93b4fa; }
+.tbtn[aria-pressed="true"] { background: rgba(122, 162, 247, .22); border-color: var(--accent); }
+@media (max-width: 420px) {
+  .tools { width: 100%; }
+  .tools .tbtn { flex: 1; }
+  .tools .tbtn.icon { flex: 0 0 auto; }
+}
+
+/* ── 전체 장 목록 ─────────────────────────────────────────────────────────── */
+/* 기본 = 읽을 수 있는 크기(휴대폰 1열 · 아이패드 2~3열 · PC 3~4열). ⊞ = 작게(한눈에 더 많이). */
+.list {
+  display: grid; gap: 14px; align-items: start;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-min)), 1fr));
+  max-width: 1680px; margin: 0 auto;
+  padding: 14px max(var(--gutter), env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom)) max(var(--gutter), env(safe-area-inset-left));
+}
+@media (min-width: 1200px) { :root { --tile-min: 420px; } }   /* PC: 3열(한 장 ≈ 460px — 가사가 읽힌다) */
+body.dense { --tile-min: 210px; }
+body.dense .list { gap: 10px; }
+@media (max-width: 520px) { body.dense .list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
+
+/* 순서 제목(순서 구분 장 — 템플릿의 label·title 칸) — 줄을 바꿔 그 순서의 장들을 묶는다 */
+.sec {
+  grid-column: 1 / -1; margin: 10px 2px -4px; font-size: 14px; font-weight: 700; color: var(--accent);
+  display: flex; align-items: baseline; gap: 8px; scroll-margin-top: calc(var(--top-h) + 8px);
+}
+.sec:first-child { margin-top: 0; }
+.sec .sec-no { color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.card { margin: 0; min-width: 0; scroll-margin-top: calc(var(--top-h) + 12px); scroll-margin-bottom: 12px; }
+.frame {
+  position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden;
+  border-radius: 8px; background: #15171d; cursor: zoom-in;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.frame > .slide-layers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.frame:hover { box-shadow: 0 0 0 2px rgba(122, 162, 247, .7); }
+.no {
+  position: absolute; left: 6px; top: 6px; z-index: 3; min-width: 24px; padding: 1px 7px; border-radius: 999px;
+  background: rgba(0, 0, 0, .66); color: #fff; font-size: 12px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums;
+}
+.tag { position: absolute; z-index: 3; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.tag.hid { right: 6px; top: 6px; background: var(--hidden); color: #1a1205; }
+.tag.vid { right: 6px; bottom: 6px; background: rgba(0, 0, 0, .66); color: #fff; font-weight: 600; }
+/* 숨긴 장: 흐리게 + 점선 테두리 + "숨김" 표시 */
+.card.is-hidden .frame { box-shadow: 0 0 0 2px var(--hidden); outline: 2px dashed rgba(240, 180, 90, .55); outline-offset: 3px; }
+.card.is-hidden .frame > .slide-layers { opacity: .42; filter: grayscale(.35); }
+body.dense .no, body.dense .tag { font-size: 11px; padding: 0 6px; }
+/* 한 장씩 보기에서 돌아왔을 때 그 장을 잠깐 짚어 준다 */
+.card.flash .frame { animation: flash 1.4s ease-out; }
+@keyframes flash { 0%, 40% { box-shadow: 0 0 0 4px var(--accent); } 100% { box-shadow: 0 0 0 1px var(--line); } }
+@media (prefers-reduced-motion: reduce) { .card.flash .frame { animation: none; box-shadow: 0 0 0 3px var(--accent); } }
+
+/* ── 한 장씩 보기(발표 화면과 같은 배치) ─────────────────────────────────────────── */
+.single { position: fixed; inset: 0; z-index: 8; background: #000; overscroll-behavior: contain; }
+.single[hidden] { display: none; }
+.screen {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #000;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+}
+/* 16:9를 화면에 맞춘다. 휴대폰 세로면 위아래가 남는다. */
+.deck { position: relative; width: min(100vw, 177.78vh); width: min(100dvw, 177.78dvh); aspect-ratio: 16 / 9; overflow: hidden; }
 .deck .slide-layers { position: absolute; inset: 0; width: 100%; }
 .deck > .layer-bg { position: absolute; inset: 0; z-index: 0; }
 .deck .slide-layers.on-live-bg { background: transparent; }
+.hid-badge {
+  position: absolute; z-index: 6; left: 50%; transform: translateX(-50%); top: max(12px, env(safe-area-inset-top));
+  padding: 4px 12px; border-radius: 999px; background: var(--hidden); color: #1a1205; font-size: 13px; font-weight: 700;
+  white-space: nowrap; pointer-events: none;
+}
+.hid-badge[hidden] { display: none; }
 
 .bar {
-  position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  position: absolute; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%);
   display: flex; align-items: center; gap: 8px; padding: 6px 8px; max-width: calc(100vw - 24px);
-  background: rgba(15, 17, 24, .78); border: 1px solid rgba(255, 255, 255, .14); border-radius: 999px;
-  transition: opacity .4s; z-index: 5;
+  background: rgba(15, 17, 24, .8); border: 1px solid rgba(255, 255, 255, .14); border-radius: 999px;
+  transition: opacity .4s; z-index: 7;
 }
 .bar.fade { opacity: 0; pointer-events: none; }
-.nav { min-width: 40px; height: 36px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, .1); color: #fff; font-size: 15px; cursor: pointer; }
+.nav { min-width: 44px; height: 40px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, .1); color: #fff; font-size: 16px; cursor: pointer; }
 .nav:hover { background: rgba(255, 255, 255, .2); }
 .nav:disabled { opacity: .35; cursor: default; }
-.title { max-width: 42vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: rgba(255, 255, 255, .75); font-size: 13px; padding: 0 4px; }
+.nav[hidden] { display: none; }
 .count { color: #fff; font-variant-numeric: tabular-nums; font-size: 14px; padding: 0 4px; white-space: nowrap; }
-@media (max-width: 520px) { .title { display: none; } }
+
+/* ── 바로 가기(순서 · 장 번호) ─────────────────────────────────────────────── */
+.sheet { position: fixed; inset: 0; z-index: 9; display: flex; align-items: flex-start; justify-content: center; background: rgba(0, 0, 0, .55); padding: 8vh 12px 12px; }
+.sheet[hidden] { display: none; }
+.sheet-box {
+  width: min(520px, 100%); max-height: 84vh; display: flex; flex-direction: column;
+  background: #14161d; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); overflow: hidden;
+}
+.sheet-head { display: flex; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.sheet-head strong { flex: 1; font-size: 16px; }
+.sheet-no { display: flex; gap: 6px; }
+.sheet-no input {
+  width: 96px; min-height: 36px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: #0b0c10; color: var(--fg); font-size: 16px; /* 16px = iOS가 확대하지 않는 크기 */
+}
+.jump-list { list-style: none; margin: 0; padding: 6px; overflow: auto; -webkit-overflow-scrolling: touch; }
+.jump-list button {
+  display: flex; gap: 10px; width: 100%; padding: 10px 10px; border: 0; border-radius: 8px; background: none; color: var(--fg);
+  text-align: left; cursor: pointer; font-size: 15px; align-items: baseline;
+}
+.jump-list button:hover { background: rgba(255, 255, 255, .07); }
+.jump-list .j-no { flex: 0 0 auto; min-width: 3.2em; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.jump-list .j-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jump-list .j-hid { color: var(--hidden); font-size: 12px; flex: 0 0 auto; }
+.jump-list .is-sec .j-t { font-weight: 700; }
+.jump-list .is-cur button { background: rgba(122, 162, 247, .16); }
 
 .msg {
   position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
-  padding: 24px; background: #0b0c10; color: #e8e8ee; font-size: 17px; z-index: 10; white-space: pre-line;
+  padding: 24px; background: var(--bg); color: #e8e8ee; font-size: 17px; z-index: 10; white-space: pre-line;
 }
 /* hidden 속성이 display:flex에 지지 않게(안 그러면 빈 막이 장을 덮는다 — e2e-editor가 잡았다) */
 .msg[hidden] { display: none; }

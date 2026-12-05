@@ -5,25 +5,59 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="robots" content="noindex, nofollow, noarchive" />
   <meta name="referrer" content="no-referrer" />
+  <meta name="color-scheme" content="dark" />
   <title>예배 보기</title>
   <link rel="icon" type="image/svg+xml" href="/v/_/favicon.svg" />
   <link rel="stylesheet" href="/v/_/fonts/fonts.css" />
   <link rel="stylesheet" href="/v/_/slide.css" />
   <link rel="stylesheet" href="/v/_/viewer.css" />
 </head>
-<!-- 공개 보기 링크(/v/<토큰>) — 로그인 없이 예배 하나를 넘겨 보기만 한다. 편집·발표 조작 화면이 아니다.
+<!-- 공개 보기 링크(/v/<토큰>) — 로그인 없이 예배 하나를 보기만 한다. 편집·발표 조작 화면이 아니다.
+     기본 = 전체 장을 위에서 아래로(목록). 장을 누르면 한 장씩 크게(#single) — 닫으면 보던 자리로 돌아온다.
      이 파일은 /v/_/ 정적 자산이고, Worker가 /v/<토큰> 주소로 그대로 돌려준다(cloud/src/worker.js). -->
 <body>
-  <div id="screen" class="screen">
-    <div id="deck" class="deck" aria-live="polite"></div>
+  <header id="top" class="top">
+    <div class="head">
+      <h1 id="title" class="ttl"></h1>
+      <div id="sub" class="sub"></div>
+    </div>
+    <div class="tools">
+      <button id="jump-btn" class="tbtn" type="button" aria-haspopup="dialog" title="순서·장 번호로 바로 가기">바로 가기</button>
+      <button id="size-btn" class="tbtn icon" type="button" aria-pressed="false" title="작게 보기(한눈에 더 많이)">⊞</button>
+      <button id="play-btn" class="tbtn primary" type="button" title="한 장씩 크게 보기(Enter)">▶ 한 장씩</button>
+    </div>
+  </header>
+
+  <main id="list" class="list" aria-label="전체 장"></main>
+
+  <div id="single" class="single" hidden role="dialog" aria-modal="true" aria-label="한 장씩 보기">
+    <div id="screen" class="screen">
+      <div id="deck" class="deck" aria-live="polite"></div>
+    </div>
+    <span id="hid-badge" class="hid-badge" hidden>숨긴 장 · 발표에서 건너뜀</span>
+    <div id="bar" class="bar">
+      <button id="back" class="nav" type="button" aria-label="전체 보기로 돌아가기" title="전체 보기(Esc)">☰</button>
+      <button id="prev" class="nav" type="button" aria-label="이전 장">◀</button>
+      <span id="count" class="count"></span>
+      <button id="next" class="nav" type="button" aria-label="다음 장">▶</button>
+      <button id="full" class="nav" type="button" aria-label="전체 화면">⛶</button>
+    </div>
   </div>
-  <div id="bar" class="bar">
-    <button id="prev" class="nav" aria-label="이전 장">◀</button>
-    <span id="title" class="title"></span>
-    <span id="count" class="count"></span>
-    <button id="next" class="nav" aria-label="다음 장">▶</button>
-    <button id="full" class="nav" aria-label="전체 화면">⛶</button>
+
+  <div id="jump" class="sheet" hidden role="dialog" aria-modal="true" aria-label="바로 가기">
+    <div class="sheet-box">
+      <div class="sheet-head">
+        <strong>바로 가기</strong>
+        <span class="sheet-no">
+          <input id="jump-no" type="number" inputmode="numeric" min="1" placeholder="장 번호" aria-label="장 번호" />
+          <button id="jump-go" class="tbtn" type="button">가기</button>
+        </span>
+        <button id="jump-close" class="tbtn icon" type="button" aria-label="닫기">✕</button>
+      </div>
+      <ol id="jump-list" class="jump-list"></ol>
+    </div>
   </div>
+
   <div id="msg" class="msg" hidden></div>
   <script type="module" src="/v/_/viewer.js"></script>
 </body>

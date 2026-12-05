@@ -24,7 +24,7 @@ import { readPresence, presenceList } from "../../core/lib/presence.js";
 import { changedMessage } from "../../core/lib/changes.js";
 import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { scanMedia } from "./media-scan.js";
-import { VIEW_SQL, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
+import { migrateViewLinks, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
 import { MCP_LOG_SQL, createMcpGuard } from "./mcp-guard.js";
 import { signDownload } from "./uploads.js";
 
@@ -67,7 +67,7 @@ export class Church extends DurableObject {
     this.db.exec(DO_SQL);
     this.db.exec(UPLOAD_SQL);
     this.db.exec(MCP_LOG_SQL);
-    this.db.exec(VIEW_SQL);
+    migrateViewLinks(this.db);   // view_links (+ 예전 DO에 include_hidden — 예전 링크는 0 = 숨긴 장 빠짐)
     await loadTools();
     // loadTools는 격리 공간당 한 번만 시드한다 — 이 객체의 DB에도 확실히(INSERT OR IGNORE라 이미 있으면 쓰지 않는다).
     seedBuiltins(this.db, get);
@@ -141,14 +141,14 @@ export class Church extends DurableObject {
     const db = this.db;
     return {
       limits: this.viewer?.limits ?? null,
-      create: async ({ service_id, expires_on, actor, origin }) => {
+      create: async ({ service_id, expires_on, include_hidden, actor, origin }) => {
         const token = newToken();
-        const row = createViewLinkRow(db, { service_id, expires_on, actor }, token, await hashToken(token));
+        const row = createViewLinkRow(db, { service_id, expires_on, include_hidden, actor }, token, await hashToken(token));
         const path = `/v/${token}`;
         return { ...publicRow(row), url: (origin || "") + path, path, note: "이 주소는 지금 한 번만 보입니다 — 잃어버리면 새로 만드세요." };
       },
       list: ({ service_id }) => listViewLinks(db, { service_id }),
-      update: ({ link_id, expires_on }) => { const r = updateViewLink(db, { link_id, expires_on }); this.viewer?.invalidate(); return r; },
+      update: ({ link_id, expires_on, include_hidden }) => { const r = updateViewLink(db, { link_id, expires_on, include_hidden }); this.viewer?.invalidate(); return r; },
       revoke: ({ link_id, actor }) => { const r = revokeViewLink(db, { link_id, actor }); this.viewer?.invalidate(); return r; },
     };
   }

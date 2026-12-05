@@ -7,7 +7,7 @@
   ──▶ Worker(src/worker.js): 정적 자산 · Access JWT 확인 · 라우팅 (본문은 읽지 않는다)
         /api/* · /ws · /mcp  ──▶ 교회 Durable Object(src/church.js): SQLite + Registry + WebSocket 방 + 원격 MCP
         /uploads/<sha256>.<ext> ──▶ R2 media/<sha256>.<ext> (Range · 불변 캐시)
-        /v/<토큰>[/data | /m/<sha256>.<ext>] ──▶ 공개 보기 링크(로그인 없음 · 이 경로만 Access Bypass) → DO가 토큰·허용 목록 판단 → R2
+        /v/<토큰>[/data | /m/<sha256>.<ext> | /p/<영상 sha256>.jpg] ──▶ 공개 보기 링크(로그인 없음 · 이 경로만 Access Bypass) → DO가 토큰·허용 목록 판단 → R2
 ```
 
 - **클라우드에는 내보내기가 없다**(오너 결정 2026-12-04): PDF·이미지·`.lyra` 내보내기는 설치판에서만. 보여 줄 때는 공개 보기 링크.
@@ -42,8 +42,8 @@
 | `src/uploads.js` | media·upload_sessions 표, 올리기 주소(presigned/relay)·마치기·확인 |
 | `src/sigv4.js` | presigned URL(SigV4, WebCrypto만) |
 | `src/media-scan.js` | 옛 파일 media 행 만들기(DO 알람, R2 목록 100개씩 — 알람당 CPU 3~6ms) |
-| `src/view-links.js` | 공개 보기 링크: 토큰(해시만 저장)·만료·취소 · 보이는 장만 담은 내용 · 미디어 허용 목록 · 하루 상한(DO) |
-| `../client/viewer/` | 보기 링크 화면(`/v/_/`로 서빙) — 같은 렌더러 · 키·탭 넘기기 · 편집 UI 없음 |
+| `src/view-links.js` | 공개 보기 링크: 토큰(해시만 저장)·만료·취소 · 링크마다 숨긴 장 포함 여부(`include_hidden`) · 그 링크가 보여 주는 장만 담은 내용 · 미디어·대표 프레임 허용 목록 · 하루 상한(DO) |
+| `../client/viewer/` | 보기 링크 화면(`/v/_/`로 서빙) — 같은 렌더러 · 기본 = 전체 장 목록(한눈에) · 누르면 한 장씩 크게(키·탭·밀기) · 편집 UI 없음 |
 | `migrate/migrate.js` | 이전 도구(오너의 맥에서 실행) — `plan`·`run`·`members`·`verify` + 옮기는 날 `sync`(바뀐 행만 · 지운 행 지우기) |
 | `migrate/rollback.js` | 되돌리기 — DO 덤프 + R2 → 설치판 `worship.db` + `uploads/`(클라우드에 쓰지 않는다) |
 | `scripts/build-assets.js` | `client/`·`themes/`·`data/fonts` → `public/`(복사만) |
@@ -51,9 +51,9 @@
 | `test/*.test.js` | 단위 시험(루트 `bun run test`에 같이 돈다) |
 | `test/e2e-local.js` | 1단계 완료 기준 52개 — `wrangler dev`(읽기 전용)에 대고(성경 본문·4바이트 미디어 2개는 실데이터 사본이 있어야 통과) |
 | `test/e2e-write.js` | 2단계 쓰기 경로 29개 — `bun run dev:write`에 대고(합성 데이터 · 내보내기·`.lyra` 가져오기 경로가 없는지 포함) |
-| `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기·`.lyra` 가져오기 메뉴 없음·보기 링크(만들기·새 브라우저로 보기·넘기기·취소·검토자) 17개 |
+| `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기·`.lyra` 가져오기 메뉴 없음·보기 링크(만들기 · 새 브라우저로 목록 · 한 장씩 넘기기 · "숨긴 장" 끄기 · 취소 · 검토자) 18개 |
 | `test/e2e-mcp.js` | 원격 MCP 쓰기 35개 — 역할별 목록(보기 링크 도구는 편집자만)·봇·업로드·`build_weekly_service`·내려받기 링크·보기 링크·로그·한도(합성 데이터) |
-| `test/e2e-view.js` | 공개 보기 링크 48개 — `wrangler dev`를 스스로 띄워(포트 8789) 로그인 없이 열기·숨긴 장·미디어 허용 목록·취소·만료·하루 상한·역할·헤더 |
+| `test/e2e-view.js` | 공개 보기 링크 97개 — `wrangler dev`를 스스로 띄워(포트 8789) 로그인 없이 열기 · 숨긴 장 포함/빼기 · 미디어·대표 프레임 허용 목록 · 휴대폰·아이패드·PC 목록과 한 장씩 보기(헤드리스 크롬, 화면 사진) · 170장 요청 수 · 취소·만료·하루 상한·역할·헤더 |
 | `test/e2e-members.js` | 멤버 관리 29개 — wrangler dev(포트 8790)를 Access 수동 → 자동(가짜 Cloudflare API)으로 스스로 두 번 띄우고 헤드리스 크롬으로 화면까지(합성 데이터) |
 | `test/e2e-cutover.js` | 옮기는 날·되돌리기 18개 — wrangler dev를 읽기 전용 → 쓰기 가능으로 스스로 띄워 sync·verify·설치판 읽기 전용·이번 주 받기·rollback(합성 데이터) |
 | `../scripts/lyra-remote.js` | 주보 자동화용 셸 클라이언트(whoami 확인 · 업로드 · 도구 호출) — Claude Code와 같은 설정 파일을 읽는다 |
@@ -319,8 +319,12 @@ Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략
 
 오너 결정(2026-12-04). 운영 순서·Bypass 앱 명령·경로 확인 표·한도는 **`docs/cloud-cutover.md` 8절**.
 
-- **보기 링크** `/v/<토큰>`: 로그인 없이 한 예배를 **보기만**(숨긴 장 빠짐 · 그 예배가 쓰는 미디어만 `/v/<토큰>/m/<sha256>.<ext>` · noindex · CSP).
-  토큰은 32바이트 난수, DO `view_links`에는 sha256만(service_id · created_by · created_at · expires_at · revoked_at). 기본 만료 = 예배일 + 14일, 취소는 즉시.
+- **보기 링크** `/v/<토큰>`: 로그인 없이 한 예배를 **보기만**(그 예배가 쓰는 미디어만 `/v/<토큰>/m/<sha256>.<ext>` · 영상 대표 프레임 `/v/<토큰>/p/<영상 sha256>.jpg` · noindex · CSP).
+  토큰은 32바이트 난수, DO `view_links`에는 sha256만(service_id · created_by · created_at · expires_at · revoked_at · `include_hidden`). 기본 만료 = 예배일 + 14일, 취소는 즉시.
+  **숨긴 장**: 링크마다 `include_hidden` — 새 링크 기본 = 포함(화면에 "숨김" 표시 + 흐린 틀), 밖에 보낼 링크는 끈다(편집기 ⚙예배 → 🔗 보기 링크의 "숨긴 장 포함" ·
+  목록 행의 "숨긴 장" · `update_view_link`). **이 기능 전에 만든 링크는 0(빼기)** — 만든 사람이 "숨긴 장은 빠진다"고 알고 보냈다. 미디어 허용 목록도 같은 규칙.
+  **화면**: 기본 = 전체 장을 위에서 아래로(16:9 · 장 번호 · 순서 제목 · 가까운 장만 그리고 멀어진 장은 지운다 · 영상은 틀지 않고 대표 프레임) ·
+  바로 가기(순서 제목·장 번호) · ⊞ 작게 보기 · 장을 누르면 한 장씩 크게(키·탭·밀기 · 영상은 여기서 재생 · `#p=N` · 닫으면 보던 자리).
   Worker(`src/worker.js` `view()`)는 Access JWT 없이 이 경로만 받아 DO의 `/_view/data`·`/_view/media`(헤더 `x-lyra-view`)에 묻는다. 화면은 정적 `client/viewer/`.
   내용은 DO가 60초 기억하고 예배가 바뀌면(`changed`) 비운다. 한도: 링크별 분당 1,200(`VIEW_RATE` 바인딩) · 링크별 하루 `LYRA_VIEW_DAILY_LIMIT`(10,000) ·
   전체 하루 `LYRA_VIEW_DAILY_TOTAL`(30,000). 도구 4개는 `min_role: "editor"`(`core/tools/registry.js` — 역할 검사 한 곳에서, MCP 목록에서도 빠진다).
@@ -476,6 +480,7 @@ CPU는 `wrangler tail --format json`의 `cpuTime`(호출마다 ms 정수). 계�
 | **첫 배포 media 스캔**(R2 592개, 새 DO) — 100개 묶음 | 알람 **6번** · 알람당 DO CPU **3~6ms** · 모두 `ok`(예전 CRC32 계산 묶음: 13번 · 64~190ms) |
 | 새 DO의 첫 요청(스키마 만들기) | DO CPU 19ms(한 번만) |
 | **보기 링크**(로그인 없이) | 화면 Worker 0~1ms · `/data` Worker 1~3ms / DO 0~3ms · 미디어 Worker 1~6ms / DO 0ms · 취소 → 108ms 뒤 410 · 경로 표는 `docs/cloud-cutover.md` 8절 |
+| **보기 링크 목록 화면**(2026-12-05, 170장 · 그림 153 · 영상 배경 17장) | 처음 열기 = 화면 1 + `/data` 1 + 가까운 그림 17 + 대표 프레임 1(목록 준비 0.5~0.9초) · 끝까지 내리기 = Worker 156 · DO 155(그림마다 한 번, 같은 대표 프레임은 한 번, 다시 올라가도 0) · `/data` 48.6KB(압축 9.6KB) Worker 1ms / DO **4ms**(캐시 없을 때 — 60초 안 다시 0ms) · 그림·대표 프레임·영상 Worker 0~4ms / DO 0ms · `/v/_/` 정적 8개는 Worker를 안 부른다 |
 | 이메일 OTP(계정 전체 IdP) | 스테이징 로그인 화면에 이메일 입력 · 코드 입력 화면까지 · 틀린 코드는 거절(쿠키 없음) |
 | (예전 · 지금은 없음) Browser Run PDF · `.lyra` 스트리밍 | 25쪽 6.8초 · Worker CPU 2ms / `.lyra` 73개 105MB Worker CPU 41~84ms · 515개 528ms — Worker CPU 무료 10ms를 넘던 유일한 경로 — 오너 결정으로 뺐다 |
 

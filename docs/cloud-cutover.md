@@ -241,6 +241,8 @@
       `wrangler secret put`으로 `CF_ACCOUNT_ID` · `CF_ACCESS_POLICY_ID` · `CF_ACCESS_SYNC_TOKEN` · `LYRA_ACCESS_KEEP`(오너 이메일) · `LYRA_ACCESS_SYNC`(`1`)을 넣는다.
       화면 위쪽 상자가 ✅ "자동 맞추기 켜짐"(왼쪽 초록 줄)으로 바뀌고 **Access와 비교** 버튼이 두 목록의 차이를 보여 준다. 토큰은 정책 하나로 좁혀지지 않는다(계정의 모든 Access 앱·정책) — 위험과 줄이는 방법은 README.
       먼저 스테이징(스테이징 Access 앱의 정책 ID)에서 더하기 · 빼기 · 확인을 한 번씩 해 본다. 끄기 = `LYRA_ACCESS_SYNC` 지우기.
+      정책은 **재사용 정책**이어야 한다(앱 안에만 있는 정책은 PUT이 404 — `cf zero-trust access applications policies make-reusable <정책 id> --app-id <앱 id>`).
+      토큰은 cf CLI로는 사용자 소유로만 만들어진다(계정 소유는 403). 명령과 대시보드 대안 · 만료 관리는 README "켜는 순서".
 
 시험: `cloud/test/members.test.js`(20개, 루트 `bun run test`) · `cloud/test/e2e-members.js` 29개(스스로 wrangler dev 8790 · 수동 → 가짜 Cloudflare API로 자동 · 헤드리스 크롬).
 스테이징(합성 데이터 · 무료 플랜): 관리자 더하기 · 역할 바꾸기 · 빼기 · 편집자 · 검토자 403과 메뉴 없음 · 원격 MCP 목록에 없음 · 마지막 관리자 보호 · 자기 자신 보호 · 기록 — 23/23.

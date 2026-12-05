@@ -384,6 +384,9 @@ Lyra 표만 바꾸면 Access 정책은 그대로 남는다. 그러면 두 가지
   - 화면의 **Access와 비교** 버튼(`access_sync_status`)은 Access에만 있는 이메일과 Lyra에만 있는 이메일을 보여 준다. 줄마다 있는 **Access에 더하기 / Access에서 빼기** 버튼(`sync_access_members`)으로 고친다.
     - 더할 이메일은 Lyra 멤버여야 하고, 뺄 이메일은 Lyra 멤버가 아니어야 한다.
     - 자기 자신과 KEEP 이메일은 뺄 수 없다.
+  - 정책은 **재사용(reusable) 정책**이어야 한다. 앱 안에만 있는 정책은 이 경로(`/access/policies/<id>`)로 읽기는 되지만 **PUT이 404**(`access.api.error.not_found`)다 —
+    스테이징에서 실제로 걸렸다(실패해도 Lyra 변경은 남고 기록에 `Access: 실패 — … 404`). 바꾸는 법: `cf zero-trust access applications policies make-reusable <정책 id> --app-id <앱 id>`
+    (같은 id로 같은 앱에 그대로 붙어 있고 include도 그대로다). 운영 멤버 정책은 처음부터 재사용 정책이다(편집기 · `/mcp` · 서명 경로 아래 앱 셋이 함께 쓴다).
 
 | 비밀값 · 변수 | 뜻 |
 |---|---|
@@ -403,6 +406,24 @@ Lyra 표만 바꾸면 Access 정책은 그대로 남는다. 그러면 두 가지
   - 코드는 그 정책 ID 하나만 GET/PUT하고, 바뀐 이메일만 고치고, 고친 뒤 다시 읽어 확인한다.
   - 부르는 사람·오너 보호, `allow` 확인, 기록을 둔다.
   - 스위치는 기본으로 꺼 둔다.
+**켜는 순서**(2026-12-05에 한 그대로 — 값은 한 번도 화면에 찍지 않는다):
+1. 토큰 만들기. `cf accounts tokens create`(계정 소유)는 cf CLI 로그인(OAuth)으로는 **403**이라 **사용자 소유 토큰**으로 만들었다(권한·범위·만료는 같다).
+   ```sh
+   cf user tokens permission-groups list    # "Access: Apps and Policies Write" 중 scopes가 com.cloudflare.api.account인 것의 id
+   # policies.json = [{"effect":"allow","permission_groups":[{"id":"<그 id>"}],"resources":{"com.cloudflare.api.account.<계정 id>":"*"}}]
+   cf user tokens create --dry-run --name lyra-access-member-sync --expires-on <1년 뒤>T00:00:00Z --policies @policies.json
+   ```
+   `--dry-run`을 빼고 실행할 때는 출력을 화면에 두지 말고, 결과 JSON의 `value`만 꺼내 `npx wrangler secret put CF_ACCESS_SYNC_TOKEN --config <설정>`의 입력으로 바로 넘긴다
+   (스테이징·운영 둘 다 같은 토큰 — 같은 계정이다). 계정 소유 토큰으로 바꾸려면 대시보드 **Manage Account → Account API Tokens → Create Token → Custom token** →
+   Permissions `Account · Access: Apps and Policies · Edit` → Account Resources `Include · 이 계정` → TTL 1년 → 만든 값을 같은 방법으로 넣고 예전 토큰은 지운다.
+2. 비밀값: `CF_ACCOUNT_ID` · `CF_ACCESS_POLICY_ID` · `LYRA_ACCESS_KEEP`(오너 이메일)을 `wrangler secret put`으로(입력으로 넘기고 화면에 찍지 않는다).
+3. **스테이징 먼저**: 스테이징 멤버 정책(재사용으로 바꾼 것)에 대고 `LYRA_ACCESS_SYNC=1` → 합성 주소로 더하기 · 역할 바꾸기 · 빼기 → `cf`로 정책을 따로 읽어
+   **정확히 그만큼** 바뀌었는지, 오너가 그대로인지, 기록에 `Access: 반영됨(+…)`·`(−…)`이 남는지 본다.
+4. 운영: `LYRA_ACCESS_SYNC=1` → 관리자 화면에서 예약된 가짜 주소(예: `…@example.org`) 하나로 더하기 → 정책에 보이는지 → 빼기 → 사라졌는지. 그동안 오너 로그인이 그대로인지.
+**지금 상태(2026-12-05)**: 스테이징 · 운영 모두 **켜짐**. 토큰 = 사용자 소유 `lyra-access-member-sync`(`Access: Apps and Policies Write` · 이 계정 하나 · 2027-12-05 만료).
+스테이징 9/9(합성 주소 +1 → 역할 바꾸기 변화 없음 → −1 · 오너 그대로 · 기록), 운영: 오너 세션에서 `…@example.org` 하나를 더하고 빼며 매번 `cf`로 정책을 읽어
+1 → 2 → 1(오너 그대로 · 이름 · decision · 앱 3개 그대로), 기록에 `Access: 반영됨(+…)`·`(−…)`, 오너 로그인 유지.
+- 토큰 만료(만든 날 + 1년) 전에 새 토큰을 만들어 `CF_ACCESS_SYNC_TOKEN`만 바꾼다. 만료되면 더하기·빼기는 그대로 되고 Access만 매번 실패 + 붙여 넣을 명령이 나온다.
 - 끄려면 `LYRA_ACCESS_SYNC`를 지우거나 `0`으로 바꾼다(코드 배포 없이 비밀값만). 토큰 비밀값을 지워도 수동으로 돌아간다(토큰만 취소하고 비밀값을 두면 매번 실패 이유 + 붙여 넣을 명령이 나온다).
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)

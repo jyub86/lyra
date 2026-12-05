@@ -37,3 +37,54 @@ export function keyLabel(key) {
   if (kind === "content") return `${TYPE_LABEL[a] || a} ${FIELD_LABEL[b] || b}`;
   return `${TYPE_LABEL[a] || a} ${b}번째`;
 }
+
+// ── 짝지은 요소에 적용하기 — 서버 도구와 편집기가 **같은 함수**를 쓴다 ─────────────────────────
+// 편집기는 서버 답을 기다리지 않고 화면에 먼저 그린다(여러 장 한 번에 고치기·서식 복사). 서버가 돌려준
+// rev가 "내가 본 rev + 1"이면 그 사이 아무도 안 고친 것이므로 서버 결과 = 이 함수의 결과다(다시 읽지 않는다).
+// 규칙이 둘로 갈라지면 화면과 저장된 내용이 달라진다 — 그래서 여기 한 곳에만 둔다.
+
+// 서식(디자인)으로 취급하는 필드 — 내용은 건드리지 않고 이것만 덮어쓴다(copy_slide_style · apply_template style).
+export const STYLE_FIELDS = ["font", "size", "color", "align", "valign", "weight",
+  "line_height", "x", "y", "w", "h", "opacity"];
+
+// update_elements: key가 같은 요소에 patch의 필드만 덮어쓴다(값 null = 그 필드 삭제).
+// → { elements, hits } — hits = 짝이 맞은 요소 수(0이면 그 장은 쓰지 않는다).
+export function patchElements(els, key, patch) {
+  const keys = matchKeys(els || []);
+  let hits = 0;
+  const elements = (els || []).map((e, i) => {
+    if (keys[i] !== key) return e;
+    hits++;
+    const out = { ...e };
+    for (const [k, v] of Object.entries(patch || {})) {
+      if (v === null) delete out[k]; else out[k] = v;
+    }
+    // 내용 요소의 굳은 html은 렌더러가 우선하므로, 서식을 바꿨는데 화면이 안 변하는
+    // 일이 없도록 떼어낸다(인라인 편집이 남긴 흔적 — v4.13과 같은 이유).
+    if (out.html && !("html" in (patch || {}))) delete out.html;
+    return out;
+  });
+  return { elements, hits };
+}
+
+// copy_slide_style: 원본의 "역할 → 서식"을 대상의 같은 역할 요소에 입힌다(짝 없는 요소는 그대로).
+// fields = 복사할 서식 필드(생략 = STYLE_FIELDS 전부). → { elements, hits }
+export function copyStyleElements(srcEls, tgtEls, fields = null) {
+  const use = Array.isArray(fields) && fields.length ? STYLE_FIELDS.filter((f) => fields.includes(f)) : STYLE_FIELDS;
+  const styleByKey = new Map();
+  matchKeys(srcEls || []).forEach((key, i) => {
+    const e = srcEls[i];
+    const style = {};
+    for (const f of use) if (e[f] !== undefined) style[f] = e[f];
+    styleByKey.set(key, style);
+  });
+  const keys = matchKeys(tgtEls || []);
+  let hits = 0;
+  const elements = (tgtEls || []).map((e, i) => {
+    const style = styleByKey.get(keys[i]);
+    if (!style) return e;
+    hits++;
+    return { ...e, ...style };
+  });
+  return { elements, hits };
+}

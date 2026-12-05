@@ -2,8 +2,9 @@
 //
 // 예전에는 예배 전체 스냅샷을 쌓아 두었다가 set_service_slides로 통째로 덮어썼다. 그 사이 다른
 // 탭·CLI·MCP가 바꾼 것까지 지워졌다(동시 편집에서 남의 작업 손실). 이제는:
-//   · 내 동작 뒤(refresh)마다 직전 상태와 비교해 **내가 바꾼 슬라이드**만 기록한다.
-//     내 것인지는 서버가 남긴 updated_by(= 이 탭 "tab:<id>")로, 지운 장은 내가 보낸 remove_slide로 판단한다.
+//   · 내 동작 뒤마다 직전 상태와 비교해 **내가 바꾼 슬라이드**만 기록한다.
+//     내 것인지는 편집기가 알려 주는 "방금 쓴 장"(쓰기 결과의 revs — observe의 mineIds)으로, 없으면 서버가 남긴
+//     updated_by(설치판 = 이 탭 "tab:<id>")로, 지운 장은 내가 보낸 remove_slide(slide_id·slide_ids)로 판단한다.
 //   · 각 기록에는 "내가 남긴 버전(afterRev)"이 있다. 되돌릴 때 restore_slides에 base_rev로 넘기고,
 //     그 뒤 다른 곳에서 고쳤으면 서버가 CONFLICT로 거절한다 → 아무것도 바뀌지 않고 안내만 한다.
 //   · 되돌리면 그 슬라이드의 rev가 새로 올라간다. 같은 내용을 가리키던 옛 버전 번호(label)를
@@ -49,26 +50,44 @@ export function createHistory(actor, { max = MAX } = {}) {
     }
   }
 
+  // 기준의 순서·자리(pos)를 맞춘다. 내가 순서를 바꿨으면 지금 순서를, 아니면 예전 순서에서 사라진 장만 뺀다.
+  function settleOrder(reordered, cur) {
+    const order = reordered ? cur.order : base.order;
+    base.order = order.filter((id) => base.map.has(id));
+    base.order.forEach((id, pos) => { base.map.get(id).pos = pos; });
+  }
+
   return {
     // 새 예배를 열었을 때 — 기록을 비우고 지금을 기준으로.
     reset(slides) { base = snapshot(slides); entries = []; idx = 0; mine = { removed: new Set(), reordered: false }; },
 
     // 남의 변경을 받아 다시 불러왔을 때 — 기준만 옮긴다. 내 기록은 남긴다(rev가 지켜 준다).
-    rebase(slides) { base = snapshot(slides); mine = { removed: new Set(), reordered: false }; },
+    // ids를 주면 그 장만(바뀐 장만 받아 왔을 때 — 아직 서버에 가는 중인 내 동작이 기준에 섞이지 않게).
+    //   reordered = 남이 순서를 바꿨다 → 기준 순서도 지금 것으로(안 그러면 내 다음 순서 되돌리기가 남의 순서까지 되돌린다).
+    rebase(slides, ids = null, reordered = false) {
+      if (!ids) { base = snapshot(slides); mine = { removed: new Set(), reordered: false }; return; }
+      const cur = snapshot(slides);
+      for (const id of ids) { const c = cur.map.get(id); if (c) base.map.set(id, c); else base.map.delete(id); }
+      settleOrder(reordered, cur);
+    },
 
     // 내가 보낸 도구 호출을 알린다(지운 장·순서 바꾸기는 서버 기록만으로 누가 했는지 알 수 없다).
     noteCall(name, args) {
-      if (name === "remove_slide" && args?.slide_id) mine.removed.add(args.slide_id);
+      if (name === "remove_slide") for (const id of [args?.slide_id, ...(args?.slide_ids || [])]) if (id) mine.removed.add(id);
       if (name === "reorder_slides") mine.reordered = true;
     },
 
-    // 내 동작 뒤 서버에서 다시 읽은 슬라이드 → 바뀐 것 중 내 것만 기록. 기록했으면 그 항목을 돌려준다.
-    observe(slides) {
+    // 내 동작 뒤의 슬라이드 → 바뀐 것 중 내 것만 기록. 기록했으면 그 항목을 돌려준다.
+    // 내 것인지: mineIds(이 탭이 방금 쓴 장 — 쓰기 결과의 revs)를 주면 그것으로, 아니면 서버가 남긴 updated_by로.
+    //   클라우드는 updated_by가 로그인 이메일이라(같은 사람의 다른 탭도 같다) 편집기는 mineIds를 준다.
+    // mineIds를 주면 **그 장(과 내가 지운 장·순서)만** 기준을 옮긴다 — 편집기는 화면을 먼저 바꾸고 서버에 보내므로
+    //   (낙관적 쓰기) 아직 가는 중인 다음 동작이 이 동작의 기준에 섞이면 그 동작이 기록되지 않는다.
+    observe(slides, mineIds = null) {
       const cur = snapshot(slides);
       const changes = [];
       for (const [id, c] of cur.map) {
         const b = base.map.get(id);
-        if (c.by !== actor) continue;                       // 내가 쓴 게 아니다(남의 변경·옛 행)
+        if (mineIds ? !mineIds.has(id) : c.by !== actor) continue;   // 내가 쓴 게 아니다(남의 변경·옛 행)
         if (!b) {                                            // 내가 더한 장
           changes.push({ id, before: null, after: c.content, beforeRev: null, afterRev: c.rev, beforePos: null, afterPos: c.pos });
         } else if (c.rev !== b.rev && !same(c.content, b.content)) {
@@ -87,7 +106,13 @@ export function createHistory(actor, { max = MAX } = {}) {
       if (mine.reordered && sameSet && base.order.join(",") !== cur.order.join(",")) {
         order = { before: base.order, after: cur.order };
       }
-      base = cur;
+      if (mineIds) {
+        for (const id of mineIds) { const c = cur.map.get(id); if (c) base.map.set(id, c); }
+        for (const id of mine.removed) if (!cur.map.has(id)) base.map.delete(id);
+        settleOrder(mine.reordered, cur);
+      } else {
+        base = cur;
+      }
       mine = { removed: new Set(), reordered: false };
       if (!changes.length && !order) return null;
       const entry = { slides: changes, order };

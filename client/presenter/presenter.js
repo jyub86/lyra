@@ -8,6 +8,7 @@
 //   휴대폰 리모컨(같은 와이파이의 편집기)은 예전처럼 서버를 거쳐 이 화면을 움직인다.
 import { callTool, loadServiceTheme, wsUrl, CLIENT_ID } from "/shared/api.js";
 import { renderSlideWithLayers, bgKey, isLiveBackground, waitVideoReady } from "/shared/layer-renderer.js";
+import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
 
 const deck = document.getElementById("deck");
 const black = document.getElementById("black");
@@ -314,11 +315,30 @@ function syncTracks() {
 
 // ---- WebSocket follow ----
 // content edits arrive rapidly (element drags commit on mouseup); coalesce them
-let changedTimer = null;
-function onContentChanged() {
+// 알림에 실린 바뀐 장만 다시 받는다(client/shared/live-sync.js — 편집기와 같은 규칙). 예전엔 알림마다 예배 전체를
+// 다시 읽었다(185장 = 행 읽기 185) — 다른 예배를 고쳐도(주보 봇이 다음 주 예배를 만들 때도), 50장을 숨기면 50번.
+//   · 다른 예배만 바뀜 → 아무것도 안 한다 · 내용만 바뀐 장 → 그 장만 받는다(지금 장이 아니면 다시 그리지도 않는다 —
+//     넘기는 중인 전환을 끊지 않게) · 순서 바뀜·장 추가·모름 → 예전처럼 전체를 다시 읽는다.
+let changedTimer = null, pendingChange = null;
+function onContentChanged(msg) {
+  pendingChange = mergeChange(pendingChange, msg);
   clearTimeout(changedTimer);
   changedTimer = setTimeout(async () => {
+    const pending = pendingChange;
+    pendingChange = null;
     if (!state.service?.id) return;
+    const plan = planSync(pending, state.service.id, flatSlides());
+    if (plan.kind === "none") return;
+    if (plan.kind === "partial") {
+      const svc = state.service;
+      const curId = flatSlides()[state.index]?.id;
+      const changed = await applyPartial(svc, plan, callTool).catch(() => null);
+      if (changed && state.service === svc) {
+        warmUp(svc);
+        if (plan.removed.length || plan.order || changed.includes(curId)) renderNow();   // 자리가 밀렸으면 지금 자리를 다시 그린다(예전과 같다)
+        return;
+      }
+    }
     await loadService(state.service.id); // re-fetch fresh content
     renderNow();                          // re-render current slide (no index change/anim)
   }, 150);
@@ -400,7 +420,7 @@ function connectWs() {
   const ws = new WebSocket(wsUrl("/ws?role=presenter"));
   ws.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-    if (msg.type === "changed") { onContentChanged(); return; } // live edit reflection
+    if (msg.type === "changed") { onContentChanged(msg); return; } // live edit reflection
     if (msg.type === "present") onPresent(msg);
   };
   ws.onclose = () => setTimeout(connectWs, 1000); // auto-reconnect

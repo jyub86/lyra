@@ -4,7 +4,9 @@ import { createHistory } from "./history.js";
 import { renderSlideWithLayers, renderElements } from "/shared/layer-renderer.js";
 // core/lib/element-match.js 를 그대로 받는다(서버가 이 경로로 내려준다) — 서식 복사와
 // 일괄 수정이 반드시 같은 규칙으로 요소를 짝지어야 한다.
-import { matchKeys, keyLabel } from "/shared/element-match.js";
+import { matchKeys, keyLabel, patchElements, copyStyleElements } from "/shared/element-match.js";
+// 남이 바꾼 것 반영 — 알림에 실린 바뀐 장만 다시 받는다(발표 화면과 같은 규칙).
+import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -34,8 +36,81 @@ function readonlyNotice() {
   });
 }
 // 슬라이드 id → 지금 편집기가 들고 있는 rev(낡은 버전으로 덮어쓰지 않도록 base_rev로 보낸다).
-const revOf = (id) => slides().find((s) => s.id === id)?.rev;
+const slideById = (id) => slides().find((s) => s.id === id);
+const revOf = (id) => slideById(id)?.rev;
 const revsOf = (ids) => Object.fromEntries(ids.map((id) => [id, revOf(id)]).filter(([, r]) => r != null));
+
+// ===== 내 쓰기 — 화면을 먼저 바꾸고(낙관적), 서버에는 한 줄로 보낸다 =====
+// 예전엔 동작마다 ① 장마다 도구를 따로 부르고(50장 숨기기 = 요청 50번 · 알림 50번) ② 끝나면 예배 전체를 다시
+// 읽었다(get_service — 185장 예배 = 행 읽기 185 · 약 70KB). 다른 편집기·발표 화면도 알림마다 전체를 다시 읽었다.
+// 이제는 화면을 먼저 바꾸고, 여러 장은 도구 한 번(한 트랜잭션 · 알림 한 번)으로 보내고, 결과의 revs로 rev만 맞춘다.
+//
+// 보내는 일은 **한 줄로 세운다**(writeChain) — 두 번째 동작의 base_rev는 첫 번째가 받은 새 rev여야 자기 자신과
+// 충돌하지 않는다. 줄에 있는 동안(myWrites)은 남의 변경 반영을 미룬다(실행 취소 기준이 어긋나지 않게).
+let writeChain = Promise.resolve();
+let myWrites = 0;
+function queueWrite(fn) {
+  // 줄이 비어 있으면 **지금 바로** 보낸다(첫 await까지 동기로 돈다) — 부르는 쪽은 그다음에 화면을 그린다.
+  // 185장 목록을 다시 그리는 데 20~30ms라, 그리고 나서 보내면 남의 화면에 그만큼 늦게 뜬다(실측).
+  const idle = myWrites === 0;
+  myWrites++;
+  const job = (idle ? fn() : writeChain.then(fn)).finally(() => {
+    myWrites--;
+    if (!myWrites && remotePending) onRemoteChange();   // 미뤄 둔 남의 변경을 이제 반영
+  });
+  writeChain = job.catch(() => {});
+  return job;
+}
+// 화면을 먼저 바꾼 동작 하나를 보낸다. 실패하면 서버 내용으로 되돌린다(충돌은 handleConflict가 안내하고 다시 불러온다).
+function sendWrite(label, fn) {
+  return queueWrite(async () => {
+    try { await fn(); }
+    catch (e) {
+      if (e.code === "CONFLICT") { await conflictReloading; return; }
+      if (e.code !== "READONLY") toast(`${label} 실패: ${e.message}`);
+      await reloadLatest();
+    }
+  });
+}
+// 보내기 직전의 모습(실행 취소 기록용) — 화면은 그 뒤 다음 동작으로 또 바뀔 수 있다.
+function snapshotSlides(ids) {
+  const m = new Map();
+  for (const id of ids) { const s = slideById(id); if (s) m.set(id, { ...s, elements: structuredClone(s.elements || []), background: s.background ? structuredClone(s.background) : null }); }
+  return m;
+}
+// 서버가 받아 준 뒤: 결과의 revs로 내 사본의 rev를 맞추고 실행 취소에 기록한다.
+// 한 동작은 한 장을 한 번 쓴다 → 새 rev가 보낸 rev + 1이 아니면 그 사이 남도 그 장을 고친 것이다(base_rev 없이 쓰는
+// 일괄 도구 — update_elements·copy_slide_style) → 그 장만 다시 받는다(get_slides).
+async function settleWrite(revs, sent) {
+  const view = new Map();
+  const stale = [];
+  for (const [id, rev] of Object.entries(revs || {})) {
+    const s = slideById(id), b = sent.get(id);
+    if (!s || !b) continue;
+    if (b.rev != null && rev !== b.rev + 1) { stale.push(id); continue; }
+    s.rev = rev;
+    view.set(id, { ...b, rev });
+  }
+  if (stale.length) {
+    const r = await rawCallTool("get_slides", { service_id: state.serviceId, slide_ids: stale });
+    const by = new Map((r.slides || []).map((x) => [x.id, x]));
+    state.service.slides = slides().map((s) => by.get(s.id) ?? s);
+    for (const [id, s] of by) view.set(id, s);
+    if (r.missing?.length) { await reloadLatest(); return; }
+    render();
+  }
+  undoLog.observe(slides().map((s) => view.get(s.id) ?? s), new Set(Object.keys(revs || {})));
+  updateUndoButtons();
+}
+// 지운 장·고른 장이 사라졌으면 선택을 고친다(refresh·reloadLatest와 같은 규칙).
+function fixSelection(fallbackIndex = 0) {
+  const list = slides();
+  const exist = new Set(list.map((s) => s.id));
+  state.selectedSet = new Set([...state.selectedSet].filter((id) => exist.has(id)));
+  if (!exist.has(state.selected)) state.selected = list[Math.min(fallbackIndex, list.length - 1)]?.id || null;
+  if (state.selected && !state.selectedSet.size) state.selectedSet.add(state.selected);
+  if (state.anchor && !exist.has(state.anchor)) state.anchor = state.selected;
+}
 
 const state = {
   services: [],
@@ -166,7 +241,7 @@ function connectPresentWs() {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     // 다른 사람/다른 기기(또는 CLI·MCP)가 내용을 바꿈 → 새로고침 없이 반영.
     // 내가 만든 변경(origin === 내 탭)은 이미 화면에 반영돼 있으니 무시.
-    if (m.type === "changed") { if (m.origin !== CLIENT_ID) onRemoteChange(); return; }
+    if (m.type === "changed") { if (m.origin !== CLIENT_ID) onRemoteChange(m); return; }
     if (m.type === "presence") { onPresence(m.list); return; }
     if (m.type !== "present") return;
     if ("service_id" in m) present.service_id = m.service_id;
@@ -268,24 +343,51 @@ setInterval(() => syncPresence(), 1500);
 let draggingEls = 0;   // 요소 드래그·리사이즈 진행 중(마우스 누르고 있는 동안)
 function localEditBusy() {
   return !!state.editingTemplate         // 저장 안 한 템플릿 초안
+    || myWrites > 0                      // 내 쓰기가 서버에 가는 중(화면을 먼저 바꿔 둔 상태)
     || state.inlineEdit != null          // 캔버스에서 글자 입력 중
     || draggingEls > 0                   // 요소를 끌고 있음
     || dragId != null                    // 리스트에서 슬라이드 순서 옮기는 중
     || isTypingTarget();                 // 패널 입력칸에 타이핑 중(포커스를 뺏지 않도록)
 }
 
-let remoteTimer = null, remotePending = false;
-function onRemoteChange() {
-  remotePending = true;
+// 알림에는 바뀐 장(id → rev)·지운 장·순서 바뀜이 실려 온다(core/lib/changes.js) → 모아 두었다가(live-sync.js)
+//   · 다른 예배만 바뀌었으면 아무것도 안 하고 · 내용만 바뀐 장은 그 장만 받고(get_slides) · 지운 장은 목록에서 빼고
+//   · 순서가 바뀌었거나 장이 생겼거나 무엇이 바뀌었는지 모르면 예전처럼 예배 전체를 다시 읽는다.
+let remoteTimer = null, remotePending = null;
+function onRemoteChange(m) {
+  if (m !== undefined) remotePending = mergeChange(remotePending, m);
+  if (!remotePending) return;
   clearTimeout(remoteTimer);
-  // 요소 드래그는 mouseup마다 저장돼 알림이 몰아친다 → 잠깐 모았다가 한 번만 반영.
-  remoteTimer = setTimeout(applyRemoteChange, 250);
+  // 요소 드래그는 mouseup마다 저장돼 알림이 몰아친다 → 잠깐 모았다가 한 번만 반영(발표 화면과 같은 150ms —
+  // 예전엔 알림마다 예배 전체를 다시 읽어서 250ms를 모았다. 이제는 바뀐 장만 받으니 짧게 둔다).
+  remoteTimer = setTimeout(applyRemoteChange, 150);
 }
 async function applyRemoteChange() {
   if (!remotePending || !state.serviceId) return;
   if (localEditBusy()) { remoteTimer = setTimeout(applyRemoteChange, 600); return; }  // 손 뗄 때까지 미룸
-  remotePending = false;
+  const pending = remotePending;
+  remotePending = null;
+  const plan = planSync(pending, state.serviceId, slides());
+  if (plan.kind === "none") return;
+  if (plan.kind === "partial" && await applyRemotePartial(plan)) { toast("다른 곳의 변경을 반영했습니다"); return; }
   if (await reloadLatest()) toast("다른 곳의 변경을 반영했습니다");
+}
+// 바뀐 장만 받아 자리에서 바꾼다. 못 하면 false(부르는 쪽이 전체를 다시 읽는다).
+async function applyRemotePartial(plan) {
+  const svc = state.service;
+  const selBefore = serviceSlide();
+  const idx = slides().findIndex((s) => s.id === state.selected);
+  let changed;
+  try { changed = await applyPartial(svc, plan, rawCallTool); } catch { return false; }
+  if (!changed || state.service !== svc) return false;
+  fixSelection(Math.max(0, idx));
+  // 고르고 있던 장이 바뀌어 요소 개수가 달라졌으면 인덱스로 잡아 둔 요소 선택은 엉뚱한 걸 가리킨다 → 해제.
+  const selNow = serviceSlide();
+  if (selNow !== selBefore && (selNow?.elements?.length ?? 0) !== (selBefore?.elements?.length ?? 0)) { state.editEl = null; state.editElSet = new Set(); }
+  undoLog.rebase(slides(), [...changed, ...plan.removed], !!plan.order);
+  updateUndoButtons();
+  render();
+  return true;
 }
 
 // 서버의 최신 내용으로 다시 그린다(남의 변경 반영·충돌 뒤·실행 취소 뒤). 내 실행 취소 기록은
@@ -345,9 +447,15 @@ function notice(text) {
 }
 let conflictReloading = null;
 function handleConflict(err) {
+  // 여러 장을 한 번에 바꾸다 거절되면 서버가 어긋난 장을 모두 알려 준다(conflict.conflicts) — 몇 번째 장인지 보여 준다.
+  const list = err.conflict?.conflicts || [];
+  const nos = list.map((c) => slides().findIndex((s) => s.id === c.id) + 1).filter((n) => n > 0).sort((a, b) => a - b);
+  const where = nos.length ? ` (${nos.slice(0, 8).join("·")}번${nos.length > 8 ? ` 외 ${nos.length - 8}장` : ""})` : "";
   notice(err.tool === "restore_slides"
     ? "↩︎ 되돌릴 수 없습니다 — 그 사이 다른 곳에서 이 슬라이드를 고쳤어요. 최신 내용을 불러왔습니다."
-    : "⚠️ 다른 곳에서 먼저 고쳐서 방금 변경은 저장하지 않았습니다. 최신 내용을 불러왔어요.");
+    : list.length > 1
+      ? `⚠️ 다른 곳에서 먼저 고친 슬라이드가 ${list.length}장 있어${where} 방금 변경은 하나도 저장하지 않았습니다. 최신 내용을 불러왔어요.`
+      : `⚠️ 다른 곳에서 먼저 고쳐서${where} 방금 변경은 저장하지 않았습니다. 최신 내용을 불러왔어요.`);
   // 같은 순간 여러 건이 거절돼도 한 번만 다시 불러온다.
   conflictReloading ??= reloadLatest().finally(() => { conflictReloading = null; });
 }
@@ -431,10 +539,26 @@ function wireDrag(el) {
     const newIds = groupOrderFor(el.dataset.id);
     dragId = null;
     if (!newIds) return;
-    // strict: 그 사이 누가 장을 더하거나 지웠으면 낡은 목록으로 순서를 덮어쓰지 않는다(CONFLICT).
-    await callTool("reorder_slides", { service_id: state.serviceId, ordered_slide_ids: newIds, strict: true });
-    await refresh();
+    reorderTo(newIds);
   });
+}
+
+// 순서 바꾸기 — 목록을 먼저 바꿔 그리고 서버에 보낸다(예배 전체를 다시 읽지 않는다).
+// strict: 그 사이 누가 장을 더하거나 지웠으면 낡은 목록으로 순서를 덮어쓰지 않는다(CONFLICT → 최신으로 다시 그림).
+function reorderTo(newIds, revealId = null) {
+  const by = new Map(slides().map((s) => [s.id, s]));
+  const ids = newIds.filter((id) => by.has(id));
+  for (const id of by.keys()) if (!ids.includes(id)) ids.push(id);   // 줄을 기다리는 사이 바뀐 장(드묾) — 뒤에 그대로
+  if (ids.every((id, i) => slides()[i]?.id === id)) return Promise.resolve();
+  state.service.slides = ids.map((id) => by.get(id));
+  const job = sendWrite("순서 바꾸기", async () => {
+    await callTool("reorder_slides", { service_id: state.serviceId, ordered_slide_ids: slides().map((s) => s.id), strict: true });
+    undoLog.observe(slides(), new Set());
+    updateUndoButtons();
+  });
+  render();
+  if (revealId) revealSlide(revealId);
+  return job;
 }
 
 // ===== 좁은 화면(휴대폰·아이패드 세로) =====
@@ -473,9 +597,7 @@ async function moveSlide(id, delta) {
   const j = i + delta;
   if (i < 0 || j < 0 || j >= ids.length) return;
   ids.splice(j, 0, ids.splice(i, 1)[0]);
-  await callTool("reorder_slides", { service_id: state.serviceId, ordered_slide_ids: ids, strict: true });
-  await refresh();
-  revealSlide(id);
+  await reorderTo(ids, id);
 }
 
 // List-row click with multi-select (plain / ⌘·Ctrl toggle / Shift range).
@@ -569,9 +691,10 @@ function updateUndoButtons() {
 let undoBusy = false;
 async function undoRedo(dir) {
   if (undoBusy) return;
-  const plan = dir < 0 ? undoLog.undoPlan() : undoLog.redoPlan();
-  if (!plan) { toast(dir < 0 ? "더 되돌릴 게 없어요" : "다시 실행할 게 없어요"); return; }
   undoBusy = true;
+  await writeChain;   // 아직 서버에 가는 중인 내 동작이 기록된 뒤에(방금 한 동작을 되돌릴 수 있게)
+  const plan = dir < 0 ? undoLog.undoPlan() : undoLog.redoPlan();
+  if (!plan) { undoBusy = false; toast(dir < 0 ? "더 되돌릴 게 없어요" : "다시 실행할 게 없어요"); return; }
   try {
     const r = await rawCallTool("restore_slides", { service_id: state.serviceId, ...plan });
     if (dir < 0) undoLog.undone(r.revs); else undoLog.redone(r.revs);
@@ -1169,22 +1292,39 @@ function startResize(e, i, pos) {
 // 같은 요소에 전파한다. 요소를 통째로 복사하면 안 된다 — 가사처럼 장마다 내용이 다른
 // 요소까지 같은 글로 덮어써 버린다.
 //
-// 저장은 **한 줄로 세운다**(elWrites). 끌기·입력이 빨라 저장 요청이 겹치면 두 번째가 첫 번째와 같은
+// 저장은 **한 줄로 세운다**(writeChain — 모든 내 쓰기가 같은 줄). 끌기·입력이 빨라 저장 요청이 겹치면 두 번째가 첫 번째와 같은
 // base_rev를 들고 가서 자기 자신과 충돌한다. 줄을 세우면 두 번째는 첫 번째가 받은 새 rev를 쓴다.
 // base_rev = 이 슬라이드 객체가 마지막으로 서버와 맞았던 버전 → 그 사이 남이 고쳤으면 CONFLICT.
-let elWrites = Promise.resolve();
+//
+// 예배 전체를 다시 읽지 않는다 — 화면은 이미 바뀌어 있고(repaintEls), 여러 장에 함께 적용할 것도 서버와 같은 함수
+// (patchElements)로 내 사본에 먼저 적용해 그린 뒤 보낸다. 결과의 rev만 맞춘다(settleWrite).
 function commitEls(fields = null) {
   if (state.editingTemplate) { repaintEls(); return Promise.resolve(); } // draft: local only
   const slide = selectedSlide();
   if (!slide) return Promise.resolve();
-  const job = elWrites.then(async () => {
+  const prop = fields?.length ? planPropagation(fields) : null;   // 지금 고른 요소·값 기준(줄을 기다리는 동안 바뀌지 않게)
+  const job = sendWrite("저장", async () => {
+    if (!slideById(slide.id)) return;   // 기다리는 사이 지워졌다
+    const sent = snapshotSlides([slide.id, ...(prop?.hit || [])]);
     const r = await callTool("set_slide_elements", { slide_id: slide.id, elements: slide.elements || [], base_rev: slide.rev });
-    if (r?.rev != null) slide.rev = r.rev;
-    if (fields?.length) await propagateEl(fields);
-    await refresh();
+    const revs = r?.rev != null ? { [slide.id]: r.rev } : {};
+    if (prop?.hit.length) {
+      try {
+        const p = await callTool("update_elements", { slide_ids: prop.hit, key: prop.key, patch: prop.patch });
+        Object.assign(revs, p.revs || {});
+        if (p.changed) toast(`${p.changed}장에 함께 적용 · ${keyLabel(prop.key)}`);
+      } catch (e) {
+        if (e.code === "CONFLICT") throw e;
+        toast("일괄 적용 실패: " + e.message);
+        await settleWrite(revs, sent);
+        await reloadLatest();   // 먼저 그려 둔 다른 장을 서버 내용으로 되돌린다
+        return;
+      }
+    }
+    await settleWrite(revs, sent);
   });
-  elWrites = job.catch(() => {});   // 거절(충돌)돼도 다음 저장은 계속 간다
-  return job.catch((e) => { if (!e.handled) toast("저장 실패: " + e.message); });
+  render();   // 요청을 먼저 보내고 그린다(queueWrite)
+  return job;
 }
 
 // 지금 고른 요소의 짝짓기 키 (없으면 null)
@@ -1248,19 +1388,25 @@ function keyCount(key, scope = batchScope()) {
   return batchPool(scope).filter((s) => matchKeys(s.elements || []).includes(key)).length;
 }
 
-async function propagateEl(fields) {
-  if (!batchOn() || state.editingTemplate) return;
+// 일괄 편집: 바뀐 필드만 다른 장의 같은 요소에 — 서버(update_elements)와 같은 함수로 내 사본에 먼저 적용한다.
+// → { key, patch, hit: 실제로 짝이 있어 바뀐 장 } | null. 짝 없는 장은 보내지도 않는다.
+function planPropagation(fields) {
+  if (!batchOn() || state.editingTemplate) return null;
   const key = currentElKey();
   const el = els()[state.editEl];
-  if (!key || !el) return;
+  if (!key || !el) return null;
   const ids = batchTargetIds();
-  if (!ids.length) return;
+  if (!ids.length) return null;
   const patch = {};
-  for (const f of fields) patch[f] = el[f] === undefined ? null : el[f];
-  try {
-    const r = await callTool("update_elements", { slide_ids: ids, key, patch });
-    if (r.changed) toast(`${r.changed}장에 함께 적용 · ${keyLabel(key)}`);
-  } catch (e) { toast("일괄 적용 실패: " + e.message); }
+  for (const f of fields) patch[f] = el[f] === undefined ? null : structuredClone(el[f]);
+  const hit = [];
+  for (const id of ids) {
+    const s = slideById(id);
+    if (!s) continue;
+    const { elements, hits } = patchElements(s.elements || [], key, patch);
+    if (hits) { s.elements = elements; hit.push(id); }
+  }
+  return { key, patch, hit };
 }
 
 const ADD_DEFAULTS = {
@@ -1517,9 +1663,15 @@ function renderBatchEl(body) {
       // 세는 단위는 **이 요소가 실제로 있는 장**(n)이어야 한다. 대상 id 수(= 나머지 전부)를
       // 쓰면 "85장을 바꿉니다"라고 겁을 주고 실제로는 24장만 바뀐다(실측으로 걸림).
       if (!confirm(`이 요소가 있는 ${n}장의 "${keyLabel(key)}" 글자를 모두\n\n“${preview}”\n\n로 바꿉니다. 장마다 다르던 글은 사라집니다. 계속할까요?`)) return;
-      const r = await callTool("update_elements", { slide_ids: ids, key, patch: { text: el.text, html: el.html ?? null } });
-      await refresh(); render();
-      toast(`${r.changed}장의 글자를 맞췄습니다`);
+      const patch = { text: el.text, html: el.html ?? null };
+      const hit = ids.filter((id) => { const s = slideById(id); const r = s && patchElements(s.elements || [], key, patch); if (r?.hits) s.elements = r.elements; return !!r?.hits; });
+      sendWrite("글자 맞추기", async () => {
+        const sent = snapshotSlides(hit);
+        const r = hit.length ? await callTool("update_elements", { slide_ids: hit, key, patch }) : { changed: 0, revs: {} };
+        await settleWrite(r.revs, sent);
+        toast(`${r.changed}장의 글자를 맞췄습니다`);
+      });
+      render();
     };
     row.appendChild(b);
   }
@@ -1528,10 +1680,24 @@ function renderBatchEl(body) {
   del.onclick = async () => {
     if (!confirm(`"${keyLabel(key)}" 요소를 ${n}장에서 지웁니다. 계속할까요?`)) return;
     const ids = [...batchTargetIds(), selectedSlide().id];
-    const r = await callTool("remove_elements", { slide_ids: ids, key });
+    // 서버(remove_elements)와 같은 규칙으로 먼저 지워 그린다 — 짝짓기 키가 같은 요소.
+    const hit = ids.filter((id) => {
+      const s = slideById(id);
+      if (!s) return false;
+      const keys = matchKeys(s.elements || []);
+      const next = (s.elements || []).filter((_, i) => keys[i] !== key);
+      if (next.length === (s.elements || []).length) return false;
+      s.elements = next;
+      return true;
+    });
     state.editEl = null; state.editElSet = new Set();
-    await refresh(); render();
-    toast(`${r.changed}장에서 지웠습니다`);
+    sendWrite("요소 지우기", async () => {
+      const sent = snapshotSlides(hit);
+      const r = hit.length ? await callTool("remove_elements", { slide_ids: hit, key }) : { changed: 0, revs: {} };
+      await settleWrite(r.revs, sent);
+      toast(`${r.changed}장에서 지웠습니다`);
+    });
+    render();
   };
   row.appendChild(del);
   box.appendChild(row);
@@ -2530,8 +2696,7 @@ async function saveInspector() {
     } else {
       // 여러 장을 선택해 뒀으면 그 전체에 같은 배경(= 가사 여러 장에 같은 배경 영상).
       const ids = bgTargetIds();
-      await callTool("set_slide_background", { slide_ids: ids, background: bg, base_revs: revsOf(ids) });
-      await refresh();
+      await setBackgrounds(ids, bg);
       msg("insp-msg", ids.length > 1 ? `${ids.length}장에 배경 적용됨` : "배경 적용됨");
       return;
     }
@@ -2595,11 +2760,22 @@ async function copyStyleToOthers() {
   const targets = picked.length ? picked : slides().map((s) => s.id).filter((id) => id !== src);
   if (!targets.length) { toast("붙일 다른 슬라이드가 없습니다"); return; }
   if (!picked.length && !confirm(`나머지 ${targets.length}장 전체에 이 서식을 붙일까요?\n(내용은 그대로, 같은 역할의 요소만 글꼴·크기·색·정렬·위치가 바뀝니다)`)) return;
-  try {
+  // 서버(copy_slide_style)와 같은 함수로 먼저 입혀 그린다 — 짝이 하나도 없는 장은 서버도 쓰지 않는다.
+  const srcEls = structuredClone(slideById(src)?.elements || []);
+  for (const id of targets) {
+    const t = slideById(id);
+    if (!t) continue;
+    const r = copyStyleElements(srcEls, t.elements || []);
+    if (r.hits) t.elements = r.elements;
+  }
+  const job = sendWrite("서식 붙이기", async () => {
+    const sent = snapshotSlides(targets);
     const r = await callTool("copy_slide_style", { source_slide_id: src, target_slide_ids: targets });
-    await refresh();
+    await settleWrite(r.revs, sent);
     toast(r.elements ? `${r.slides}장에 서식 적용됨 (요소 ${r.elements}개)` : `짝이 맞는 요소가 없어 바뀐 게 없습니다`);
-  } catch (e) { msg("insp-msg", e.message, true); }
+  });
+  render();
+  await job;
 }
 
 // 배경을 적용할 슬라이드들 — 멀티셀렉이면 선택 전체, 아니면 현재 한 장.
@@ -2611,34 +2787,77 @@ function bgTargetIds() {
 // 배경을 여러 슬라이드에 한 번에 적용(배경 고르기 모달·라이브러리에서 사용).
 async function applyBackgroundTo(ids, bg) {
   if (!ids.length) { toast("슬라이드를 먼저 선택하세요"); return; }
-  await callTool("set_slide_background", { slide_ids: ids, background: bg, base_revs: revsOf(ids) });
-  await refresh();
+  await setBackgrounds(ids, bg);
   toast(ids.length > 1 ? `${ids.length}장에 배경 적용됨` : "배경 적용됨");
+}
+// 배경 바꾸기 — 먼저 그리고, 여러 장이면 도구 한 번(한 트랜잭션 · 하나라도 남이 먼저 고쳤으면 아무것도 안 바뀜).
+function setBackgrounds(ids, bg) {
+  const targets = ids.filter((id) => slideById(id));
+  if (!targets.length) return Promise.resolve();
+  for (const id of targets) slideById(id).background = bg ? structuredClone(bg) : null;
+  const job = sendWrite("배경 적용", async () => {
+    const sent = snapshotSlides(targets);
+    const r = await callTool("set_slide_background", { slide_ids: targets, background: bg, base_revs: revsOf(targets) });
+    await settleWrite(r.revs, sent);
+  });
+  render();
+  return job;
 }
 
 // ---------- mutations ----------
-async function removeSlide(id) {
-  await callTool("remove_slide", { slide_id: id, base_rev: revOf(id) });
-  state.selectedSet.delete(id);
-  if (state.selected === id) state.selected = null;
-  await refresh();
+// 지우기·숨기기는 **여러 장이어도 도구 한 번**(slide_ids + base_revs — 한 트랜잭션 · 알림 한 번). 예전엔 장마다
+// 따로 불러 50장 숨기기 = 요청 50번 · 알림 50번(다른 화면마다 예배 전체를 50번 다시 읽음)이었고, 50장 지우기는
+// 한 장 지울 때마다 뒤의 장 자리를 다시 써서 행 쓰기가 1만 4천이었다.
+function removeSlide(id) { return removeSlides([id]); }
+function removeSlides(ids) {
+  const targets = ids.filter((id) => slideById(id));
+  if (!targets.length) return Promise.resolve();
+  const firstIdx = slides().findIndex((s) => targets.includes(s.id));
+  const base_revs = revsOf(targets);
+  const gone = new Set(targets);
+  state.service.slides = slides().filter((s) => !gone.has(s.id));
+  if (gone.has(state.styleSource)) state.styleSource = null;
+  fixSelection(Math.max(0, firstIdx));   // 지운 자리의 다음 장을 고른다
+  const job = sendWrite("삭제", async () => {
+    await callTool("remove_slide", { slide_ids: targets, base_revs });
+    undoLog.observe(slides(), new Set());   // 지운 장은 callTool이 알려 둔 것(noteCall)으로 기록된다
+    updateUndoButtons();
+  });
+  render();
+  return job;
 }
-// 발표에서 숨김/보임 토글(편집기엔 남음). 멀티셀렉이면 선택 전체에 적용.
-async function toggleHidden(id) {
+// 여러 장 동작의 입구 — 모두 **id 목록**을 받고, 화면을 먼저 바꾼 뒤 도구를 한 번 부른다(실패하면 최신으로 되돌림).
+//   setHidden(ids, hidden) · removeSlides(ids) · setBackgrounds(ids, bg) · reorderTo(newIds) · 같은 요소 고치기는 commitEls(fields).
+//   선택(state.selectedSet)을 어떻게 만들든(⌘/Shift 클릭 · 터치 선택 모드) 이 함수들에 id만 넘기면 된다.
+// 발표에서 숨김/보임 — 이미 그런 장은 안 보낸다. 돌려주는 약속은 서버가 받아 준 뒤 끝난다.
+function setHidden(ids, hidden) {
+  const next = !!hidden;
+  const targets = ids.filter((sid) => { const s = slideById(sid); return s && !!s.hidden !== next; });
+  for (const sid of targets) slideById(sid).hidden = next ? 1 : 0;
+  const job = !targets.length ? Promise.resolve() : sendWrite(next ? "숨기기" : "보이기", async () => {
+    const sent = snapshotSlides(targets);
+    const r = await callTool("set_slide_hidden", { slide_ids: targets, hidden: next, base_revs: revsOf(targets) });
+    await settleWrite(r.revs, sent);
+  });
+  render();   // 요청을 먼저 보내고 그린다(queueWrite)
+  return job;
+}
+// 목록의 ◉ — 그 장의 반대로. 멀티셀렉이면 선택 전체에 적용.
+function toggleHidden(id) {
   const targetIds = state.selectedSet.has(id) && state.selectedSet.size > 1 ? [...state.selectedSet] : [id];
-  const cur = slides().find((s) => s.id === id);
-  const next = !cur?.hidden;
-  for (const sid of targetIds) await callTool("set_slide_hidden", { slide_id: sid, hidden: next, base_rev: revOf(sid) });
-  await refresh();
+  const cur = slideById(id);
+  if (!cur) return Promise.resolve();
+  const next = !cur.hidden;
+  const job = setHidden(targetIds, next);
   toast(next ? `${targetIds.length}개 숨김(발표에서 건너뜀)` : `${targetIds.length}개 다시 보임`);
+  return job;
 }
 async function deleteSelected() {
   const ids = [...state.selectedSet];
   if (!ids.length) return;
   if (ids.length > 1 && !confirm(`${ids.length}개 슬라이드를 삭제할까요?`)) return;
-  for (const id of ids) await callTool("remove_slide", { slide_id: id, base_rev: revOf(id) });
-  state.selectedSet.clear(); state.selected = null; state.anchor = null;
-  await refresh();
+  state.anchor = null;
+  await removeSlides(ids);
 }
 async function newService() {
   const title = prompt("예배 제목", "주일 예배"); if (!title) return;

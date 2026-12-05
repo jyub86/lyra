@@ -95,3 +95,42 @@ describe("편집기 손가락 기기 후속(v4.33)", () => {
     expect(noComments).toMatch(/\.net-addrs a\s*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 });
+
+// v4.34 — 아이패드 속성 서랍(768~1200px)이 top: 0이라 열면 상단바 오른쪽(＋추가·⚙예배·⚙속성·▶발표)을 덮었고,
+// 닫으려고 ⚙속성을 다시 누를 수도 없었다(바깥 탭만 됐다 — 아무도 모른다).
+describe("아이패드 속성 서랍(v4.34)", () => {
+  // `.col.panel { … }` 규칙 본문(그 미디어 쿼리 안)
+  const panelRule = (body) => (body.match(/\.col\.panel\s*\{([^}]*)\}/) || [])[1] || "";
+  test("서랍은 상단바 아래(--topbar-h)에서 시작한다 — top: 0으로 상단바를 덮지 않는다", () => {
+    const tablet = panelRule(mediaBody("@media (max-width: 1200px)"));
+    expect(tablet).toMatch(/position:\s*fixed/);
+    expect(tablet).toMatch(/top:\s*var\(--topbar-h/);
+    expect(tablet).not.toMatch(/top:\s*0\s*[;}]/);
+  });
+  test("--topbar-h는 상단바를 재서 넣는다(ResizeObserver · 화면 크기 · 열 때마다)", () => {
+    const sync = fnBody("syncTopbarHeight");
+    expect(sync).toMatch(/querySelector\("\.topbar"\)/);
+    expect(sync).toMatch(/setProperty\("--topbar-h"/);
+    expect(sync).toMatch(/getBoundingClientRect\(\)\.bottom/);
+    const wire = fnBody("wireResponsive");
+    expect(wire).toMatch(/new ResizeObserver\(syncTopbarHeight\)\.observe\([^)]*\), \{ box: "border-box" \}\)/);
+    expect(wire).toMatch(/addEventListener\("resize", syncTopbarHeight\)/);
+    expect(fnBody("togglePropsDrawer")).toMatch(/if \(on\) syncTopbarHeight\(\)/);
+  });
+  test("서랍 머리에 ✕ 닫기 — 서랍 안 맨 위(sticky), 데스크톱 고정 칸·휴대폰 탭 화면에서는 감춘다", () => {
+    expect(html).toMatch(/<aside class="col panel">\s*(<!--[\s\S]*?-->\s*)?<div class="panel-head">[\s\S]*?<button id="props-close"/);
+    expect(fnBody("wireResponsive")).toMatch(/\$\("props-close"\)\.onclick = \(\) => togglePropsDrawer\(false\)/);
+    const tablet = mediaBody("@media (max-width: 1200px)");
+    expect(tablet).toMatch(/\.panel-head\s*\{[^}]*display:\s*flex[^}]*position:\s*sticky/);
+    expect(noComments).toMatch(/\.panel-head\s*\{\s*display:\s*none|,\s*\.panel-head\s*\{\s*display:\s*none/);
+    expect(mediaBody("@media (max-width: 767px)")).toMatch(/\.panel-head\s*\{\s*display:\s*none/);
+  });
+  test("⚙ 속성을 다시 누르면 닫힌다(바깥 탭 닫기가 ⚙ 속성은 빼 둔다) · aria-expanded", () => {
+    expect(js).toMatch(/e\.target\.closest\("#props-toggle"\)\) return;\s*togglePropsDrawer\(false\)/);
+    expect(fnBody("togglePropsDrawer")).toMatch(/setAttribute\("aria-expanded", String\(on\)\)/);
+    expect(html).toMatch(/id="props-toggle"[^>]*aria-expanded="false"/);
+  });
+  test("휴대폰(≤767px)은 예전처럼 속성 탭 = 화면 전체(top: 0)", () => {
+    expect(panelRule(mediaBody("@media (max-width: 767px)"))).toMatch(/top:\s*0/);
+  });
+});

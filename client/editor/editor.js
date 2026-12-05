@@ -576,12 +576,25 @@ function setPane(pane) {
 }
 function togglePropsDrawer(open) {
   const on = open ?? !document.body.classList.contains("props-open");
+  if (on) syncTopbarHeight();   // 열기 직전에 한 번 더 — 상단바가 움직였는데 크기는 그대로면 ResizeObserver가 모른다
   document.body.classList.toggle("props-open", on);
+  $("props-toggle")?.setAttribute("aria-expanded", String(on));
+}
+// 속성 서랍(768~1200px)은 상단바 바로 아래에서 시작한다(CSS --topbar-h). 상단바 높이는 손가락 기기(44px 단추)·
+// 줄바꿈 등으로 달라지므로 고정값 대신 잰다. 예전엔 top: 0이라 서랍이 상단바 오른쪽(⚙속성·▶발표)을 덮었다.
+function syncTopbarHeight() {
+  const bar = document.querySelector(".topbar");
+  if (bar) document.documentElement.style.setProperty("--topbar-h", `${Math.max(0, Math.round(bar.getBoundingClientRect().bottom))}px`);
 }
 function wireResponsive() {
   // 터치 기기면 순서 바꾸기 ▲▼를 띄운다(HTML5 드래그는 터치에서 동작하지 않음).
   if (matchMedia("(hover: none)").matches || navigator.maxTouchPoints > 0) document.body.classList.add("touch");
   $("props-toggle").onclick = () => togglePropsDrawer();
+  $("props-close").onclick = () => togglePropsDrawer(false);
+  syncTopbarHeight();
+  // border-box를 본다 — 기본(content-box)이면 여백(padding)만 바뀔 때(손가락 기기 상단바) 알려 주지 않는다
+  if (window.ResizeObserver) new ResizeObserver(syncTopbarHeight).observe(document.querySelector(".topbar"), { box: "border-box" });
+  addEventListener("resize", syncTopbarHeight);
   $("presenting-now").onclick = goToPresenting;
   wireSelectMode();
   for (const b of document.querySelectorAll("#mobile-tabs button")) b.onclick = () => setPane(b.dataset.pane);
@@ -589,7 +602,7 @@ function wireResponsive() {
   const narrow = matchMedia("(max-width: 767px)");
   const sync = () => {
     if (narrow.matches) setPane(document.body.dataset.pane || "canvas");
-    else { delete document.body.dataset.pane; document.body.classList.remove("props-open"); }
+    else { delete document.body.dataset.pane; togglePropsDrawer(false); }
   };
   narrow.addEventListener("change", sync);
   sync();

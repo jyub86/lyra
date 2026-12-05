@@ -15,6 +15,7 @@
 //   · ☑ 선택(여러 장 고르기): 탭 = 고르기/빼기 · 같은 장 두 번 탭은 발표로 안 감 · 아래 단추줄(숨기기·다시 보이기·삭제(확인)·전체·완료)
 //     · 완료하면 고른 장이 남아 속성(배경)이 그 장들에만 간다 · 타일 보기에서도 · 데스크톱에는 ☑ 선택 단추가 없다
 //   · ⚙예배의 긴 "다른 기기 접속" 주소가 메뉴 안에서 줄바꿈된다(가로 스크롤 없음) · 색 견본 테두리(어두운 색도 보이게)
+// v4.34: 아이패드 속성 서랍이 상단바 아래에서 시작한다(열린 동안 ＋추가·⚙예배·⚙속성·▶발표가 맨 위) · ✕ 닫기 · ⚙ 속성 다시 탭 · 바깥 탭으로 닫힌다
 // 를 휴대폰(390·360) · 아이패드(세로 820 · 가로 1180) · 데스크톱에서 본다. 사파리(WebKit)는 이 시험에 없다 — PR에 Playwright WebKit 결과를 붙인다.
 // 배포판에는 절대 돌리지 않는다 — 주소가 localhost가 아니면 바로 멈춘다.
 import { spawn } from "node:child_process";
@@ -165,11 +166,41 @@ try {
     const pr = await P.ev(`(() => { const p = document.querySelector('.col.panel').getBoundingClientRect(); return { l: Math.round(p.left), r: Math.round(p.right), vw: innerWidth }; })()`);
     check("속성 패널이 화면 안에 열린다", pr.l >= 0 && pr.r <= pr.vw + 1 && pr.r - pr.l > 200, JSON.stringify(pr));
     await P.shot(join(SP, `${tag}-props.png`));
-    if (d.phone) await P.press('#mobile-tabs button[data-pane="canvas"]');
-    else if (d.touch) {
-      // 아이패드 속성 서랍은 화면 위까지 덮는다(상단바의 ⚙속성 단추도 그 밑) → 바깥을 탭해서 닫는다(v4.17)
+    if (d.phone) {
+      const ph = await P.ev(`({ top: Math.round(document.querySelector('.col.panel').getBoundingClientRect().top), head: getComputedStyle(document.querySelector('.panel-head')).display })`);
+      check("휴대폰: 속성 탭은 예전처럼 화면 전체(서랍 머리 없음 — 닫기는 아래 탭)", ph.top === 0 && ph.head === "none", JSON.stringify(ph));
+      await P.press('#mobile-tabs button[data-pane="canvas"]');
+    } else if (d.touch) {
+      // v4.34: 아이패드 속성 서랍은 상단바 **아래**에서 시작한다(예전엔 top: 0이라 ⚙속성·▶발표까지 덮어 바깥 탭으로만 닫혔다)
+      const dr = await P.ev(`(() => {
+        const bar = document.querySelector('.topbar').getBoundingClientRect(), pnl = document.querySelector('.col.panel').getBoundingClientRect();
+        const top = (sel) => { const e = document.querySelector(sel), b = e.getBoundingClientRect(); const h = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!h && (h === e || e.contains(h)); };
+        return { barBottom: Math.round(bar.bottom), panelTop: Math.round(pnl.top), toggle: top('#props-toggle'), present: top('#open-presenter'), service: top('#menu-service-btn'), add: top('#menu-add-btn'), close: top('#props-close'),
+          closeH: Math.round(document.getElementById('props-close').getBoundingClientRect().height), aria: document.getElementById('props-toggle').getAttribute('aria-expanded') };
+      })()`);
+      check("속성 서랍이 상단바 아래에서 시작한다", dr.panelTop >= dr.barBottom - 1, `${dr.panelTop} ≥ ${dr.barBottom}`);
+      check("서랍이 열린 동안 상단바 ＋추가·⚙예배·⚙속성·▶발표가 맨 위(누를 수 있다)", dr.toggle && dr.present && dr.service && dr.add, JSON.stringify(dr));
+      check("서랍 머리에 ✕ 닫기가 보인다(40px 이상) · aria-expanded=true", dr.close && dr.closeH >= 40 && dr.aria === "true", JSON.stringify(dr));
+      // 상단바 높이는 재서 넣는다(--topbar-h) — 상단바가 높아지면(줄바꿈·여백) 서랍도 따라 내려간다
+      const dyn = await P.ev(`(async () => {
+        const s = document.createElement('style'); s.textContent = '.topbar { padding-top: 40px !important; }'; document.head.appendChild(s);
+        await new Promise((r) => setTimeout(r, 300));
+        const r1 = { bar: Math.round(document.querySelector('.topbar').getBoundingClientRect().bottom), panel: Math.round(document.querySelector('.col.panel').getBoundingClientRect().top) };
+        s.remove(); await new Promise((r) => setTimeout(r, 300));
+        return { ...r1, back: Math.round(document.querySelector('.col.panel').getBoundingClientRect().top) };
+      })()`);
+      check("상단바가 높아지면 서랍 시작도 따라간다(되돌리면 다시 올라온다)", dyn.panel === dyn.bar && dyn.bar > dr.barBottom && dyn.back === dr.barBottom, JSON.stringify(dyn));
+      await P.press("#props-close");
+      check("✕ 닫기를 탭하면 닫힌다", !(await P.ev(`document.body.classList.contains('props-open')`)));
+      await P.press("#props-toggle");
+      check("⚙ 속성으로 다시 열린다", await P.ev(`document.body.classList.contains('props-open')`));
+      await P.press("#props-toggle");
+      check("⚙ 속성을 다시 탭하면 닫힌다 · aria-expanded=false", await P.ev(`!document.body.classList.contains('props-open') && document.getElementById('props-toggle').getAttribute('aria-expanded') === 'false'`));
+      await P.press("#props-toggle");
       await closeDrawer(P);
       check("속성 서랍 바깥(순서 머리)을 탭하면 닫힌다", !(await P.ev(`document.body.classList.contains('props-open')`)));
+    } else {
+      check("데스크톱: 속성은 고정 칸 — 서랍 머리(✕ 닫기)가 없다", await P.ev(`getComputedStyle(document.querySelector('.panel-head')).display === 'none' && getComputedStyle(document.querySelector('.col.panel')).position !== 'fixed'`));
     }
 
     if (d.touch) {

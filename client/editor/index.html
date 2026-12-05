@@ -86,7 +86,7 @@
     <input id="import-ppt-file" type="file" accept=".pptx,.ppt,.odp,application/pdf,image/*" hidden />
 
     <!-- 좁은 화면(아이패드 세로 등)에서 속성 패널을 서랍으로 여닫는다. 글자도 단다 — 아이콘(⚙)만 두면 바로 옆 "⚙ 예배"와 구별이 안 됐다 -->
-    <button id="props-toggle" class="props-toggle" title="속성 패널 열기/닫기" aria-label="속성 패널">⚙ 속성</button>
+    <button id="props-toggle" class="props-toggle" title="속성 패널 열기/닫기" aria-label="속성 패널" aria-expanded="false">⚙ 속성</button>
     <!-- ▶ 발표 = 발표 세션 시작(/presenter/?start=<예배>). 편집기에서 예배를 바꾸는 것만으로는 발표가 바뀌지 않는다 -->
     <a id="open-presenter" class="present-btn" href="/presenter/" target="_blank" rel="noopener" title="이 예배로 발표 시작(발표 창 열기)">▶ 발표</a>
   </header>
@@ -150,6 +150,8 @@
 
     <!-- 우측 = 속성(인스펙터) 전용. 선택 상태에 따라 슬라이드/요소 속성이 바뀐다. -->
     <aside class="col panel">
+      <!-- 서랍 머리(768~1200px에서만 보인다) — 닫는 길을 눈에 보이게. 바깥 탭·⚙ 속성 다시 누르기도 그대로 닫는다 -->
+      <div class="panel-head"><span class="panel-title">속성</span><button id="props-close" class="panel-close" type="button" title="속성 서랍 닫기">✕ 닫기</button></div>
       <div class="pane">
         <details class="pgroup" data-gkey="slide-props" open>
           <summary>슬라이드</summary>

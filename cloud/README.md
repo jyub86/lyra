@@ -339,9 +339,12 @@ Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략
 - **화면**: 편집기 ⚙예배 → **👥 멤버 관리**. 관리자이고 쓰기가 가능할 때만 메뉴가 보인다. 화면에서 할 수 있는 일:
   - 목록을 본다. 이메일·역할·더한 사람·더한 날·마지막 접속이 나온다(마지막 접속은 하루 한 번 적는다).
   - 이메일과 역할을 넣어 사람을 더하고, 역할을 바꾸고, 뺀다.
-  - 서비스 토큰(주보 봇·방송실 PC)은 **볼 수만** 있다. 고치기와 클라이언트 ID는 화면에 없고, 바꾸려면 예전처럼 `migrate.js members`를 쓴다.
+  - 서비스 토큰(주보 봇·방송실 PC)은 보고 **등록을 뺄 수만** 있다(줄마다 **빼기** · 확인창). 더하기·바꾸기와 클라이언트 ID는 화면에 없고, 더하거나 바꾸려면 예전처럼 `migrate.js members`를 쓴다.
+    - 빼기는 **Lyra 등록만** 지운다. 그 토큰으로 오는 다음 요청부터 Lyra가 거절한다. Cloudflare Access의 서비스 토큰 자체는 그대로라 Access에서 따로 지운다(`cf zero-trust access service-tokens delete <id> --force`, 이미 지웠다면 할 일 없음).
+    - **주보 봇(`bot:weekly-bulletin`)** 은 이름을 그대로 다시 적어야 뺀다(화면은 입력창, 도구는 `confirm`). 빼면 토요일 주보 자동화가 멈춘다.
+    - 같은 이름이 둘 이상이면 고를 수 없어 거절한다(`CONFLICT` — `migrate.js members`로 정리). 관리자 역할 봇은 자기 자신을 못 뺀다.
   - 변경 기록을 본다(접어 둔 칸).
-- **도구 6개**(`src/members.tools.js`): `list_members` · `add_member` · `set_member_role` · `remove_member` · `access_sync_status` · `sync_access_members`.
+- **도구 7개**(`src/members.tools.js`): `list_members` · `add_member` · `set_member_role` · `remove_member` · `remove_service_principal` · `access_sync_status` · `sync_access_members`.
   - 모두 `min_role: "admin"`이고 `remote: false`라서 원격 MCP 목록에 없다. 관리자도 MCP로는 편집자이고(`mcp_max_role`), MCP로 부르면 "모르는 도구"가 돌아온다.
   - 편집기 HTTP(`/api/tools`)에서만 부른다.
   - 멤버 도구는 예배를 바꾸지 않으므로 `changed`를 방송하지 않는다.
@@ -353,7 +356,7 @@ Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략
   - **자기 자신**은 역할을 바꿀 수도 뺄 수도 없다(다른 관리자가 한다).
   - 읽기 전용(`LYRA_READONLY`)일 때는 목록만 보이고 고치기는 `READONLY`다.
 - **기록** `members_log`:
-  - 한 줄에 `at`·`actor`·`action`·`email`·`before`·`after`·`note`(Access 결과)가 들어간다. `action`은 `add`·`role`·`remove`·`import`·`access` 중 하나다.
+  - 한 줄에 `at`·`actor`·`action`·`email`·`before`·`after`·`note`(Access 결과)가 들어간다. `action`은 `add`·`role`·`remove`·`import`·`access`·`remove_principal`(서비스 토큰 등록 빼기 — `email` 칸에 토큰 이름, Client ID는 남기지 않는다) 중 하나다.
   - `migrate.js members`는 새로 들어오거나 바뀐 행만 `import`로 남긴다.
   - 1,000줄을 넘으면 오래된 것부터 지운다(100번째 줄을 넣을 때마다 확인한다). 토큰은 어디에도 남기지 않는다.
 - **무료 플랜**:

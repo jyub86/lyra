@@ -4,8 +4,8 @@ import { test, expect, describe } from "bun:test";
 import { fakeDoStorage } from "./_fake-do.js";
 import { createDoDb } from "../src/do-runtime.js";
 import {
-  MEMBERS_SQL, migrateMembers, resolveActor, upsertMembers, addMember, setMemberRole, removeMember, listMembers, listPrincipals,
-  readMemberLog, normEmail, SEAT_LIMIT,
+  MEMBERS_SQL, migrateMembers, resolveActor, upsertMembers, addMember, setMemberRole, removeMember, removePrincipal, listMembers, listPrincipals,
+  readMemberLog, normEmail, SEAT_LIMIT, PROTECTED_PRINCIPALS,
 } from "../src/members.js";
 import { accessSyncConfig, createAccessSync, manualPlan, parseKeep } from "../src/access-sync.js";
 import { createFakePolicyApi, fakeEnv, FAKE_TOKEN } from "./_fake-cf-access.js";
@@ -115,6 +115,53 @@ describe("멤버 더하기 · 역할 · 빼기", () => {
     expect(readMemberLog(db).map((l) => `${l.actor}:${l.action}:${l.email}:${l.before ?? ""}>${l.after}`)).toEqual([
       "migrate:import:ed@example.org:editor>reviewer", "migrate:import:ed@example.org:>editor", "migrate:import:admin@example.org:>admin",
     ]);
+  });
+});
+
+describe("서비스 토큰 등록 빼기", () => {
+  const sps = [
+    { client_id: "bot.access", name: "bot:weekly-bulletin", role: "automation", expires_on: "2099-12-31" },
+    { client_id: "pc.access", name: "broadcast-pc", role: "reviewer" },
+    { client_id: "tmp.access", name: "check:synth-temp", role: "editor" },
+  ];
+  const withSps = () => { const f = fresh(); seed(f.db); upsertMembers(f.db, { service_principals: sps }); return f; };
+
+  test("이름으로 뺀다 → 그 토큰의 다음 요청부터 거절 · 다른 토큰은 그대로 · 기록에 누가·무엇을(Client ID 없이)", () => {
+    const { db } = withSps();
+    expect(resolveActor(db, { kind: "bot", id: "tmp.access" }).role).toBe("editor");
+    const r = removePrincipal(db, { name: " check:synth-temp " }, admin, { now: "2026-12-07T01:00:00.000Z" });
+    expect(r).toMatchObject({ name: "check:synth-temp", before: "editor", removed: true });
+    expect(() => resolveActor(db, { kind: "bot", id: "tmp.access" })).toThrow(/등록되지 않은 서비스 토큰/);
+    expect(listPrincipals(db).map((x) => `${x.name}:${x.role}`)).toEqual(["bot:weekly-bulletin:automation", "broadcast-pc:reviewer"]);
+    expect(resolveActor(db, { kind: "bot", id: "bot.access" }).role).toBe("automation");
+    const log = readMemberLog(db)[0];
+    expect(log).toMatchObject({ actor: "admin@example.org", action: "remove_principal", email: "check:synth-temp", before: "editor", after: null, at: "2026-12-07T01:00:00.000Z" });
+    expect(JSON.stringify(readMemberLog(db))).not.toContain(".access");
+    expect(listMembers(db).length).toBe(2);   // 사람 멤버는 건드리지 않는다
+  });
+
+  test("없는 이름 = NOT_FOUND · 빈 이름 = INVALID_INPUT · 같은 이름 둘 = CONFLICT(아무것도 안 지운다)", () => {
+    const { db } = withSps();
+    expect(() => removePrincipal(db, { name: "nobody" }, admin)).toThrow(expect.objectContaining({ code: "NOT_FOUND" }));
+    expect(() => removePrincipal(db, { name: "  " }, admin)).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+    upsertMembers(db, { service_principals: [{ client_id: "pc2.access", name: "broadcast-pc", role: "reviewer" }] });
+    expect(() => removePrincipal(db, { name: "broadcast-pc" }, admin)).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+    expect(db.get("SELECT COUNT(*) AS c FROM service_principals WHERE name = 'broadcast-pc'").c).toBe(2);
+  });
+
+  test("주보 봇은 이름을 그대로 다시 적어야 뺀다 · 봇은 자기 자신을 못 뺀다", () => {
+    const { db } = withSps();
+    expect(PROTECTED_PRINCIPALS).toContain("bot:weekly-bulletin");
+    const n = readMemberLog(db).length;
+    for (const confirm of [undefined, null, "", "yes", "bot:weekly"]) {
+      expect(() => removePrincipal(db, { name: "bot:weekly-bulletin", confirm }, admin)).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
+    }
+    expect(readMemberLog(db).length).toBe(n);   // 거절은 기록·삭제 없음
+    expect(resolveActor(db, { kind: "bot", id: "bot.access" }).role).toBe("automation");
+    const opsBot = { kind: "bot", id: "check:synth-temp", role: "admin" };
+    expect(() => removePrincipal(db, { name: "check:synth-temp" }, opsBot)).toThrow(/자기 자신/);
+    expect(removePrincipal(db, { name: "bot:weekly-bulletin", confirm: "bot:weekly-bulletin" }, admin).removed).toBe(true);
+    expect(() => resolveActor(db, { kind: "bot", id: "bot.access" })).toThrow(/등록되지 않은/);
   });
 });
 
@@ -228,6 +275,7 @@ describe("도구(Registry · 역할 · 노출) — 따로 뜬 프로세스", () 
     expect(out.list.sp).toEqual(["bot:weekly-bulletin:automation"]);
     expect(out.list.sp_keys).not.toContain("client_id");
     expect(out.list.seats).toEqual({ used: 4, limit: 50 });
+    expect(out.list.protected).toEqual(["bot:weekly-bulletin"]);
     expect(out.list.log.slice(0, 3)).toEqual([
       "admin@example.org|remove|new.person@example.org|editor>|Access: 따로 맞춰야 함(자동 꺼짐)",
       "admin@example.org|role|new.person@example.org|reviewer>editor|",
@@ -249,6 +297,18 @@ describe("도구(Registry · 역할 · 노출) — 따로 뜬 프로세스", () 
     expect(out.sync_fix.policy).not.toContain("stranger@example.org");
     expect(out.auto_fail).toMatchObject({ ok: true, member: "park@example.org", access_ok: false, has_cmd: true });
     expect(out.auto_fail.error).toMatch(/PUT 500/);
+  });
+
+  test("서비스 토큰 빼기: 관리자만(HTTP) · 원격 MCP에 없음 · 주보 봇은 이름 확인 · 기록 · 읽기 전용 거절", () => {
+    expect(out.names).toContain("remove_service_principal");
+    expect(out.sp_remove.denied).toEqual({ reviewer: "FORBIDDEN", automation: "FORBIDDEN", editor: "FORBIDDEN" });
+    expect(out.sp_remove.guarded).toEqual({ none: "FORBIDDEN", wrong: "FORBIDDEN" });
+    expect(out.sp_remove.ok).toMatchObject({ ok: true, name: "check:synth-temp", before: "editor", removed: true });
+    expect(out.sp_remove.ok.note).toMatch(/Access의 서비스 토큰은/);
+    expect(out.sp_remove.after).toEqual(["bot:weekly-bulletin:automation"]);
+    expect(out.sp_remove.again).toBe("NOT_FOUND");
+    expect(out.sp_remove.log).toBe("admin@example.org|remove_principal|check:synth-temp|editor>");
+    expect(out.sp_remove.readonly).toBe("READONLY");
   });
 
   test("읽기 전용이면 목록만 · 기록에 토큰 없음", () => {

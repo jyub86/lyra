@@ -7,6 +7,8 @@ import { renderSlideWithLayers, renderElements } from "/shared/layer-renderer.js
 import { matchKeys, keyLabel, patchElements, copyStyleElements } from "/shared/element-match.js";
 // 남이 바꾼 것 반영 — 알림에 실린 바뀐 장만 다시 받는다(발표 화면과 같은 규칙).
 import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
+// 계정 메뉴(클라우드) — 로그아웃 주소·확인 문장(순수 함수, 시험 tests/account.test.js)
+import { ROLE_KO, logoutUrl, accountBadge, logoutQuestion } from "/shared/account.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -4157,7 +4159,12 @@ function msg(id, text, err) { const el = $(id); if (!el) return; el.textContent 
 // ---------- wire ----------
 // ---- topbar dropdown menus / popovers ----
 let openMenu = null;
-function closeMenus() { if (openMenu) { openMenu.hidden = true; openMenu = null; } }
+function closeMenus() {
+  if (!openMenu) return;
+  openMenu.hidden = true;
+  openMenu.parentElement?.querySelector(":scope > .menu-btn")?.setAttribute("aria-expanded", "false");
+  openMenu = null;
+}
 function wireMenu(btnId, panelId, { closeOnItem = false } = {}) {
   const btn = $(btnId), panel = $(panelId);
   btn.onclick = (e) => {
@@ -4169,6 +4176,7 @@ function wireMenu(btnId, panelId, { closeOnItem = false } = {}) {
       const bar = btn.closest(".topbar");
       if (bar) panel.style.setProperty("--menu-top", `${Math.round(bar.getBoundingClientRect().bottom + 4)}px`);
       panel.hidden = false; openMenu = panel;
+      btn.setAttribute("aria-expanded", "true");
     }
   };
   // 항목은 나중에 그려지기도 하므로(＋추가의 템플릿 목록) 위임으로 닫는다.
@@ -4409,7 +4417,6 @@ async function copyViewLink() {
 // Lyra 멤버 표(역할)를 고친다. Cloudflare Access 로그인 목록은 서버 스위치(LYRA_ACCESS_SYNC)가 켜져 있으면 같이 바뀌고,
 // 꺼져 있으면 붙여 넣을 명령·대시보드 순서를 보여 준다. 막는 규칙(관리자만 · 마지막 관리자 · 자기 자신)은 서버가 정한다 —
 // 여기서 버튼을 흐리게 하는 것은 안내일 뿐이다.
-const ROLE_KO = { admin: "관리자", editor: "편집자", reviewer: "검토자", automation: "자동화" };
 const MEM_ACTION = { add: "더함", role: "역할", remove: "뺌", import: "이전 도구", access: "Access 맞추기", remove_principal: "서비스 토큰 뺌" };
 const mkEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric" }) : "");
@@ -4661,6 +4668,75 @@ function applyCloudUi(w = {}) {
   }
   const v = $("app-version");
   if (v) v.textContent = "Lyra 클라우드";
+  showAccount(w);
+}
+
+// ===== 계정 · 로그아웃 (클라우드) =====
+// 상단바 맨 오른쪽 동그라미(이메일 첫 글자) → 누가·어떤 역할로 로그인했나 + 로그아웃. 설치판은 로그인이 없어 감춘다.
+// 로그아웃은 Access의 주소로 간다(client/shared/account.js — 이 앱과 팀 도메인 두 곳의 로그인 쿠키를 지우고 로그인 화면으로).
+// 그 전에 ① 붙잡고 있는 입력을 저장하고 ② 서버로 가는 중인 저장을 기다리고 ③ 사라지거나 끊기는 것이 있으면 알린 뒤 묻는다.
+let account = null;   // whoami — { kind, id, role, access_team }
+let nudgeT = null;    // 방향키로 옮긴 요소 — 0.3초 뒤 저장(로그아웃 직전에는 바로)
+function showAccount(w) {
+  if (!w || !w.id || (w.kind !== "user" && w.kind !== "bot")) return;
+  account = w;
+  const btn = $("account-btn");
+  btn.textContent = accountBadge(w);
+  const role = ROLE_KO[w.role] || w.role || "";
+  btn.title = `${w.id}${role ? ` · ${role}` : ""} — 계정 · 로그아웃`;
+  btn.setAttribute("aria-label", `계정: ${w.id}${role ? ` (${role})` : ""}`);
+  $("account-email").textContent = w.kind === "bot" ? `🤖 ${w.id}` : w.id;
+  $("account-role").textContent = role || "역할 없음";
+  // 서비스 토큰(봇)은 브라우저 로그인이 아니다 — 지울 쿠키가 없다(요청마다 토큰을 싣는다).
+  const bot = w.kind === "bot";
+  $("logout-btn").hidden = bot;
+  if (bot) $("account-note").textContent = "서비스 토큰으로 접속했습니다 — 이 화면에서는 로그아웃할 것이 없습니다.";
+  $("account-menu").hidden = false;
+  wireMenu("account-btn", "menu-account");
+  $("logout-btn").onclick = logout;
+}
+
+// 서버로 가는 중인 내 저장(queueWrite)이 끝날 때까지 기다린다. 남은 수를 돌려준다(0 = 다 닿았다).
+async function settleWrites(ms) {
+  const until = Date.now() + ms;
+  while (myWrites > 0 && Date.now() < until) {
+    await Promise.race([writeChain, new Promise((r) => setTimeout(r, Math.max(0, until - Date.now())))]);
+  }
+  return myWrites;
+}
+// 이 브라우저에 열린 발표 화면 수 — 발표 화면(presenter.js)이 BroadcastChannel로 대답한다(같은 브라우저·같은 주소만 닿는다).
+// 로그아웃은 이 브라우저 전체의 로그인 쿠키를 지우므로, ▶ 발표로 연 창(같은 노트북의 프로젝터 화면)도 서버와 끊긴다.
+function presentersHere(ms = 300) {
+  if (typeof BroadcastChannel === "undefined") return Promise.resolve(0);
+  return new Promise((resolve) => {
+    const bc = new BroadcastChannel("lyra-presenter");
+    const ask = `${CLIENT_ID}:${Date.now()}`;
+    const tabs = new Set();
+    bc.onmessage = (e) => { if (e.data?.type === "here" && e.data.ask === ask) tabs.add(e.data.tab); };
+    bc.postMessage({ type: "who", ask });
+    setTimeout(() => { bc.close(); resolve(tabs.size); }, ms);
+  });
+}
+let loggingOut = false;
+async function logout() {
+  if (loggingOut) return;
+  loggingOut = true;
+  closeMenus();
+  try {
+    // ① 붙잡고 있는 입력부터 저장 — 캔버스 글자 편집·속성 칸·서식 편집기는 포커스가 빠질 때(blur·change) 저장한다.
+    const a = document.activeElement;
+    if (a && a !== document.body && typeof a.blur === "function") a.blur();
+    if (nudgeT) { clearTimeout(nudgeT); nudgeT = null; commitEls(); }
+    // ② 화면을 먼저 바꿔 둔 저장(낙관적 쓰기)이 서버에 닿을 때까지(최대 8초). 발표 화면 확인은 그동안 같이 한다.
+    if (myWrites > 0) toast("저장하는 중…");
+    const [unsaved, presenterHere] = await Promise.all([settleWrites(8000), presentersHere()]);
+    // ③ 사라지거나 끊기는 것이 있으면 알리고 묻는다(없어도 한 번은 묻는다 — 휴대폰에서 잘못 누르기 쉽다).
+    const q = logoutQuestion({ unsaved, template: !!state.editingTemplate, presenterHere, presentLive: present.live });
+    if (!confirm(q.text)) return;
+    location.assign(logoutUrl(location.origin, account?.access_team));
+  } finally {
+    loggingOut = false;
+  }
 }
 
 function init() {
@@ -4796,8 +4872,8 @@ function init() {
         if (e.key === "ArrowDown") el.y = clamp01((el.y ?? 0.4) + d);
       }
       repaintEls();
-      clearTimeout(window.__nudgeT);
-      window.__nudgeT = setTimeout(commitEls, 300);
+      clearTimeout(nudgeT);
+      nudgeT = setTimeout(() => { nudgeT = null; commitEls(); }, 300);
     }
   });
 

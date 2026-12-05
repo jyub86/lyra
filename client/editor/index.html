@@ -89,6 +89,20 @@
     <button id="props-toggle" class="props-toggle" title="속성 패널 열기/닫기" aria-label="속성 패널" aria-expanded="false">⚙ 속성</button>
     <!-- ▶ 발표 = 발표 세션 시작(/presenter/?start=<예배>). 편집기에서 예배를 바꾸는 것만으로는 발표가 바뀌지 않는다 -->
     <a id="open-presenter" class="present-btn" href="/presenter/" target="_blank" rel="noopener" title="이 예배로 발표 시작(발표 창 열기)">▶ 발표</a>
+    <!-- 계정: 누가 로그인했나(이메일·역할) + 로그아웃. 클라우드에서만 보인다(applyCloudUi) — 설치판은 로그인이 없다.
+         발표 화면·공개 보기 링크에는 두지 않는다(발표 중에 잘못 눌러 로그인이 풀리면 안 된다). -->
+    <div id="account-menu" class="menu account-menu" hidden>
+      <button id="account-btn" class="menu-btn account-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-account" title="계정 · 로그아웃"></button>
+      <div id="menu-account" class="menu-panel account-panel" hidden>
+        <div class="menu-label">로그인한 계정</div>
+        <div class="acct-who">
+          <span id="account-email" class="acct-email"></span>
+          <span id="account-role" class="acct-role"></span>
+        </div>
+        <p id="account-note" class="acct-note muted">로그아웃하면 이 브라우저의 Lyra 로그인이 끝나고 로그인 화면으로 갑니다. 다시 들어오려면 이메일로 받은 코드를 넣습니다.</p>
+        <button id="logout-btn" class="menu-item acct-logout" type="button">↪ 로그아웃</button>
+      </div>
+    </div>
   </header>
 
   <!-- ===== 편집(단일) 뷰 ===== -->

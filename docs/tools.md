@@ -117,7 +117,7 @@ _(입력 없음)_
 
 ### `get_slides` — 슬라이드 원본 나눠 읽기  _(읽기)_
 
-예배의 슬라이드 원본(배경·요소 전체 JSON)을 나눠서 돌려준다. slide_ids를 주면 그 장들만(예배 순서대로), 아니면 offset부터 limit장(기본 30, 최대 100). 다음 쪽이 있으면 next_offset을 준다. 장 목록은 get_service_outline으로 먼저 본다.
+예배의 슬라이드 원본(배경·요소 전체 JSON)을 나눠서 돌려준다. slide_ids를 주면 그 장들만(예배 순서대로 · 없는 id는 missing), 아니면 offset부터 limit장(기본 30, 최대 100). 다음 쪽이 있으면 next_offset을 준다. 장 목록은 get_service_outline으로 먼저 본다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
@@ -247,17 +247,19 @@ _(입력 없음)_
 | `slide_ids` | array[string] |  |  | 여러 슬라이드에 같은 배경 적용 |
 | `background` | object |  |  | 배경 객체(color/gradient/image/video). 생략·null이면 테마 기본 |
 | `base_rev` | integer |  |  | 내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함 |
-| `base_revs` | object |  |  | 여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT |
+| `base_revs` | object |  |  | 여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT(어긋난 장을 모두 알려 준다) |
 
 ### `set_slide_hidden` — 슬라이드 숨기기·보이기  _(수정·삭제)_
 
-슬라이드를 발표에서 숨김/보임 설정한다. 숨긴 슬라이드는 발표 이동 시 건너뛰지만 편집기엔 남는다.
+슬라이드를 발표에서 숨김/보임 설정한다. 숨긴 슬라이드는 발표 이동 시 건너뛰지만 편집기엔 남는다. slide_ids로 여러 장을 한 번에(한 트랜잭션) 바꿀 수 있다 — base_revs가 하나라도 낡으면 아무것도 안 바꾸고 CONFLICT(어긋난 장 전부를 알려 준다).
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
-| `slide_id` | string | ✔ |  |  |
+| `slide_id` | string |  |  | 대상 슬라이드 하나 |
+| `slide_ids` | array[string] |  |  | 여러 장을 한 번에(한 트랜잭션 · 알림 한 번) 숨기기·보이기 |
 | `hidden` | boolean | ✔ |  |  |
 | `base_rev` | integer |  |  | 내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함 |
+| `base_revs` | object |  |  | 여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT(어긋난 장을 모두 알려 준다) |
 
 ### `reorder_slides` — 슬라이드 순서 바꾸기  _(수정·삭제)_
 
@@ -271,12 +273,14 @@ _(입력 없음)_
 
 ### `remove_slide` — 슬라이드 삭제  _(수정·삭제)_
 
-슬라이드를 삭제하고 뒤 슬라이드들의 순서를 메운다. base_rev를 주면 그 버전일 때만 지운다(그 사이 남이 고친 슬라이드를 모르고 지우지 않게). 자동화 역할(주보 봇)은 자기가 만든 예배에서만 지울 수 있다.
+슬라이드를 삭제하고 뒤 슬라이드들의 순서를 메운다. base_rev를 주면 그 버전일 때만 지운다(그 사이 남이 고친 슬라이드를 모르고 지우지 않게). slide_ids로 여러 장을 한 번에(한 트랜잭션) 지울 수 있다 — base_revs가 하나라도 낡으면 아무것도 안 지우고 CONFLICT(이미 지워진 장은 건너뛴다). 자동화 역할(주보 봇)은 자기가 만든 예배에서만 지울 수 있다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
-| `slide_id` | string | ✔ |  |  |
+| `slide_id` | string |  |  |  |
+| `slide_ids` | array[string] |  |  | 여러 장을 한 번에(한 트랜잭션 · 알림 한 번) 지우기 |
 | `base_rev` | integer |  |  | 내가 본 이 슬라이드의 rev(낙관적 잠금). 지금 rev와 다르면 CONFLICT — 생략하면 검사 안 함 |
+| `base_revs` | object |  |  | 여러 장일 때 { slide_id: rev } — 하나라도 다르면 아무것도 안 바꾸고 CONFLICT(어긋난 장을 모두 알려 준다) |
 
 ### `restore_slides` — 슬라이드 되돌리기(실행 취소)  _(수정·삭제 · 원격 MCP 비노출)_
 
@@ -532,7 +536,7 @@ _(입력 없음)_
 
 ### `whoami` — 나는 누구로 보이나  _(읽기)_
 
-지금 이 도구를 부르는 쪽(actor)이 누구로 보이는지 돌려준다: 종류(local·user·bot)·id·역할·경로(http·cli·mcp)·클라이언트, 슬라이드에 남는 이름(updated_by), 읽기 전용 모드 여부. 무인 작업을 시작하기 전 점검용.
+지금 이 도구를 부르는 쪽(actor)이 누구로 보이는지 돌려준다: 종류(local·user·bot)·id·역할·경로(http·cli·mcp)·클라이언트, 슬라이드에 남는 이름(updated_by), 읽기 전용 모드 여부, 클라우드면 로그인 서비스(Access 팀 주소 — 편집기 로그아웃이 쓴다). 무인 작업을 시작하기 전 점검용.
 
 _(입력 없음)_
 

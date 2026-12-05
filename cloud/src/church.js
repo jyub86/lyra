@@ -27,6 +27,7 @@ import { scanMedia } from "./media-scan.js";
 import { migrateViewLinks, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
 import { MCP_LOG_SQL, createMcpGuard } from "./mcp-guard.js";
 import { signDownload } from "./uploads.js";
+import { teamOrigin } from "./access.js";
 
 const readonlyFrom = (v) => !!v && !/^(0|false|no|off)$/i.test(String(v).trim());
 
@@ -109,6 +110,9 @@ export class Church extends DurableObject {
         signDownload: secret ? (payload) => signDownload(secret, payload) : null,
         views: this.viewLinkOps(),
         access: this.accessSync,
+        // Access 팀 주소(https://<팀>.cloudflareaccess.com) — 편집기 로그아웃이 팀 도메인의 로그인 쿠키까지 지우는 데 쓴다(whoami).
+        // 비밀값이 아니다: 로그인할 때 브라우저가 이 주소를 거쳐 오고, Access 토큰의 iss에도 들어 있다.
+        accessTeam: teamOrigin(this.env.ACCESS_TEAM_DOMAIN) || null,
       },
     });
   }

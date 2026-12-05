@@ -22,9 +22,10 @@ register({
   title: "나는 누구로 보이나",
   access: "read",
   description: "지금 이 도구를 부르는 쪽(actor)이 누구로 보이는지 돌려준다: 종류(local·user·bot)·id·역할·경로(http·cli·mcp)·클라이언트, " +
-    "슬라이드에 남는 이름(updated_by), 읽기 전용 모드 여부. 무인 작업을 시작하기 전 점검용.",
+    "슬라이드에 남는 이름(updated_by), 읽기 전용 모드 여부, 클라우드면 로그인 서비스(Access 팀 주소 — 편집기 로그아웃이 쓴다). " +
+    "무인 작업을 시작하기 전 점검용.",
   input_schema: { type: "object", properties: {} },
-  handler: (_a, { actor, readonly, local, readonly_info }) => ({
+  handler: (_a, { actor, readonly, local, readonly_info, cloud }) => ({
     kind: actor?.kind ?? null,
     id: actor?.id ?? null,
     role: actor?.role ?? null,
@@ -34,6 +35,8 @@ register({
     readonly: !!readonly,
     ...(readonly && readonly_info ? { readonly_reason: readonly_info } : {}),
     local: !!local,
+    // 클라우드: Cloudflare Access 팀 주소. 편집기 계정 메뉴의 로그아웃이 이 앱과 팀 도메인 두 곳의 로그인 쿠키를 지운다.
+    ...(cloud?.accessTeam ? { access_team: cloud.accessTeam } : {}),
     ...expiry(actor?.expires_on),
   }),
 });

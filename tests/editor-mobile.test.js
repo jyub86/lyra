@@ -46,3 +46,52 @@ describe("편집기 상단바(휴대폰·아이패드)", () => {
     expect(noComments).toMatch(/height:\s*100vh;\s*height:\s*100dvh;/);
   });
 });
+
+// v4.33 손가락 기기 후속 — ✕ 확인 · ☑ 선택(여러 장 고르기) · 색 견본 · 메뉴 줄바꿈
+// fnBody(이름) = 그 함수의 본문(매개변수의 { … } = {}는 건너뛴다 — 첫 ") {"부터)
+const html = readFileSync(new URL("../client/editor/index.html", import.meta.url), "utf8");
+const fnBody = (name) => { const at = js.indexOf(`function ${name}(`); if (at < 0) return ""; const open = js.slice(at).search(/\)\s*\{/); let i = js.indexOf("{", at + open) + 1, depth = 1; const st = i; for (; i < js.length && depth; i++) { if (js[i] === "{") depth++; else if (js[i] === "}") depth--; } return js.slice(st, i - 1); };
+describe("편집기 손가락 기기 후속(v4.33)", () => {
+  test("순서·타일의 ✕는 확인창 뒤에만 지운다(바로 removeSlide를 부르지 않는다)", () => {
+    expect(js).not.toMatch(/"✕"[^\n]*onclick[^\n]*removeSlide\(/);
+    expect(js).not.toMatch(/del\.onclick\s*=\s*\([^)]*\)\s*=>\s*\{?\s*[^}]*removeSlide\(/);
+    expect(fnBody("askRemove")).toMatch(/confirm\(/);
+    expect(fnBody("confirmRemove")).toMatch(/askRemove\(id\)\s*\?\s*removeSlide\(id\)/);
+    expect((js.match(/confirmRemove\(s\.id\)/g) || []).length).toBeGreaterThanOrEqual(2);   // 리스트 ✕ · 타일 ✕
+  });
+
+  test("☑ 선택: 탭 = ⌘ 클릭 · 두 번 탭(발표)은 고르는 중에 안 한다 · 단추줄은 #17의 id 목록 입구를 쓴다", () => {
+    expect(fnBody("onRowClick")).toMatch(/e\.metaKey \|\| e\.ctrlKey \|\| selectMode/);
+    expect(fnBody("wireDoubleTap")).toMatch(/if \(selectMode \|\|/);
+    expect(html).toMatch(/id="select-bar"[^>]*hidden/);
+    for (const id of ["select-all", "select-hide", "select-del", "select-done"]) expect(html).toContain(`id="${id}"`);
+    const wire = fnBody("wireSelectMode");
+    expect(wire).toMatch(/setHidden\(ids, hide\)/);
+    expect(wire).toMatch(/removeSlides\(ids\)/);
+    expect(wire).toMatch(/confirm\(/);
+  });
+
+  test("☑ 선택 중 비어 있는 선택에 보던 장을 몰래 되돌리지 않는다(남의 변경·다시 읽기 때도)", () => {
+    const restores = js.match(/if \(state\.selected && (!state\.selectedSet\.size|state\.selectedSet\.size === 0)[^)]*\) state\.selectedSet\.add\(state\.selected\)/g) || [];
+    expect(restores.length).toBeGreaterThanOrEqual(3);
+    for (const r of restores) expect(r).toContain("!selectMode");
+    // selectMode는 그걸 읽는 함수들보다 먼저 선언한다(시작할 때 TDZ로 죽지 않게)
+    expect(js.indexOf("let selectMode")).toBeLessThan(js.indexOf("function fixSelection("));
+  });
+
+  test("☑ 선택 단추·고른 표시는 손가락 기기에서만(데스크톱 마우스는 예전 그대로)", () => {
+    expect(noComments).toMatch(/(^|\n)\.select-toggle\s*\{[^}]*display:\s*none/);
+    expect(noComments).toMatch(/body\.touch \.select-toggle\s*\{[^}]*display:\s*inline-flex/);
+    expect(noComments).toMatch(/body\.select-mode \.slide-row \.row-acts[^{]*\{[^}]*display:\s*none/);
+  });
+
+  test("색 견본에 밝은 테두리 + 어두운 바깥선(어두운 배경에 어두운 색도 보이게)", () => {
+    expect(noComments).toMatch(/::-webkit-color-swatch\s*\{[^}]*border:\s*1px solid rgba\(255,\s*255,\s*255/);
+    expect(noComments).toMatch(/\.swatch\s*\{[^}]*box-shadow:\s*inset/);
+  });
+
+  test("메뉴 안 글자는 줄바꿈한다 — 상단바의 nowrap을 물려받아 긴 접속 주소가 메뉴를 옆으로 늘이지 않게", () => {
+    expect(noComments).toMatch(/\.menu-panel\s*\{\s*white-space:\s*normal/);
+    expect(noComments).toMatch(/\.net-addrs a\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  });
+});

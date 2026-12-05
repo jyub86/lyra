@@ -28,6 +28,23 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.35 (클라우드 편집기 계정 메뉴 · 로그아웃)** — 구현 기준(현행). 2026-12-05 오너 보고 "로그인한 뒤 로그아웃할 방법이 없다"
+> - 상단바 맨 오른쪽(▶ 발표 옆) **계정 동그라미**(이메일 첫 글자, 봇은 🤖) → 패널: 이메일 · 역할(관리자·편집자·검토자·자동화) · **↪ 로그아웃**.
+>   **클라우드에서만**(`applyCloudUi` → `showAccount(whoami)`, 기본 `hidden`). 발표 화면·공개 보기 링크에는 없다. 서비스 토큰(봇)은 로그아웃 단추 대신 안내.
+>   휴대폰은 첫 줄(예배 고르기 · ▶발표 · 동그라미), 손가락 기기 44px. 메뉴 단추에 `aria-expanded`(`wireMenu`/`closeMenus`).
+> - **로그아웃 = Access 주소 사슬**(`client/shared/account.js` `logoutUrl`): `<앱>/cdn-cgi/access/logout?returnTo=` → `<팀>/cdn-cgi/access/logout?returnTo=` → `<앱>/editor/`
+>   → 쿠키가 없으니 Access 로그인 화면. Access는 앱 호스트와 팀 도메인 **두 곳**에 CF_Authorization을 둔다 — 앱만 지우면 팀 쿠키로 코드 없이 다시 들어온다
+>   (문서: 이미 낸 토큰은 20~30초 뒤에야 거절). 팀 주소 = `whoami.access_team`(DO env `ACCESS_TEAM_DOMAIN` → `ctx.cloud.accessTeam`, 비밀 아님) — 없으면 앱 → /editor/만.
+>   returnTo는 같은 Access 계정의 앱·팀 주소만 받는다(그 밖은 400). Lyra 서버에는 세션이 없다 — 서버 경로를 따로 두지 않는다(만료된 탭에서도 바로 로그아웃).
+> - **로그아웃 전에**: 고치던 입력 blur(인라인·패널은 blur/change에 저장) · 화살표 이동 대기(`nudgeT`, 예전 `window.__nudgeT`) 즉시 저장 ·
+>   가는 중인 저장(`queueWrite`)을 **8초까지 기다린다**(`settleWrites`) → 남으면 "저장되지 않은 변경 N건" 경고. 템플릿 디자인 초안·**같은 브라우저의 발표 화면**
+>   (`BroadcastChannel("lyra-presenter")` who/here — 로그아웃은 그 창의 쿠키도 지운다)도 경고. 발표 상태(DO)는 건드리지 않는다 → 다른 기기의 발표 화면은 그대로 따라간다.
+> - 스테이징 실측: 앱 로그아웃 302(쿠키 지움) → 팀 로그아웃 302(`&state=logged_out`이 붙는다) → /editor/ 302 → "Sign in ・ Cloudflare Access". 서비스 토큰은 쿠키를 만들지 않는다
+>   (그래서 두 기기 OTP 로그인으로 "같은 계정의 다른 기기 세션도 끝나는가"는 아직 못 봤다 — 문서상 토큰 단위로 보인다).
+> - 시험: `bun run test` **247개**(`tests/account.test.js` 14 — 주소 사슬·확인 문장·whoami·소스 가드), `cloud/test/e2e-account.js` **74개**
+>   (wrangler dev + `--var ACCESS_TEAM_DOMAIN:…` → 휴대폰 390/360 · 아이패드 820/1180 · 데스크톱: 위치·패널·바깥 탭 닫기·취소/확인·주소(붙잡아 봄)·
+>   저장 기다림(1.5초 늦춘 저장)·12초 늦춘 저장 경고·같은 브라우저 발표 경고·다른 문맥 발표가 로그아웃 뒤에도 따라감·편집자 표시·보기 링크에 없음).
+
 > ⚠️ **v4.34 (아이패드 속성 서랍: 상단바를 덮지 않기 · ✕ 닫기)** — 구현 기준(현행). v4.33의 "알아 둘 것"을 고쳤다
 > - 원인: 속성 서랍(768~1200px, `.col.panel` fixed)이 `top: 0`이라 열면 상단바 오른쪽(＋추가·⚙예배·⚙속성·▶발표)을 덮었다 — 아이패드 세로 820·가로 1180 둘 다.
 >   ⚙속성을 다시 눌러 닫을 수도 없어 닫는 길이 "서랍 바깥 탭"(v4.17) 하나뿐이었고, 화면에 아무 표시가 없었다.

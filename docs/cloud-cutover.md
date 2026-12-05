@@ -30,7 +30,7 @@
 |---|---|---|
 | 1 | **옮기는 주일** | 주일 예배를 마친 **월요일**을 권장한다 — 다음 토요일(주보 자동 생성)까지 한 주 동안 고칠 시간이 있다. 첫 2주는 설치판을 비상 발표용으로 켜 둔다(완료 기준 = 2주 연속 클라우드 편집 + 실제 예배). |
 | 2 | ~~무료/유료~~ | **결정됨: 무료(Free).** 하루 한도를 다 쓰면 **09:00 KST까지** 편집·MCP·발표 API가 멈춘다는 점은 남는다(일요일 아침이면 예배 직전) — 비상 발표는 설치판 "이번 주 예배 받기"(5절), 3단계 오프라인 캐시가 이 위험을 없앤다. 보기 링크는 하루 상한이 있어 한도를 혼자 다 쓰지 못한다(8절). |
-| 3 | **멤버 이메일과 역할** | 관리자 · 편집자 · (검토자). Access 정책과 DO `members` 표 **두 곳에 같은 목록**을 넣는다(미디어는 Access만 본다). 오너가 목록과 날짜를 준다. |
+| 3 | **멤버 이메일과 역할** | 관리자 · 편집자 · (검토자). Access 정책과 DO `members` 표 **두 곳에 같은 목록**을 넣는다(미디어는 Access만 본다). 오너가 목록과 날짜를 준다. 옮긴 뒤 더하고 빼는 일은 편집기 **👥 멤버 관리**(9절). |
 | 4 | ~~로그인 방법~~ | **결정됨: 이메일 OTP**(계정 전체에 켜져 있다). 무료 50명. |
 | 5 | **방송실 PC에 토큰을 줄지** | "☁ 이번 주 예배 받기"는 검토자(읽기) 서비스 토큰이 필요하다. 윈도우는 키체인이 없어 `cloud.json`에 값이 평문으로 남는다(읽기 전용 토큰이라 새어도 쓰기는 못 한다). 주지 않으면 브라우저로만 발표한다. |
 | 6 | **내려받기 링크 Bypass 앱** | `get_download_link`(원격 MCP, 이제 **미디어 파일 하나만** — 예배 패키지는 없다)의 링크를 토큰 없는 `curl`로 받으려면 `/api/download`·`/api/upload-relay` 경로에 Access **Bypass** 앱이 필요하다. 없어도 편집기·`lyra-remote.js`는 된다. |
@@ -92,6 +92,7 @@
           { "client_id": "<id>.access", "name": "broadcast-pc", "role": "reviewer", "expires_on": "YYYY-MM-DD" } ] }
       ```
       `bun run cloud/migrate/migrate.js members --url <lyra 주소> --state <작업 폴더> --file <멤버 파일>` — 멤버 파일은 저장소 밖에 둔다.
+      (처음 한 번과 서비스 토큰용. 옮긴 뒤 사람을 더하고 빼는 일은 9절 화면으로 한다 — 이 경로로 바뀐 사람도 멤버 기록에 `import`로 남는다.)
 - [ ] **주보 봇**: `cloud/README.md` "주보 자동화를 클라우드로" 그대로(키체인 `lyra-mcp` · `~/.config/lyra/mcp-headers.sh` · `mcp-cloud.json`).
       `bun run scripts/lyra-remote.js check --expect-role automation` → 아직 읽기 전용이라 종료코드 5와 **"클라우드가 읽기 전용입니다"** 가 나오면 정상이다
       (역할을 먼저 보므로 이 문장이 나왔다면 토큰·Access·DO 등록·역할은 맞다. "역할이 …입니다"나 종료코드 3·4면 설정을 고친다).
@@ -220,3 +221,27 @@
 | 취소 · 만료 | 취소 → **108ms** 뒤 410 REVOKED · 만료 45초 링크 → 410 EXPIRED |
 | 분당 상한(로컬 wrangler dev, 한도 5로 바꾼 임시 설정) | 같은 링크 6번째부터 429 `RATE_LIMITED` · 다른 링크는 200 |
 | 이메일 OTP(스테이징 앱) | 로그인 화면에 이메일 입력("Send login code") · 코드 입력 화면까지 · 틀린 코드 → 다시 로그인(`unauthorized`), 쿠키 없음 |
+
+## 9. 멤버 더하기 · 역할 바꾸기 · 빼기(옮긴 뒤)
+
+편집기 ⚙예배 → **👥 멤버 관리**(관리자만 보인다). 설계·규칙·토큰 권한은 `cloud/README.md` "멤버 관리".
+
+- [ ] **더하기**: 이메일 + 역할(편집자 · 검토자 · 관리자) → **더하기**. 결과 상자가 Access에 할 일을 보여 준다(아래).
+- [ ] **역할 바꾸기 · 빼기**: 줄마다 역할 선택 · **빼기**(확인창). 자기 자신과 마지막 관리자는 바꿀 수도 뺄 수도 없다(줄이 잠겨 있다). 50명이 차면 더하기를 거절한다.
+- [ ] **Access 맞추기**(자동 맞추기가 꺼져 있는 동안 — 지금 운영): 화면 위쪽 상자(왼쪽 노란 줄 · ⚠️) 또는 결과 상자의 명령을 그대로 쓴다.
+      ```sh
+      cf zero-trust access policies get <정책 id>      # 지금 include · 이름 확인
+      cf zero-trust access policies update <정책 id> --body '{"name":"<그대로>","decision":"allow","include":[ …Lyra 멤버 전체… ]}'
+      ```
+      `update`는 include를 통째로 바꾼다 — get 결과에 이메일이 아닌 규칙(서비스 토큰 등)이 있으면 include에 그대로 붙이고 `name`은 get에서 본 그대로.
+      대시보드로는: Zero Trust → Access → Policies → 멤버(이메일) 정책 → Include의 Emails → Save. 편집기 앱과 `/mcp` 앱이 같은 정책이라 **한 번이면 된다**.
+      빼고 나서 Access를 안 고치면 그 사람은 편집기·MCP에는 못 들어오지만 미디어(`/uploads`) 주소는 아직 받을 수 있다 — 빼기는 Access까지 바로 한다.
+- [ ] **기록**: 화면 맨 아래 "변경 기록"(누가 · 언제 · 무엇을 · Access 결과). 최근 1,000줄을 둔다.
+- [ ] (오너가 정하면) **Access 자동 맞추기 켜기**: API 토큰(`Account · Access: Apps and Policies · Edit`, 이 계정 하나 · 만료일 지정)을 만들고
+      `wrangler secret put`으로 `CF_ACCOUNT_ID` · `CF_ACCESS_POLICY_ID` · `CF_ACCESS_SYNC_TOKEN` · `LYRA_ACCESS_KEEP`(오너 이메일) · `LYRA_ACCESS_SYNC`(`1`)을 넣는다.
+      화면 위쪽 상자가 ✅ "자동 맞추기 켜짐"(왼쪽 초록 줄)으로 바뀌고 **Access와 비교** 버튼이 두 목록의 차이를 보여 준다. 토큰은 정책 하나로 좁혀지지 않는다(계정의 모든 Access 앱·정책) — 위험과 줄이는 방법은 README.
+      먼저 스테이징(스테이징 Access 앱의 정책 ID)에서 더하기 · 빼기 · 확인을 한 번씩 해 본다. 끄기 = `LYRA_ACCESS_SYNC` 지우기.
+
+시험: `cloud/test/members.test.js`(20개, 루트 `bun run test`) · `cloud/test/e2e-members.js` 29개(스스로 wrangler dev 8790 · 수동 → 가짜 Cloudflare API로 자동 · 헤드리스 크롬).
+스테이징(합성 데이터 · 무료 플랜): 관리자 더하기 · 역할 바꾸기 · 빼기 · 편집자 · 검토자 403과 메뉴 없음 · 원격 MCP 목록에 없음 · 마지막 관리자 보호 · 자기 자신 보호 · 기록 — 23/23.
+CPU(`wrangler tail`): 멤버 도구 Worker 0~2ms · DO 0~1ms.

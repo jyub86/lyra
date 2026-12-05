@@ -16,7 +16,8 @@ import { mcpActor } from "../../core/mcp-core.js";
 import { handleToolRoute, json } from "../../adapters/http-tools.js";
 import SCHEMA_SQL from "../../core/db/schema.sql";
 import { createDoDb, createR2Storage, createPresentStore, DO_SQL } from "./do-runtime.js";
-import { MEMBERS_SQL, NotMember, resolveActor } from "./members.js";
+import { migrateMembers, NotMember, resolveActor, MEMBER_TOOL_NAMES } from "./members.js";
+import { createAccessSync } from "./access-sync.js";
 import { createChurchMcp } from "./mcp.js";
 import { handleMigrate } from "./migrate-do.js";
 import { readPresence, presenceList } from "../../core/lib/presence.js";
@@ -42,6 +43,8 @@ export class Church extends DurableObject {
     this.presentStore = createPresentStore(this.db);
     // 업로드(create_upload·finish_upload) — R2 바인딩과 비밀값을 쥔다. 도구는 ctx.cloud.uploads로 쓴다.
     this.uploads = createUploads({ db: this.db, bucket: env.MEDIA, env });
+    // Access 멤버 정책 맞추기(스위치 LYRA_ACCESS_SYNC — 기본 꺼짐). 멤버 관리 도구가 ctx.cloud.access로 쓴다.
+    this.accessSync = createAccessSync({ env });
     // 스키마·도구 준비가 끝나기 전에는 요청을 받지 않는다.
     ctx.blockConcurrencyWhile(() => this.init());
   }
@@ -59,7 +62,7 @@ export class Church extends DurableObject {
       loadRuntimeTools: () => import("./cloud.tools.js"),
     });
     migrate(this.db, SCHEMA_SQL);
-    this.db.exec(MEMBERS_SQL);
+    migrateMembers(this.db);   // members · service_principals · members_log (+ 예전 DO에 새 열)
     this.db.exec(DO_SQL);
     this.db.exec(UPLOAD_SQL);
     this.db.exec(MCP_LOG_SQL);
@@ -71,6 +74,7 @@ export class Church extends DurableObject {
     // 공개 보기 링크 — 내용이 바뀌면(장 숨기기·지우기 포함) 캐시를 비워 다음 요청이 새로 읽는다.
     this.viewer = createViewer({ db: this.db, env: this.env });
     this.events.subscribe("changed", (info) => {
+      if (MEMBER_TOOL_NAMES.has(info?.tool)) return;   // 멤버 관리는 예배 내용이 아니다 — 편집기를 다시 불러오게 하지 않는다
       this.viewer.invalidate();
       this.broadcast({ type: "changed", tool: info?.tool, origin: info?.origin ?? null });
     });
@@ -103,6 +107,7 @@ export class Church extends DurableObject {
         uploads: this.uploads, kickMediaScan: () => this.kickMediaScan(), publicOrigin, identity,
         signDownload: secret ? (payload) => signDownload(secret, payload) : null,
         views: this.viewLinkOps(),
+        access: this.accessSync,
       },
     });
   }

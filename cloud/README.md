@@ -32,7 +32,9 @@
 | `src/access.js` | Access JWT(RS256, JWKS 모듈 메모리 캐시) · 개발용 우회(`devIdentity`) |
 | `src/church.js` | 교회 DO: 런타임 꽂기 · 스키마 · 도구 · WebSocket(Hibernation) · MCP |
 | `src/do-runtime.js` | DB 어댑터(`sql.exec`·`transactionSync`) · R2 저장소 어댑터 |
-| `src/members.js` | `members`·`service_principals` 표, 역할 결정 |
+| `src/members.js` | `members`·`service_principals`·`members_log` 표, 역할 결정, 멤버 더하기·역할 바꾸기·빼기 규칙(마지막 관리자·자기 자신·50석) |
+| `src/members.tools.js` | 멤버 관리 도구 6개(`min_role: "admin"` · `remote: false`) — 편집기 ⚙예배 → 👥 멤버 관리 |
+| `src/access-sync.js` | Access 멤버 정책 맞추기 — 스위치(`LYRA_ACCESS_SYNC`) · 바뀐 이메일만 · 다시 읽어 확인 · 꺼져 있으면 붙여 넣을 `cf` 명령 |
 | `src/mcp.js` | 원격 MCP(`createMcpHandler` + `core/mcp-core.js`) · 쓰기 전후에 `mcp-guard` |
 | `src/mcp-guard.js` | 원격 MCP 쓰기 한도(행위자별 분당 60회) · `mcp_log` 표 |
 | `src/migrate-do.js` | 이전 도구가 부르는 DO 쪽 적재·확인 끝점 |
@@ -52,6 +54,7 @@
 | `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기·`.lyra` 가져오기 메뉴 없음·보기 링크(만들기·새 브라우저로 보기·넘기기·취소·검토자) 17개 |
 | `test/e2e-mcp.js` | 원격 MCP 쓰기 35개 — 역할별 목록(보기 링크 도구는 편집자만)·봇·업로드·`build_weekly_service`·내려받기 링크·보기 링크·로그·한도(합성 데이터) |
 | `test/e2e-view.js` | 공개 보기 링크 48개 — `wrangler dev`를 스스로 띄워(포트 8789) 로그인 없이 열기·숨긴 장·미디어 허용 목록·취소·만료·하루 상한·역할·헤더 |
+| `test/e2e-members.js` | 멤버 관리 29개 — wrangler dev(포트 8790)를 Access 수동 → 자동(가짜 Cloudflare API)으로 스스로 두 번 띄우고 헤드리스 크롬으로 화면까지(합성 데이터) |
 | `test/e2e-cutover.js` | 옮기는 날·되돌리기 18개 — wrangler dev를 읽기 전용 → 쓰기 가능으로 스스로 띄워 sync·verify·설치판 읽기 전용·이번 주 받기·rollback(합성 데이터) |
 | `../scripts/lyra-remote.js` | 주보 자동화용 셸 클라이언트(whoami 확인 · 업로드 · 도구 호출) — Claude Code와 같은 설정 파일을 읽는다 |
 | `test/cpu-bench.mjs` | Worker·DO의 요청당 CPU를 V8(Node)에서 잰다 |
@@ -328,6 +331,79 @@ Workers에서 `performance.now()`는 I/O 때만 움직여 `mcp_log.ms`는 대략
   DO `/api/import-service` = 404(이유 문장). `import_service`는 남긴다 — 예배 스냅샷 되살리기(`get_service_snapshots` → `import_service`)와
   설치판(`.lyra`·☁ 받기)이 쓴다. `url_map`(클라우드 `.lyra` 전용)은 없앴고, 클라우드에서는 **첨부(base64)가 든 페이로드를 `INVALID_INPUT`으로 거절**한다.
 - **편집 · 「발표 준비」(오프라인 캐시, 3단계)는 편집자 이상만**. 검토자 역할은 남겨 두었다(방송실 PC 토큰·MCP 읽기 전용 연결 — 존폐는 오너가 정한다).
+
+## 멤버 관리(관리자 화면 · Access 맞추기)
+
+옮긴 뒤 사람을 더하고 빼는 일에 Access 정책 명령과 `migrate.js members`를 쓰지 않아도 되게 한다. 운영 순서는 **`docs/cloud-cutover.md` 9절**.
+
+- **화면**: 편집기 ⚙예배 → **👥 멤버 관리**. 관리자이고 쓰기가 가능할 때만 메뉴가 보인다. 화면에서 할 수 있는 일:
+  - 목록을 본다. 이메일·역할·더한 사람·더한 날·마지막 접속이 나온다(마지막 접속은 하루 한 번 적는다).
+  - 이메일과 역할을 넣어 사람을 더하고, 역할을 바꾸고, 뺀다.
+  - 서비스 토큰(주보 봇·방송실 PC)은 **볼 수만** 있다. 고치기와 클라이언트 ID는 화면에 없고, 바꾸려면 예전처럼 `migrate.js members`를 쓴다.
+  - 변경 기록을 본다(접어 둔 칸).
+- **도구 6개**(`src/members.tools.js`): `list_members` · `add_member` · `set_member_role` · `remove_member` · `access_sync_status` · `sync_access_members`.
+  - 모두 `min_role: "admin"`이고 `remote: false`라서 원격 MCP 목록에 없다. 관리자도 MCP로는 편집자이고(`mcp_max_role`), MCP로 부르면 "모르는 도구"가 돌아온다.
+  - 편집기 HTTP(`/api/tools`)에서만 부른다.
+  - 멤버 도구는 예배를 바꾸지 않으므로 `changed`를 방송하지 않는다.
+- **규칙**(`src/members.js`):
+  - 역할은 `admin`·`editor`·`reviewer` 셋이다. 이메일은 소문자로 바꾸고 형식을 확인한다.
+  - 이미 있는 이메일을 더하면 `CONFLICT`다.
+  - **50명**(Access 무료 좌석)이 차면 거절한다.
+  - **마지막 관리자**는 낮출 수도 뺄 수도 없다.
+  - **자기 자신**은 역할을 바꿀 수도 뺄 수도 없다(다른 관리자가 한다).
+  - 읽기 전용(`LYRA_READONLY`)일 때는 목록만 보이고 고치기는 `READONLY`다.
+- **기록** `members_log`:
+  - 한 줄에 `at`·`actor`·`action`·`email`·`before`·`after`·`note`(Access 결과)가 들어간다. `action`은 `add`·`role`·`remove`·`import`·`access` 중 하나다.
+  - `migrate.js members`는 새로 들어오거나 바뀐 행만 `import`로 남긴다.
+  - 1,000줄을 넘으면 오래된 것부터 지운다(100번째 줄을 넣을 때마다 확인한다). 토큰은 어디에도 남기지 않는다.
+- **무료 플랜**:
+  - 멤버 변경 하나 = 행 쓰기 2~3번(멤버 · 기록 · Access 메모).
+  - 마지막 접속은 날짜가 바뀔 때만 적어서 멤버당 하루 1행이다. 같은 날 다시 와도 행 쓰기는 0이다.
+  - 스테이징 `wrangler tail` 측정: `list/add/set/remove_member`의 CPU는 Worker 0~2ms, DO 0~1ms였다.
+
+### Access 목록 맞추기
+
+Lyra 표만 바꾸면 Access 정책은 그대로 남는다. 그러면 두 가지 일이 생긴다.
+- 더한 사람은 Access에 없어서 로그인 화면을 지나지 못한다.
+- 뺀 사람은 `/api`·`/mcp`·`/ws`에서는 Lyra가 막는다. 하지만 `/uploads`의 미디어는 Access만 보므로 계속 받을 수 있다.
+
+그래서 두 목록은 같아야 한다.
+
+- **꺼짐(기본 — 지금 운영)**: 결과와 화면 위쪽 상자가 **"Access 로그인 목록은 따로 맞춰야 합니다"** 를 보여 준다. 함께 주는 것:
+  - 할 일(더하기·빼기할 이메일)
+  - 붙여 넣을 `cf zero-trust access policies get/update` 명령. 이메일 목록 전체가 채워져 있다.
+  - 대시보드에서 하는 순서
+  - 주의: `update`는 include를 **통째로 바꾼다**. 그래서 get 결과의 이메일이 아닌 규칙(서비스 토큰 등)을 include에 그대로 붙이고, `name`도 get에서 본 이름 그대로 적는다.
+  - 정책 ID는 `CF_ACCESS_POLICY_ID`가 있으면 채워 주고, 없으면 `<정책 id>`로 둔다.
+- **켜짐**: 비밀값 셋이 다 있고 `LYRA_ACCESS_SYNC=1`이면, 더하기·빼기 직후 Worker가 그 정책 **하나만** 고친다.
+  - 순서: GET → 이메일 규칙만 바뀐 만큼 더하고 뺀다 → PUT(읽기 전용 필드를 뺀 나머지는 받은 그대로 보낸다) → 다시 GET해서 확인한다.
+  - 확인하는 것: 이메일 목록 · 이메일이 아닌 규칙 수 · 이름 · decision.
+  - 부르는 관리자 자신과 `LYRA_ACCESS_KEEP` 이메일(오너)은 Lyra에서 빠져도 Access에서 빼지 않는다.
+  - 정책의 decision이 `allow`가 아니면 멈춘다(엉뚱한 정책 ID일 때 대비).
+  - API가 실패해도 Lyra 쪽 변경은 남는다. 결과에는 실패 이유와 붙여 넣을 명령이 오고, 기록 `note`에 `Access: 실패 — …`가 남는다.
+  - 화면의 **Access와 비교** 버튼(`access_sync_status`)은 Access에만 있는 이메일과 Lyra에만 있는 이메일을 보여 준다. 줄마다 있는 **Access에 더하기 / Access에서 빼기** 버튼(`sync_access_members`)으로 고친다.
+    - 더할 이메일은 Lyra 멤버여야 하고, 뺄 이메일은 Lyra 멤버가 아니어야 한다.
+    - 자기 자신과 KEEP 이메일은 뺄 수 없다.
+
+| 비밀값 · 변수 | 뜻 |
+|---|---|
+| `LYRA_ACCESS_SYNC` | `1`이면 켠다. 아래 셋이 다 있어야 실제로 켜진다(하나라도 없으면 수동 그대로이고, 화면이 "설정이 빠졌습니다: …"로 빠진 이름을 보여 준다) |
+| `CF_ACCOUNT_ID` | 계정 ID |
+| `CF_ACCESS_POLICY_ID` | 편집기 앱과 `/mcp` 앱이 같이 쓰는 멤버(이메일) 재사용 정책 ID |
+| `CF_ACCESS_SYNC_TOKEN` | API 토큰(`wrangler secret put` — 화면·로그·결과에 찍지 않는다) |
+| `LYRA_ACCESS_KEEP` | (선택) 쉼표로 나눈 이메일. Lyra 표에 없어도 정책에서 빼지 않는다(오너) |
+
+**토큰 권한과 위험**(켜기 전에 오너가 정한다):
+- 필요한 권한은 `Account · Access: Apps and Policies · Edit`, 그 계정 하나다.
+- Cloudflare는 이 권한을 **정책 하나로 좁힐 수 없다**. 같은 계정의 모든 Access 앱과 정책을 고치거나 지울 수 있다. 스테이징과 운영도 같은 계정이다.
+- 새면 생길 수 있는 일: 편집기나 `/uploads`를 누구에게나 여는 정책 변경. 이때 `/api`·`/mcp`·`/ws`는 DO `members` 표가 그대로 막는다. 하지만 미디어와 정적 파일은 드러난다.
+- 줄이는 방법:
+  - Worker 비밀값으로만 둔다.
+  - 만료일을 둔다.
+  - 코드는 그 정책 ID 하나만 GET/PUT하고, 바뀐 이메일만 고치고, 고친 뒤 다시 읽어 확인한다.
+  - 부르는 사람·오너 보호, `allow` 확인, 기록을 둔다.
+  - 스위치는 기본으로 꺼 둔다.
+- 끄려면 `LYRA_ACCESS_SYNC`를 지우거나 `0`으로 바꾼다(코드 배포 없이 비밀값만). 토큰 비밀값을 지워도 수동으로 돌아간다(토큰만 취소하고 비밀값을 두면 매번 실패 이유 + 붙여 넣을 명령이 나온다).
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
 

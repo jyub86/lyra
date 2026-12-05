@@ -3875,7 +3875,7 @@ document.addEventListener("keydown", (e) => {
   // 열려 있는 모달도 Esc로 닫는다(추가·템플릿·사운드·성구·라이브러리).
   for (const [id, close] of [["add-modal", closeAddSlide], ["tpl-modal", closeTemplates],
     ["sound-modal", closeSound], ["bibleref-modal", closeBibleRef], ["library-modal", closeLibrary],
-    ["bg-modal", closeBgPicker], ["song-modal", closeSongs], ["export-modal", closeExport], ["viewlink-modal", closeViewLinks],
+    ["bg-modal", closeBgPicker], ["song-modal", closeSongs], ["export-modal", closeExport], ["viewlink-modal", closeViewLinks], ["members-modal", closeMembers],
     ["diag-modal", closeDiag]]) {
     if (!$(id)?.hidden) { close(); break; }
   }
@@ -4054,6 +4054,210 @@ async function copyViewLink() {
   catch { $("viewlink-url").select(); document.execCommand?.("copy"); toast("주소를 복사했습니다"); }
 }
 
+// ---------- 👥 멤버 관리(클라우드 · 관리자) ----------
+// Lyra 멤버 표(역할)를 고친다. Cloudflare Access 로그인 목록은 서버 스위치(LYRA_ACCESS_SYNC)가 켜져 있으면 같이 바뀌고,
+// 꺼져 있으면 붙여 넣을 명령·대시보드 순서를 보여 준다. 막는 규칙(관리자만 · 마지막 관리자 · 자기 자신)은 서버가 정한다 —
+// 여기서 버튼을 흐리게 하는 것은 안내일 뿐이다.
+const ROLE_KO = { admin: "관리자", editor: "편집자", reviewer: "검토자", automation: "자동화" };
+const MEM_ACTION = { add: "더함", role: "역할", remove: "뺌", import: "이전 도구", access: "Access 맞추기" };
+const mkEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric" }) : "");
+let memState = null;
+
+async function openMembers() {
+  $("mem-result").hidden = true;
+  $("members-modal").hidden = false;
+  await renderMembers();
+  $("mem-email").focus();
+}
+function closeMembers() { $("members-modal").hidden = true; }
+
+async function copyAndTell(text, done = "복사했습니다") {
+  toast((await copyText(text)) ? done : "복사하지 못했습니다 — 직접 선택해 복사하세요");
+}
+// 사람이 Access에서 할 일(스위치가 꺼져 있거나 반영에 실패했을 때) — 명령은 멤버 전부를 담는다(update는 include를 통째로 바꾼다).
+function manualAccessBlock(a, { open = false } = {}) {
+  const box = mkEl("details");
+  box.open = open;
+  box.append(mkEl("summary", null, "Access에서 하는 법"));
+  box.append(mkEl("div", "muted", "대시보드: " + (a.dashboard || "")));
+  const ta = mkEl("textarea");
+  ta.readOnly = true; ta.value = a.commands || ""; ta.title = "cf CLI 명령 — 정책 id·이름은 get 결과로 채우세요";
+  const row = mkEl("div", "mem-acc-row");
+  const cp = mkEl("button", "mini", "명령 복사"); cp.type = "button"; cp.onclick = () => copyAndTell(ta.value, "명령을 복사했습니다");
+  const em = mkEl("button", "mini", "이메일 목록 복사"); em.type = "button"; em.onclick = () => copyAndTell((a.emails || []).join("\n"), "이메일 목록을 복사했습니다");
+  row.append(cp, em);
+  box.append(mkEl("div", "muted", "또는 cf CLI:"), ta, row, mkEl("div", "muted", a.note || ""));
+  return box;
+}
+
+function renderAccessPanel(a) {
+  const box = $("mem-access");
+  box.replaceChildren();
+  box.className = "mem-access " + (a.mode === "auto" ? "auto" : "manual");
+  if (a.mode === "auto") {
+    box.append(mkEl("div", "mem-acc-head", "✅ Access 로그인 목록 자동 맞추기 켜짐 — 멤버를 더하거나 빼면 Access 멤버 정책도 같이 바뀝니다(역할은 Lyra만 압니다)."));
+    if (a.keep?.length) box.append(mkEl("div", "muted", `늘 남겨 두는 이메일: ${a.keep.join(", ")}`));
+    const row = mkEl("div", "mem-acc-row");
+    const chk = mkEl("button", "mini", "Access와 비교"); chk.type = "button"; chk.onclick = checkAccessDrift;
+    row.append(chk);
+    const drift = mkEl("div", "mem-drift"); drift.id = "mem-drift";
+    box.append(row, drift);
+    return;
+  }
+  box.append(mkEl("div", "mem-acc-head", "⚠️ Access 로그인 목록은 따로 맞춰야 합니다 — 여기서 더하거나 빼도 Cloudflare Access는 그대로입니다."));
+  box.append(mkEl("div", "muted", "새 멤버는 Access에 더하기 전까지 로그인하지 못하고, 뺀 멤버는 Access에서 빼기 전까지 사진·영상 파일(/uploads)을 볼 수 있습니다."));
+  if (a.switch && a.missing_settings?.length) box.append(mkEl("div", "muted", `자동 맞추기 스위치는 켜졌지만 설정이 빠졌습니다: ${a.missing_settings.join(", ")}`));
+  box.append(manualAccessBlock(a));
+}
+
+async function checkAccessDrift() {
+  const box = $("mem-drift");
+  box.replaceChildren(mkEl("div", "muted", "Access 정책을 읽는 중…"));
+  let r;
+  try { r = await callTool("access_sync_status", {}); } catch (e) { box.replaceChildren(mkEl("div", "muted", "확인하지 못했습니다: " + e.message)); return; }
+  box.replaceChildren();
+  if (r.ok === false) { box.append(mkEl("div", "muted", "⚠️ " + r.error)); return; }
+  box.append(mkEl("div", "muted", `정책 「${r.policy_name}」 · 이메일 ${r.emails_in_policy}개` + (r.other_rules?.length ? ` · 이메일이 아닌 규칙 ${r.other_rules.length}개(${r.other_rules.join(", ")} — 건드리지 않음)` : "")));
+  if (!r.missing.length && !r.extra.length) { box.append(mkEl("div", null, "✅ 멤버 표와 Access 로그인 목록이 같습니다.")); return; }
+  for (const e of r.missing) {
+    const c = mkEl("div", "mem-chip");
+    const b = mkEl("button", "mini", "Access에 더하기"); b.type = "button";
+    b.onclick = () => fixAccess({ add: [e] }, `${e}을(를) Access 로그인 목록에 더할까요?`);
+    c.append(mkEl("span", null, `멤버인데 Access에 없음(로그인 못 함): ${e}`), b);
+    box.append(c);
+  }
+  for (const e of r.extra) {
+    const c = mkEl("div", "mem-chip");
+    const b = mkEl("button", "mini danger", "Access에서 빼기"); b.type = "button";
+    b.onclick = () => fixAccess({ remove: [e] }, `${e}을(를) Access 로그인 목록에서 뺄까요? 멤버가 아니라 Lyra는 이미 거절하지만, 사진·영상 파일은 Access만 봅니다.`);
+    c.append(mkEl("span", null, `Access에만 있음(멤버 아님): ${e}`), b);
+    box.append(c);
+  }
+}
+async function fixAccess(args, question) {
+  if (!confirm(question)) return;
+  try { await callTool("sync_access_members", args); toast("Access를 맞췄습니다"); }
+  catch (e) { alert("Access를 맞추지 못했습니다: " + e.message); }
+  await renderMembers();
+  checkAccessDrift();
+}
+
+// 더하기·빼기 뒤 Access에서 할 일(또는 반영 결과)을 한 칸에 보여 준다.
+function showMemberResult(title, access) {
+  const box = $("mem-result");
+  box.replaceChildren(mkEl("div", null, title));
+  box.className = "mem-result";
+  if (access?.mode === "auto" && access.ok) {
+    box.classList.add("ok");
+    const d = [...(access.added || []).map((e) => `+${e}`), ...(access.removed || []).map((e) => `−${e}`)].join(" ");
+    box.append(mkEl("div", "muted", access.changed ? `Access 로그인 목록에도 반영했습니다(${d}).` : "Access 로그인 목록은 이미 맞습니다."));
+    if (access.kept?.length) box.append(mkEl("div", "muted", `Access에 남겨 둠: ${access.kept.join(", ")}`));
+  } else if (access?.mode === "auto" && access.ok === false) {
+    box.classList.add("warn");
+    box.append(mkEl("div", null, `⚠️ Access 반영 실패: ${access.error} — Lyra 멤버 표는 바뀌었습니다. 아래대로 Access를 따로 맞추세요.`));
+    box.append(manualAccessBlock(access, { open: true }));
+  } else if (access?.mode === "manual" && access.todo?.length) {
+    box.classList.add("warn");
+    box.append(mkEl("div", null, "Access에서 할 일: " + access.todo.join(" · ")));
+    box.append(manualAccessBlock(access, { open: true }));
+  } else if (access?.note) {
+    box.append(mkEl("div", "muted", access.note));
+  }
+  box.hidden = false;
+}
+
+async function renderMembers() {
+  const list = $("mem-list");
+  let r;
+  try { r = await callTool("list_members", { log_limit: 50 }); }
+  catch (e) { list.replaceChildren(mkEl("p", "muted ex-note", "목록을 못 불러왔습니다: " + e.message)); return; }
+  memState = r;
+  $("mem-seats").textContent = `· 멤버 ${r.seats.used}명 / Access 무료 ${r.seats.limit}자리`;
+  $("mem-seats").title = "Cloudflare Access 무료 플랜은 로그인한 사람마다 한 자리를 씁니다";
+  $("mem-count").textContent = `(${r.members.length}명 · 관리자 ${r.admins}명)`;
+  renderAccessPanel(r.access);
+  const me = String(r.me || "").toLowerCase();
+  list.replaceChildren();
+  for (const m of r.members) {
+    const row = mkEl("div", "mem-row");
+    const who = mkEl("div", "mem-who", m.email);
+    who.title = m.email;
+    if (m.name) who.append(mkEl("span", "muted", ` · ${m.name}`));
+    const self = m.email === me;
+    if (self) who.append(mkEl("span", "mem-me", "나"));
+    const lastAdmin = m.role === "admin" && r.admins <= 1;
+    const sel = mkEl("select");
+    for (const role of r.roles) { const o = mkEl("option", null, ROLE_KO[role] || role); o.value = role; sel.append(o); }
+    if (!r.roles.includes(m.role)) { const o = mkEl("option", null, ROLE_KO[m.role] || m.role); o.value = m.role; sel.append(o); }
+    sel.value = m.role;
+    sel.disabled = self || lastAdmin;
+    sel.title = self ? "자기 역할은 바꿀 수 없습니다 — 다른 관리자에게 부탁하세요" : lastAdmin ? "마지막 관리자는 낮출 수 없습니다" : "역할 바꾸기";
+    sel.onchange = async () => {
+      const to = sel.value;
+      if (!confirm(`${m.email}의 역할을 ${ROLE_KO[m.role] || m.role} → ${ROLE_KO[to] || to}(으)로 바꿀까요?`)) { sel.value = m.role; return; }
+      try {
+        const x = await callTool("set_member_role", { email: m.email, role: to });
+        showMemberResult(`${m.email}: ${ROLE_KO[x.before] || x.before} → ${ROLE_KO[x.role] || x.role}`, x.access);
+      } catch (e) { alert("역할을 바꾸지 못했습니다: " + e.message); }
+      renderMembers();
+    };
+    const rm = mkEl("button", "mini danger", "빼기");
+    rm.type = "button";
+    rm.disabled = self || lastAdmin;
+    rm.title = self ? "자기 자신은 뺄 수 없습니다" : lastAdmin ? "마지막 관리자는 뺄 수 없습니다" : "멤버에서 빼기";
+    rm.onclick = async () => {
+      const manual = r.access.mode !== "auto";
+      if (!confirm(`${m.email}을(를) 멤버에서 뺄까요? 다음 요청부터 Lyra가 거절합니다.` + (manual ? "\n\nAccess 로그인 목록에서는 따로 빼야 합니다(다음 화면에 방법이 나옵니다)." : ""))) return;
+      try {
+        const x = await callTool("remove_member", { email: m.email });
+        showMemberResult(`${m.email}을(를) 뺐습니다.`, x.access);
+      } catch (e) { alert("빼지 못했습니다: " + e.message); }
+      renderMembers();
+    };
+    const meta = mkEl("div", "mem-meta",
+      `${m.added_by ? `${m.added_by} · ` : ""}${fmtDay(m.created_at)} 더함 · ` + (m.last_seen_at ? `마지막 접속 ${fmtDay(m.last_seen_at)}` : "아직 접속 안 함"));
+    row.append(who, sel, rm, meta);
+    list.append(row);
+  }
+  const sp = $("mem-sp");
+  sp.replaceChildren();
+  if (!r.service_principals.length) sp.append(mkEl("p", "muted ex-note", "없음"));
+  for (const t of r.service_principals) {
+    const row = mkEl("div", "mem-row sp");
+    row.append(mkEl("div", "mem-who", t.name), mkEl("span", "muted", ROLE_KO[t.role] || t.role),
+      mkEl("div", "mem-meta", `${t.expires_on ? `등록 만료 ${t.expires_on} · ` : ""}` + (t.last_seen_at ? `마지막 접속 ${fmtDay(t.last_seen_at)}` : "아직 접속 안 함")));
+    sp.append(row);
+  }
+  const log = $("mem-log");
+  log.replaceChildren();
+  if (!r.log.length) log.append(mkEl("div", null, "아직 기록이 없습니다."));
+  for (const l of r.log) {
+    const d = mkEl("div");
+    const what = l.action === "role" ? `${ROLE_KO[l.before] || l.before} → ${ROLE_KO[l.after] || l.after}`
+      : l.action === "add" || l.action === "import" ? (l.after ? `(${ROLE_KO[l.after] || l.after})` : "") : "";
+    d.append(`${fmtKst(l.at)} · ${l.actor || "?"} · ${MEM_ACTION[l.action] || l.action} `, mkEl("b", null, l.email || ""), ` ${what}`);
+    if (l.note) d.append(mkEl("span", null, ` · ${l.note}`));
+    log.append(d);
+  }
+}
+
+async function submitAddMember(e) {
+  e?.preventDefault();
+  const email = $("mem-email").value.trim();
+  const role = $("mem-role").value;
+  if (!email) return;
+  const btn = $("mem-add-btn");
+  btn.disabled = true;
+  try {
+    const x = await callTool("add_member", { email, role });
+    $("mem-email").value = "";
+    showMemberResult(`${x.member.email}을(를) ${ROLE_KO[x.member.role] || x.member.role}(으)로 더했습니다.`, x.access);
+    await renderMembers();
+  } catch (err) { alert("더하지 못했습니다: " + err.message); }
+  finally { btn.disabled = false; }
+}
+
 function applyCloudUi(w = {}) {
   state.cloud = true;
   state.role = w.role || null;
@@ -4064,6 +4268,9 @@ function applyCloudUi(w = {}) {
   // 보기 링크는 편집자·관리자만(서버도 같은 규칙 — create_view_link min_role editor). 읽기 전용(옮기기 전)이면 만들 수 없으니 감춘다.
   const vl = $("viewlink-btn");
   if (vl) vl.hidden = !["editor", "admin"].includes(state.role) || !!w.readonly;
+  // 멤버 관리는 관리자만(서버도 같은 규칙 — 도구 min_role admin · 원격 MCP에는 없다). 읽기 전용이면 고칠 수 없으니 감춘다.
+  const mb = $("members-btn");
+  if (mb) mb.hidden = state.role !== "admin" || !!w.readonly;
   const sub = $("import-ppt")?.querySelector(".mi-sub");
   if (sub) sub.textContent = "PDF · 이미지 (PPT는 PDF로 저장해서)";
   const net = $("net-addrs");
@@ -4225,6 +4432,10 @@ function init() {
   $("viewlink-create").onclick = createViewLink;
   $("viewlink-copy").onclick = copyViewLink;
   $("viewlink-modal").addEventListener("pointerdown", (e) => { if (e.target === $("viewlink-modal")) closeViewLinks(); });
+  $("members-btn").onclick = openMembers;
+  $("members-close").onclick = closeMembers;
+  $("mem-add").addEventListener("submit", submitAddMember);
+  $("members-modal").addEventListener("pointerdown", (e) => { if (e.target === $("members-modal")) closeMembers(); });
   // 대상이 바뀌면 "몇 장 나갑니다" 안내를 다시 계산한다.
   for (const el of document.querySelectorAll('input[name="ex-scope"], #export-hidden')) {
     el.addEventListener("change", updateExportNote);

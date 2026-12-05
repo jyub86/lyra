@@ -36,7 +36,7 @@ async function run(cmd, env) {
 }
 
 // Locate the LibreOffice CLI across macOS / Windows / Linux (PATH or known locations).
-function findSoffice() {
+export function findSoffice() {
   const paths = [
     // macOS
     "/opt/homebrew/bin/soffice", "/usr/local/bin/soffice",
@@ -96,7 +96,7 @@ function pickKoreanFonts() {
 // fontconfig 설정 파일을 만들고 경로를 돌려준다(없으면 null → 평소대로 동작).
 // 시스템 설정을 **include 해야 한다** — 안 하면 글꼴 경로 자체가 비어 더 나빠진다(실측).
 let _fcFile = null;
-function koreanFontconfig() {
+export function koreanFontconfig() {
   if (_fcFile !== null) return _fcFile || null;
   _fcFile = "";
   if (process.platform === "win32") return null;   // 윈도우엔 원래 글꼴이 있다

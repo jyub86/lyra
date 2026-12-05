@@ -5,7 +5,10 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; } /* beats .layout{display:grid} */
 body {
-  margin: 0; height: 100vh; display: flex; flex-direction: column;
+  margin: 0; display: flex; flex-direction: column;
+  /* 100dvh = 지금 보이는 높이. 휴대폰 사파리의 100vh는 주소창이 접힌 높이라 아래 버튼줄(◀ ▶ 📺)이
+     주소창·아래 탭 뒤로 숨었다. 데스크톱에선 둘이 같다(대체값으로 100vh를 먼저 둔다). */
+  height: 100vh; height: 100dvh;
   background: var(--bg); color: var(--fg);
   font-family: 'Pretendard', 'Apple SD Gothic Neo', system-ui, sans-serif; font-size: 14px;
 }
@@ -31,7 +34,7 @@ a { color: var(--accent); text-decoration: none; }
 .menu { position: relative; }
 .menu-btn { background: var(--panel2); }
 .menu-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 50; min-width: 236px;
-  max-height: calc(100vh - 78px); overflow: auto;   /* 템플릿이 많아도 스크롤로 다 닿게 */
+  max-height: calc(100vh - 78px); max-height: calc(100dvh - 78px); overflow: auto;   /* 템플릿이 많아도 스크롤로 다 닿게 */
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px;
   box-shadow: 0 10px 30px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 2px; }
 .menu-panel.wide { min-width: 260px; padding: 8px; gap: 4px; }
@@ -213,7 +216,7 @@ body.touch .slide-row .del { opacity: 1; }
 
 /* library modal */
 .modal-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; background: rgba(8,10,15,.6); backdrop-filter: blur(2px); }
-.modal { width: min(760px, 92vw); max-height: 84vh; display: flex; flex-direction: column; gap: 10px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.modal { width: min(760px, 92vw); max-height: 84vh; max-height: 84dvh; display: flex; flex-direction: column; gap: 10px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .modal-head { display: flex; align-items: center; gap: 8px; }
 .lib-folder { display: flex; gap: 6px; align-items: center; }
 .lib-folder input { flex: 1; }
@@ -554,8 +557,8 @@ button:disabled:hover { border-color: var(--line); }
     -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.3;
   }
   .props-toggle {
-    display: inline-flex; align-items: center; justify-content: center;
-    width: 34px; height: 30px; font-size: 15px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    height: 30px; padding: 0 10px; white-space: nowrap;
   }
   .col.panel {
     position: fixed; top: 0; right: 0; bottom: 0; width: min(340px, 86vw);
@@ -573,7 +576,7 @@ button:disabled:hover { border-color: var(--line); }
   /* 휴대폰 상단바는 좁다 — 사람 이름 대신 썸네일 이름표·캔버스 안내만 남긴다 */
   .presence { display: none !important; }
   /* 탭 높이만큼 본문을 띄워 마지막 항목이 가리지 않게 */
-  .layout, .tiles-view { padding-bottom: 52px; }
+  .layout, .tiles-view { padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px)); }
 
   .col.order, .col.canvas { display: none; }
   body[data-pane="list"] .col.order { display: block; }
@@ -589,18 +592,38 @@ button:disabled:hover { border-color: var(--line); }
   }
   .mobile-tabs button {
     background: none; border: 0; color: var(--muted);
-    padding: 12px 4px; font-size: 13px; border-radius: 0;
+    padding: 12px 4px; font-size: 13px; border-radius: 0; min-height: 50px;
   }
   .mobile-tabs button.active { color: var(--accent); box-shadow: inset 0 2px 0 var(--accent); }
 
-  /* 상단바: 브랜드·구분선을 접고, 항목을 줄이지 말고 가로 스크롤 */
-  .topbar { flex-wrap: nowrap; overflow-x: auto; gap: 6px; padding: 6px 8px; }
-  .topbar > * { flex: 0 0 auto; white-space: nowrap; }
-  .topbar .spacer { display: none; }        /* 스크롤 바에서 빈 공간은 의미가 없다 */
-  .topbar .brand, .topbar .tb-sep { display: none; }
+  /* 상단바: **두 줄로 접는다 — 가로 스크롤은 쓰지 않는다.**
+     예전엔 한 줄 + overflow-x:auto였는데, 스크롤 상자는 안쪽의 position:absolute 메뉴(⚙예배·＋추가)를
+     자기 높이(44px)로 잘라 버린다 → 눌러도 메뉴가 상단바 안에 갇혀 아무것도 안 보였다
+     ("휴대폰에서 예배 탭이 안 눌린다", 2026-12-05 실측: 열림 상태인데 화면에 0px). 게다가 ⚙예배 절반·
+     속성·▶발표가 화면 밖이라 상단바를 옆으로 밀어야 보였다.
+       1줄: [예배 선택 ………] [● 발표중] [▶ 발표]
+       2줄: [리스트|타일] [＋ 추가 ▾] [⚙ 예배 ▾]
+     속성 서랍 단추(⚙)는 아래 탭의 "속성"과 같은 일이라 휴대폰에선 접는다. */
+  .topbar { flex-wrap: wrap; gap: 4px 6px; padding: 6px 8px; }
+  .topbar > * { white-space: nowrap; }
+  .topbar .spacer, .topbar .brand, .topbar .tb-sep, .topbar .props-toggle { display: none; }
   body { overflow-x: hidden; }              /* 본문이 가로로 밀리지 않게 */
-  #service-select { max-width: 40vw; }
-  .menu-panel { max-width: 92vw; }
+  #service-select { order: 1; flex: 1 1 0; min-width: 0; max-width: none; }
+  .topbar .presenting-now, .topbar .update-btn { order: 2; }
+  .topbar .present-btn { order: 3; }
+  .topbar::after { content: ""; order: 4; flex-basis: 100%; height: 0; }   /* 여기서 줄을 바꾼다 */
+  .topbar .seg { order: 5; }
+  .topbar .menu { order: 6; flex: 1 1 0; min-width: 0; }
+  .topbar .menu-btn { width: 100%; }
+  /* 메뉴는 화면에 고정한 시트로 — 상단바 바로 아래(--menu-top은 열 때 wireMenu가 잰다)부터 아래 탭 위까지.
+     버튼 오른쪽 끝에 붙이던 예전 위치는 좁은 화면에서 왼쪽이 화면 밖으로 나갔다(＋추가 x=-14px). */
+  .menu-panel, .menu-panel.wide {
+    position: fixed; left: 8px; right: 8px; top: var(--menu-top, 100px);
+    min-width: 0; max-width: none;
+    max-height: calc(100vh - var(--menu-top, 100px) - 62px);
+    max-height: calc(100dvh - var(--menu-top, 100px) - 62px - env(safe-area-inset-bottom, 0px));
+  }
+  .menu-item { white-space: normal; }
 
   /* 캔버스: 화면 폭에 맞춰 크게 */
   #preview { width: 100%; }
@@ -608,9 +631,12 @@ button:disabled:hover { border-color: var(--line); }
      터치 목표는 최소 40px로 키운다. */
   .canvas-bar .ico { display: inline; font-size: 17px; line-height: 1; }
   .canvas-bar .lbl { display: none; }
-  .canvas-bar { gap: 6px; }
-  .canvas-bar button { min-width: 40px; min-height: 40px; padding: 6px 10px; }
-  .slide-pos { min-width: 0; flex: 1; font-size: 12px; }
+  /* 360px 폭에서 버튼 7개 + "4 / 14"가 한 줄에 안 들어가 위치 글자가 세로로 접혔다 → 여백·구분점을 줄인다 */
+  .canvas { padding: 10px 8px; }
+  .canvas-bar { gap: 5px; }
+  .canvas-bar .ct-sep, .canvas-bar .spacer { display: none; }   /* 빈칸이 남은 자리를 반 나눠 가져가 "4 / 42"가 "4 / …"로 잘렸다 */
+  .canvas-bar button { min-width: 42px; min-height: 42px; padding: 0 8px; }
+  .slide-pos { min-width: 0; flex: 1; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .canvas-tools { flex-wrap: wrap; }
   .tile-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 }
@@ -706,4 +732,67 @@ body.touch .slide-row .row-acts button {
 @media (max-width: 600px) {
   .mem-add { flex-wrap: wrap; }
   .mem-add input { flex-basis: 100%; }
+}
+
+/* =====================================================================
+   손가락(터치) 기기 — 아이패드·휴대폰. 마우스 기기(데스크톱·터치 노트북)는 pointer:fine이라 그대로다.
+   폭이 아니라 포인터로 가른다: 아이패드 프로 13" 가로(1366px)는 데스크톱 3열인데도 손가락으로 누른다.
+   목표 크기 ≈44px(애플 HIG). 2026-12-05 실측: 상단바 31px · 요소 도구 28px · 순서 ▲▼◉✕ 28×26px였다.
+   ===================================================================== */
+@media (pointer: coarse) {
+  .topbar { padding-top: 7px; padding-bottom: 7px; }
+  .topbar button, .topbar select, .topbar .present-btn { min-height: 44px; }
+  .topbar .present-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0 14px; }
+  .seg-btn { min-height: 42px; padding: 6px 14px; }   /* + 위아래 테두리 1px = 44 */
+  .props-toggle { height: 44px; }
+  .menu-item { min-height: 44px; align-items: center; }
+  .menu-panel .set-row { min-height: 40px; }
+  .menu-panel .set-row select { min-height: 36px; }
+  .menu-panel .set-row input[type="color"] { width: 40px; height: 32px; }
+  .modal-head .mini { min-height: 40px; padding: 6px 12px; }
+  /* 속성 패널(서랍)의 버튼(배경 저장·배경 고르기·서식 복사…)과 색 견본 */
+  .col.panel button:not(.swatch) { min-height: 40px; }
+  .swatch { width: 28px; height: 28px; }
+  .canvas-tools { gap: 6px; }
+  .canvas-tools button { min-width: 44px; min-height: 44px; font-size: 18px; }
+  /* 캔버스 요소의 크기 조절 손잡이 10px → 22px (손가락으로 잡히게) */
+  .eh .handle { width: 22px; height: 22px; border-radius: 4px; }
+  .eh .handle.nw { left: -11px; top: -11px; }
+  .eh .handle.ne { right: -11px; top: -11px; }
+  .eh .handle.sw { left: -11px; bottom: -11px; }
+  .eh .handle.se { right: -11px; bottom: -11px; }
+  /* 순서 목록 ▲▼◉✕(2×2) 28×26 → 40×40. 특히 ✕(바로 삭제)와 ◉가 붙어 있어 잘못 누르기 쉬웠다. */
+  body.touch .slide-row .row-acts { gap: 4px; }
+  body.touch .slide-row .row-acts button { width: 40px; height: 40px; font-size: 15px; }
+  /* 아이폰·아이패드 사파리는 16px보다 작은 입력칸을 누르면 화면을 확대해 버린다(되돌리려면 손가락으로 줄여야 한다) */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]), select, textarea { font-size: 16px; }
+  .rt-editor, .rt-editor * { font-size: 16px !important; }
+  /* 사파리(WebKit)는 기본 모양 select의 높이(min-height)를 무시한다 → 모양을 직접 그린다(화살표 = 배경 그림) */
+  select {
+    -webkit-appearance: none; appearance: none; padding-right: 28px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a93a6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 10px center; background-size: 10px 6px;
+  }
+  .mem-row select { padding-right: 26px; }
+}
+/* 아이패드·큰 화면 + 손가락: 상단바 항목이 줄어들며 글자가 두 줄로 접히지 않게("리스\n트", "▶ 발\n표") —
+   줄어드는 건 예배 선택칸 하나만. 휴대폰(≤767px)은 위에서 두 줄 배치를 따로 쓴다. */
+@media (pointer: coarse) and (min-width: 768px) {
+  .topbar > * { flex-shrink: 0; white-space: nowrap; }
+  #service-select { flex: 0 1 auto; min-width: 120px; }
+  .canvas-bar { gap: 6px; }
+  .canvas-bar button { min-width: 44px; min-height: 44px; white-space: nowrap; }
+}
+/* 아이패드(손가락 + 2열): 버튼이 커진 만큼 순서 칸을 넓혀 제목 자리(≈100px)를 지킨다 */
+@media (pointer: coarse) and (min-width: 768px) and (max-width: 1200px) {
+  .layout { grid-template-columns: 300px 1fr; }
+  .slide-pos { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+/* 아이패드 세로(768~1024px): 상단바에서 "Lyra"·구분선을 접어 예배 이름 자리를 만들고,
+   아래 버튼줄의 "슬라이드 삭제"는 🗑 아이콘만(발표로 보내기는 글자를 남긴다 — 예배 중 가장 많이 누른다) */
+@media (pointer: coarse) and (min-width: 768px) and (max-width: 1024px) {
+  .topbar { gap: 6px; }
+  .topbar .brand, .topbar .tb-sep { display: none; }
+  #del-slide .lbl { display: none; }
+  #del-slide .ico { display: inline; font-size: 17px; line-height: 1; }
 }

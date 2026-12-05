@@ -56,6 +56,9 @@ export const PART_SIZE = 50 * 1024 * 1024;      // R2: 마지막 조각 말고�
 export const MAX_BYTES = 2 * 1024 * 1024 * 1024; // 한 파일 2GiB까지
 const URL_TTL = 15 * 60;                         // 올리기 주소 15분
 const POSTER_MAX = 8 * 1024 * 1024;
+export const DIRECT_MAX = 100;                    // prepareDirect 한 번에 장 수(R2 head = 하위 요청)
+export const DIRECT_BYTES = 20 * 1024 * 1024;     // 장 그림 한 장
+const DIRECT_EXT = new Set(["webp", "png", "jpg", "jpeg"]);
 const SHA = /^[0-9a-f]{64}$/;
 const MEDIA_KEY = /^([0-9a-f]{64})\.([a-z0-9]{1,10})$/;
 const ALLOWED = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "mp4", "m4v", "webm", "mov", "mp3", "m4a", "aac", "wav", "ogg", "oga"]);
@@ -290,6 +293,39 @@ export function createUploads({ db, bucket, env, now = () => new Date() }) {
         db.run("DELETE FROM upload_sessions WHERE id = ?", s.id);
       })();
       return { url, bytes: s.bytes, verified, ...(meta.poster_for ? { poster_for: mediaUrl(meta.poster_for) } : { key: s.r2_key.slice(6) }) };
+    },
+
+    // 라이브러리 장 그림(PPT 라이브러리 — library.tools.js prepare_library_upload) — 작은 그림 여러 장을 한 번에.
+    // create_upload/finish_upload를 장마다 부르면 장당 DO 요청 2번 + 행 쓰기 6(세션 넣기·지우기 · media)이다. 옛 라이브러리 약 9천 장이면
+    // 하루 행 쓰기 한도(10만)의 절반을 넘는다. 그래서 **세션 행을 만들지 않는다**: 이미 있으면 already, 없으면 한 번에 올리는(단일 PUT) 서명 주소만 준다.
+    // relay는 그 주소에 sha256이 실려 R2가 내용을 확인한다(put의 sha256). 확인·등록(media 행 + 핀)은 create_library_item이 R2 head로 한다.
+    async prepareDirect(pages) {
+      const mode = uploadMode(env);
+      if (!mode) throw bad("업로드가 설정되지 않았습니다(R2 API 토큰 또는 LYRA_UPLOAD_SECRET이 필요합니다 — cloud/README.md)", "NOT_CONFIGURED");
+      if (!Array.isArray(pages) || !pages.length) throw bad("pages가 비었습니다");
+      if (pages.length > DIRECT_MAX) throw bad(`한 번에 ${DIRECT_MAX}장까지입니다(${pages.length}장) — 나눠서 부르세요`);
+      const list = pages.map((p, i) => {
+        const sha256 = String(p?.sha256 || "").toLowerCase();
+        const bytes = Number(p?.bytes);
+        const ext = String(p?.ext || extOf(p?.filename) || "").replace(/^\./, "").toLowerCase();
+        if (!SHA.test(sha256)) throw bad(`${i + 1}번째: sha256은 64자리 16진수여야 합니다`);
+        if (!Number.isInteger(bytes) || bytes <= 0 || bytes > DIRECT_BYTES) throw bad(`${i + 1}번째: bytes는 1~${DIRECT_BYTES} 사이 정수여야 합니다(장 그림 한 장은 20MB까지)`);
+        if (!DIRECT_EXT.has(ext)) throw bad(`${i + 1}번째: 장 그림은 webp·png·jpg만 됩니다(.${ext || "?"})`);
+        const key = `${sha256}.${ext}`;
+        return { key, sha256, bytes, r2_key: `media/${key}`, content_type: mediaContentType(key) };
+      });
+      const heads = [];
+      for (let i = 0; i < list.length; i += 25) heads.push(...(await Promise.all(list.slice(i, i + 25).map((x) => bucket.head(x.r2_key)))));
+      let expires_at = null;
+      const out = [];
+      for (let i = 0; i < list.length; i++) {
+        const x = list[i], h = heads[i];
+        if (h && h.size === x.bytes) { out.push({ key: x.key, url: mediaUrl(x.key), bytes: x.bytes, already: true }); continue; }
+        const r = await urlsFor({ id: "direct", mode, r2_key: x.r2_key, content_type: x.content_type, bytes: x.bytes, sha256: x.sha256, mpu_id: null }, 1);
+        expires_at = r.expires_at;
+        out.push({ key: x.key, url: mediaUrl(x.key), bytes: x.bytes, already: false, put_url: r.urls[0], content_type: x.content_type });
+      }
+      return { mode, method: "PUT", expires_at, pages: out };
     },
 
     async cancel({ upload_id }, actor) {

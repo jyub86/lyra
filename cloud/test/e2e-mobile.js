@@ -10,6 +10,11 @@
 //   · 순서에서 두 번 탭 → 발표 · ▶ 다음 → 📺 발표로 보내기(휴대폰 리모컨처럼) · 상단바 "발표중" 표시가 보인다
 //   · 속성 패널이 화면 안에 열린다 · 손가락 기기의 단추가 40px 이상
 //   · 데스크톱(1440, 마우스)은 예전 배치 그대로(3열 · 메뉴는 단추 아래 absolute)
+// v4.33(손가락 기기 후속, 기기마다 따로 만든 합성 예배에서):
+//   · 순서 ✕는 확인창 뒤에만 지운다(취소하면 그대로) · 손가락 안내문(⌘·드래그 대신 ▲▼·☑ 선택·두 번 탭)
+//   · ☑ 선택(여러 장 고르기): 탭 = 고르기/빼기 · 같은 장 두 번 탭은 발표로 안 감 · 아래 단추줄(숨기기·다시 보이기·삭제(확인)·전체·완료)
+//     · 완료하면 고른 장이 남아 속성(배경)이 그 장들에만 간다 · 타일 보기에서도 · 데스크톱에는 ☑ 선택 단추가 없다
+//   · ⚙예배의 긴 "다른 기기 접속" 주소가 메뉴 안에서 줄바꿈된다(가로 스크롤 없음) · 색 견본 테두리(어두운 색도 보이게)
 // 를 휴대폰(390·360) · 아이패드(세로 820 · 가로 1180) · 데스크톱에서 본다. 사파리(WebKit)는 이 시험에 없다 — PR에 Playwright WebKit 결과를 붙인다.
 // 배포판에는 절대 돌리지 않는다 — 주소가 localhost가 아니면 바로 멈춘다.
 import { spawn } from "node:child_process";
@@ -59,10 +64,10 @@ async function openPage(d, url) {
     await c.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-pointer", value: "coarse" }, { name: "any-hover", value: "none" }] });
   }
   await c.send("Runtime.enable"); await c.send("Page.enable");
-  const errors = [];
+  const errors = [], dialogs = [], dlg = { accept: true };   // 확인창: 받은 문장을 모으고 dlg.accept로 확인/취소
   c.on((m) => {
     if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text);
-    if (m.method === "Page.javascriptDialogOpening") c.send("Page.handleJavaScriptDialog", { accept: true });
+    if (m.method === "Page.javascriptDialogOpening") { dialogs.push(m.params.message); c.send("Page.handleJavaScriptDialog", { accept: dlg.accept }); }
   });
   await c.send("Page.navigate", { url });
   const ev = async (expr) => { const r = await c.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "eval error"); return r.result?.result?.value; };
@@ -72,6 +77,7 @@ async function openPage(d, url) {
     await c.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
     await c.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
+  const hover = (x, y) => c.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
   const clickAt = async (x, y, clickCount = 1) => {
     for (let n = 1; n <= clickCount; n++) {
       await c.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: n });
@@ -81,8 +87,11 @@ async function openPage(d, url) {
   // 요소 가운데(필요하면 그 요소가 보이게 스크롤한 뒤)
   const center = (sel, nth = 0) => ev(`(() => { const e = document.querySelectorAll(${JSON.stringify(sel)})[${nth}]; if (!e) return null; e.scrollIntoView({ block: "nearest", inline: "nearest" }); const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
   const press = async (sel, nth = 0) => { const p = await center(sel, nth); if (!p) throw new Error(`없음: ${sel}`); if (d.touch) await tapAt(p.x, p.y); else await clickAt(p.x, p.y); await sleep(350); };
-  return { ev, shot, press, tapAt, clickAt, center, errors, close: async () => { c.close(); await browser.send("Target.disposeBrowserContext", { browserContextId: ctxId }); } };
+  return { ev, shot, press, tapAt, clickAt, hover, center, errors, dialogs, dlg, close: async () => { c.close(); await browser.send("Target.disposeBrowserContext", { browserContextId: ctxId }); } };
 }
+
+// 속성 서랍 바깥 — 순서 칸 머리의 "순서" 글자(단추가 아니라 눌러도 아무 일 없다 · 장 선택도 안 바뀐다)
+async function closeDrawer(P) { const q = await P.center(".col.order .col-head > span"); await P.tapAt(q.x, q.y); await sleep(400); }
 
 let presenter;
 try {
@@ -98,6 +107,9 @@ try {
   for (const d of DEVICES) {
     console.log(`\n— ${d.name}`);
     await api("present_start", { service_id: S, page_index: 0 });
+    // 고르기·지우기 시험용 예배(기기마다 새로 — 지워도 위 시험의 42장이 그대로)
+    const T = (await api("create_service", { title: "합성 고르기 시험", date: "2030-12-13", worship_part: "1부" })).service_id;
+    for (let i = 0; i < 12; i++) await api("add_slide", { service_id: T, elements: [{ type: "text", text: `고르기 ${i + 1}`, x: 0.1, y: 0.4, w: 0.8, h: 0.2, size: 5, align: "center" }] });
     const P = await openPage(d, `${BASE}/editor/`);
     await sleep(3000);
     await P.ev(`(async () => { const sel = document.getElementById('service-select'); sel.value = ${JSON.stringify(S)}; sel.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 1500)); return sel.value; })()`);
@@ -154,7 +166,11 @@ try {
     check("속성 패널이 화면 안에 열린다", pr.l >= 0 && pr.r <= pr.vw + 1 && pr.r - pr.l > 200, JSON.stringify(pr));
     await P.shot(join(SP, `${tag}-props.png`));
     if (d.phone) await P.press('#mobile-tabs button[data-pane="canvas"]');
-    else if (d.touch) await P.press("#props-toggle");
+    else if (d.touch) {
+      // 아이패드 속성 서랍은 화면 위까지 덮는다(상단바의 ⚙속성 단추도 그 밑) → 바깥을 탭해서 닫는다(v4.17)
+      await closeDrawer(P);
+      check("속성 서랍 바깥(순서 머리)을 탭하면 닫힌다", !(await P.ev(`document.body.classList.contains('props-open')`)));
+    }
 
     if (d.touch) {
       const small = await P.ev(`[...document.querySelectorAll('.topbar button, .topbar a, .topbar select, .canvas-tools button, .canvas-bar button, .slide-row button, #mobile-tabs button')]
@@ -166,8 +182,89 @@ try {
       const lay = await P.ev(`({ cols: getComputedStyle(document.getElementById('edit-view')).gridTemplateColumns, tbH: Math.round(document.querySelector('.topbar').getBoundingClientRect().height), btnH: Math.round(document.getElementById('menu-service-btn').getBoundingClientRect().height) })`);
       check("데스크톱 배치 그대로(3열 280·1fr·320 · 상단바 단추 31px)", /^280px .* 320px$/.test(lay.cols) && lay.btnH < 34 && lay.tbH < 52, JSON.stringify(lay));
     }
+
+    // ── v4.33 손가락 기기 후속 ──
+    // ⚙예배: 긴 접속 주소가 메뉴 안에서 줄바꿈(예전엔 상단바의 nowrap을 물려받아 메뉴가 옆으로 스크롤됐다) · 색 견본 테두리
+    await P.press("#menu-service-btn");
+    const menu = await P.ev(`(() => { const p = document.getElementById('menu-service'), net = document.getElementById('net-addrs'), a = net.querySelector('a') || net;
+      a.textContent = 'https://lyra-very-long-church-hostname.example-church.org'; net.scrollIntoView({ block: 'nearest' });
+      const pb = p.getBoundingClientRect(), ab = a.getBoundingClientRect();
+      const top = document.elementFromPoint(ab.left + Math.min(20, ab.width / 2), ab.top + ab.height / 2);
+      const rules = [...document.styleSheets].flatMap((ss) => { try { return [...ss.cssRules]; } catch { return []; } });
+      const ring = rules.some((r) => /::-webkit-color-swatch(?!-)/.test(r.selectorText || '') && (r.style?.border || '').includes('rgba(255, 255, 255'));
+      return { open: !p.hidden, onTop: !!top && net.contains(top), sw: p.scrollWidth, cw: p.clientWidth, aR: Math.round(ab.right), pR: Math.round(pb.right), ws: getComputedStyle(net).whiteSpace, ring }; })()`);
+    check("⚙예배의 긴 '다른 기기 접속' 주소가 메뉴 안에서 줄바꿈(가로 스크롤 없음)", menu.open && menu.onTop && menu.cw > 0 && menu.sw <= menu.cw && menu.aR <= menu.pR && menu.ws !== "nowrap", JSON.stringify(menu));
+    check("색 견본에 밝은 테두리(어두운 색도 보인다)", menu.ring);
+    await P.shot(join(SP, `${tag}-menu-net.png`));
+    await P.press("#menu-service-btn");
+
+    const n = async () => (await api("get_service", { service_id: T })).slides.length;
+    await P.ev(`(async () => { const sel = document.getElementById('service-select'); sel.value = ${JSON.stringify(T)}; sel.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 1500)); return sel.value; })()`);
+    if (d.phone) await P.press('#mobile-tabs button[data-pane="list"]');
+    const ui = await P.ev(`(() => { const b = document.querySelector('.col-head .select-toggle'); return { hint: document.querySelector('.list-hint')?.textContent || '', toggle: !!b && b.getClientRects().length > 0 }; })()`);
+    if (d.touch) check("손가락 안내문(⌘·드래그 대신 ▲▼ · ☑ 선택 · 두 번 탭) · ☑ 선택 단추가 보인다", /☑ 선택/.test(ui.hint) && /▲▼/.test(ui.hint) && !/⌘|드래그/.test(ui.hint) && ui.toggle, JSON.stringify(ui));
+    else check("데스크톱 안내문 그대로(⌘/Ctrl·Shift) · ☑ 선택 단추 없음", /⌘\/Ctrl/.test(ui.hint) && !ui.toggle, JSON.stringify(ui));
+
+    // 순서 ✕ — 확인창 뒤에만(손가락 기기에선 ▲▼ 바로 옆이라 잘못 누르기 쉬웠다). 데스크톱은 행에 마우스를 올려야 ✕가 보인다.
+    const tapDel = async (nth) => { const q = await P.center(".slide-row .row-acts .del", nth); if (!d.touch) { await P.hover(q.x, q.y); await sleep(100); await P.clickAt(q.x, q.y); } else await P.tapAt(q.x, q.y); await sleep(600); };
+    P.dlg.accept = false; P.dialogs.length = 0;
+    await tapDel(1);
+    check("순서 ✕ → 확인창(몇 번 장인지) · 취소하면 안 지워짐", P.dialogs.length === 1 && /^2번 슬라이드/.test(P.dialogs[0]) && await n() === 12, (P.dialogs[0] || "확인창 없음").split("\n")[0]);
+    P.dlg.accept = true;
+    await tapDel(1);
+    check("확인하면 그 장만 지워짐", await n() === 11 && !(await api("get_service", { service_id: T })).slides.some((x) => x.elements[0].text === "고르기 2"));
+
+    if (d.touch) {
+      // ☑ 선택 — 보던 장은 고른 것으로 치지 않는다(모르는 사이 그 장까지 숨기거나 지우지 않게)
+      await P.press(".col-head .select-toggle");
+      const s0 = await P.ev(`({ mode: document.body.classList.contains('select-mode'), sel: document.querySelectorAll('.slide-row.sel').length, acts: getComputedStyle(document.querySelector('.slide-row .row-acts')).display, bar: !document.getElementById('select-bar').hidden, count: document.getElementById('select-count').textContent })`);
+      check("☑ 선택 → 고르는 중(0장에서 시작 · ▲▼◉✕ 감춤 · 아래 단추줄)", s0.mode && s0.sel === 0 && s0.acts === "none" && s0.bar, JSON.stringify(s0));
+      for (const i of [1, 3, 5]) await P.press(".slide-row", i);
+      const seq0 = (await api("get_presentation_state")).seq;
+      const r7 = await P.center(".slide-row", 7);
+      await P.tapAt(r7.x, r7.y); await sleep(120); await P.tapAt(r7.x, r7.y); await sleep(700);
+      const s1 = await P.ev(`(() => { const b = document.getElementById('select-bar').getBoundingClientRect(); return { count: document.getElementById('select-count').textContent, nums: [...document.querySelectorAll('.slide-row.sel .num')].map((e) => e.textContent).join(','), barIn: b.top >= 0 && b.bottom <= innerHeight + 0.5, docW: document.documentElement.scrollWidth - innerWidth }; })()`);
+      check("세 장 탭 → 3장 고름 · 같은 장 두 번 탭은 골랐다 빼기(발표로 안 감) · 단추줄이 화면 안", s1.count === "3장 고름" && s1.nums === "2,4,6" && s1.barIn && s1.docW <= 0 && (await api("get_presentation_state")).seq === seq0, JSON.stringify(s1));
+      await P.shot(join(SP, `${tag}-select.png`));
+      const hiddenNums = async () => (await api("get_service", { service_id: T })).slides.map((x, i) => (x.hidden ? i + 1 : 0)).filter(Boolean).join(",");
+      await P.press("#select-hide"); await sleep(700);
+      const hid = await hiddenNums(), lbl = await P.ev(`document.getElementById('select-hide').textContent`);
+      check("숨기기 → 고른 3장만 숨김 · 단추가 '다시 보이기'로", hid === "2,4,6" && lbl === "다시 보이기", `${hid} · ${lbl}`);
+      await P.press("#select-hide"); await sleep(700);
+      check("다시 보이기 → 숨긴 장 없음", await hiddenNums() === "");
+      // 완료 → 고른 장이 남는다 → 속성에서 배경을 바꾸면 그 장들에만(여러 장 함께 고치기)
+      await P.press("#select-done");
+      const s2 = await P.ev(`({ mode: document.body.classList.contains('select-mode'), sel: document.querySelectorAll('.slide-row.sel').length, pos: document.getElementById('slide-pos').textContent })`);
+      check("완료 → 고른 3장 그대로 · 위치 글자 '3개 선택됨'(드래그 안내 없음)", !s2.mode && s2.sel === 3 && s2.pos === "3개 선택됨", JSON.stringify(s2));
+      if (d.phone) await P.press('#mobile-tabs button[data-pane="props"]'); else await P.press("#props-toggle");
+      await P.ev(`(async () => { const t = document.getElementById('insp-bg-type'); t.value = 'color'; t.dispatchEvent(new Event('change')); await new Promise(r => setTimeout(r, 900)); })()`);
+      const bgs = (await api("get_service", { service_id: T })).slides.map((x, i) => (x.background?.type === "color" ? i + 1 : 0)).filter(Boolean).join(",");
+      check("고른 채로 속성 → 배경(색)이 고른 3장에만", bgs === "2,4,6", bgs);
+      if (d.phone) await P.press('#mobile-tabs button[data-pane="list"]'); else await closeDrawer(P);
+      // 다시 들어가면 고른 장 그대로 → 삭제(확인창 — 취소하면 그대로, 확인하면 그 3장만 · 고르기 끝)
+      await P.press(".col-head .select-toggle");
+      const keep = await P.ev(`document.querySelectorAll('.slide-row.sel').length`);
+      P.dlg.accept = false; P.dialogs.length = 0;
+      await P.press("#select-del"); await sleep(500);
+      check("여러 장 골라 둔 채 다시 들어가면 그대로 · 삭제 → 확인창 · 취소하면 그대로", keep === 3 && P.dialogs.length === 1 && /3개 슬라이드/.test(P.dialogs[0]) && await n() === 11, `${keep} · ${(P.dialogs[0] || "").split("\n")[0]}`);
+      P.dlg.accept = true;
+      await P.press("#select-del"); await sleep(900);
+      const left = (await api("get_service", { service_id: T })).slides.map((x) => x.elements[0].text);
+      const modeAfter = await P.ev(`document.body.classList.contains('select-mode')`);
+      check("확인 → 고른 3장만 지워짐 · 고르기 끝", left.length === 8 && !["고르기 3", "고르기 5", "고르기 7"].some((t) => left.includes(t)) && !modeAfter, `${left.length}장`);
+      // 타일 보기에서도 같은 고르기
+      await P.press("#view-tiles"); await sleep(400);
+      await P.press("#tiles-view .select-toggle");
+      await P.press(".tile", 0); await P.press(".tile", 2);
+      const tl = await P.ev(`(() => { const bar = document.getElementById('select-bar'); return { inTiles: bar.parentElement.id === 'tiles-view', shown: !bar.hidden, count: document.getElementById('select-count').textContent, hint: document.getElementById('tiles-hint').textContent }; })()`);
+      check("타일 보기에서도 ☑ 선택 · 탭 두 번 → 2장 고름", tl.inTiles && tl.shown && tl.count === "2장 고름" && !/⌘|드래그/.test(tl.hint), JSON.stringify(tl));
+      await P.shot(join(SP, `${tag}-tiles-select.png`));
+      await P.press("#select-done");
+      await P.press("#view-list");
+    }
     check("페이지 오류 없음", P.errors.length === 0, P.errors.slice(0, 3).join(" | "));
     await P.close();
+    await api("delete_service", { service_id: T });
   }
   await api("delete_service", { service_id: S });
 } catch (e) {

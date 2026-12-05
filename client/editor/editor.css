@@ -799,3 +799,43 @@ body.touch .slide-row .row-acts button {
   #del-slide .lbl { display: none; }
   #del-slide .ico { display: inline; font-size: 17px; line-height: 1; }
 }
+
+/* ===== 손가락 기기: 여러 장 고르기(☑ 선택) · ✕ 확인 · 색 칸 · 메뉴 글자 (v4.33) =====
+   ☑ 선택 단추와 고르기 줄은 body.touch(손가락 기기)에서만 — 데스크톱은 ⌘/Ctrl·Shift 클릭 그대로. */
+.col-head-r { display: flex; align-items: center; gap: 8px; }
+.select-toggle { display: none; }
+body.touch .select-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px; border-radius: 8px; font-size: 13px; white-space: nowrap; }
+body.touch .select-toggle.on { background: var(--accent); border-color: var(--accent); color: #0b0e14; font-weight: 700; }
+.tiles-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 14px; }
+.tiles-head .tiles-hint { margin: 0; }
+.slide-row .pick, .tile .pick { display: none; }
+body.select-mode .slide-row .pick { display: inline-flex; flex: 0 0 auto; font-size: 22px; line-height: 1; color: var(--muted); }
+body.select-mode .slide-row.sel .pick, body.select-mode .tile.sel .pick { color: var(--accent); }
+body.select-mode .tile .pick { display: inline; font-size: 16px; margin-right: 2px; }
+body.select-mode .slide-row .row-acts, body.select-mode .tile .cap button { display: none; }   /* 고르는 중엔 ▲▼◉✕를 감춘다 — 잘못 누를 일이 없게 */
+body.select-mode .slide-row, body.select-mode .tile { cursor: pointer; }
+.select-bar { position: sticky; bottom: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -6px 14px rgba(0,0,0,.35); }
+.select-bar[hidden] { display: none; }
+.select-bar .select-count { flex: 1 0 100%; font-size: 13px; color: var(--fg); padding: 0 2px 2px; }
+.select-bar button { flex: 1 1 0; min-height: 44px; padding: 0 6px; white-space: nowrap; }
+.select-bar button.primary { width: auto; padding: 0 6px; }
+.tiles-view .select-bar { margin: 0 -20px -40px; padding: 10px 20px; }
+.tiles-view .select-bar .select-count { flex: 0 0 auto; margin-right: auto; }
+.tiles-view .select-bar button { flex: 0 0 auto; min-width: 96px; }
+/* ✕: 손가락 기기에선 ▼(아래로)와 칸을 더 띄우고 테두리만 — 순서 단추와 달라 보이게. 눌러도 확인창이 먼저 뜬다 */
+body.touch .slide-row .row-acts { column-gap: 10px; }
+body.touch .slide-row .row-acts .del { background: transparent; border: 1px solid rgba(247,118,142,.55); }
+
+/* 어두운 색도 보이게 — 색 칸에 안쪽 흰 테두리 + 바깥 검은 테두리(밝은 색·어두운 색 어느 쪽이든 경계가 보인다) */
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 2px; }
+input[type="color"]::-webkit-color-swatch { border: 1px solid rgba(255,255,255,.75); border-radius: 3px; box-shadow: 0 0 0 1px rgba(0,0,0,.8); }
+input[type="color"]::-moz-color-swatch { border: 1px solid rgba(255,255,255,.75); border-radius: 3px; }
+.swatch { box-shadow: inset 0 0 0 1px rgba(255,255,255,.4); }
+.swatch.cur { box-shadow: 0 0 0 2px var(--accent), inset 0 0 0 1px rgba(255,255,255,.4); }
+
+/* 메뉴 안 글자는 줄을 바꾼다 — 손가락 기기 상단바의 `.topbar > * { white-space: nowrap }`이 메뉴까지 물려 내려가
+   "다른 기기 접속" 주소가 메뉴 밖으로 넘쳤다(메뉴가 옆으로 스크롤됐다) */
+.menu-panel { white-space: normal; }
+.net-addrs { min-width: 0; }
+.net-addrs a { overflow-wrap: anywhere; }
+body.select-mode .slide-row.primary:not(.sel) { box-shadow: none; }   /* 고르는 중엔 "보고 있는 장" 표시가 고른 것처럼 보이지 않게 */

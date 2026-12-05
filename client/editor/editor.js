@@ -37,6 +37,8 @@ function readonlyNotice() {
 }
 // 슬라이드 id → 지금 편집기가 들고 있는 rev(낡은 버전으로 덮어쓰지 않도록 base_rev로 보낸다).
 const slideById = (id) => slides().find((s) => s.id === id);
+// ☑ 선택(손가락 기기에서 여러 장 고르기) 중인가 — 탭 = ⌘ 클릭. setSelectMode가 바꾼다.
+let selectMode = false;
 const revOf = (id) => slideById(id)?.rev;
 const revsOf = (ids) => Object.fromEntries(ids.map((id) => [id, revOf(id)]).filter(([, r]) => r != null));
 
@@ -108,7 +110,8 @@ function fixSelection(fallbackIndex = 0) {
   const exist = new Set(list.map((s) => s.id));
   state.selectedSet = new Set([...state.selectedSet].filter((id) => exist.has(id)));
   if (!exist.has(state.selected)) state.selected = list[Math.min(fallbackIndex, list.length - 1)]?.id || null;
-  if (state.selected && !state.selectedSet.size) state.selectedSet.add(state.selected);
+  // ☑ 선택 중에 비어 있는 건 사람이 다 뺀 것이다 — 보고 있던 장을 몰래 고른 것으로 되돌리지 않는다
+  if (state.selected && !state.selectedSet.size && !selectMode) state.selectedSet.add(state.selected);
   if (state.anchor && !exist.has(state.anchor)) state.anchor = state.selected;
 }
 
@@ -412,7 +415,7 @@ async function reloadLatest() {
   const exist = new Set(slides().map((s) => s.id));
   state.selectedSet = new Set([...state.selectedSet].filter((id) => exist.has(id)));
   if (!exist.has(state.selected)) state.selected = slides()[0]?.id || null;
-  if (state.selected && !state.selectedSet.size) state.selectedSet.add(state.selected);
+  if (state.selected && !state.selectedSet.size && !selectMode) state.selectedSet.add(state.selected);
   // 요소 개수가 달라졌으면 인덱스로 잡아둔 요소 선택은 엉뚱한 걸 가리키게 된다 → 해제.
   if (els().length !== beforeCount) { state.editEl = null; state.editElSet = new Set(); }
   undoLog.rebase(slides());
@@ -580,6 +583,7 @@ function wireResponsive() {
   if (matchMedia("(hover: none)").matches || navigator.maxTouchPoints > 0) document.body.classList.add("touch");
   $("props-toggle").onclick = () => togglePropsDrawer();
   $("presenting-now").onclick = goToPresenting;
+  wireSelectMode();
   for (const b of document.querySelectorAll("#mobile-tabs button")) b.onclick = () => setPane(b.dataset.pane);
   // 휴대폰 폭에서만 탭 화면을 쓴다. 넓어지면 3열로 돌아가므로 서랍도 닫는다.
   const narrow = matchMedia("(max-width: 767px)");
@@ -611,7 +615,7 @@ function onRowClick(s, e) {
     const [lo, hi] = a < b ? [a, b] : [b, a];
     state.selectedSet = new Set(ids.slice(lo, hi + 1));
     state.selected = s.id;
-  } else if (e.metaKey || e.ctrlKey) {
+  } else if (e.metaKey || e.ctrlKey || selectMode) {   // ☑ 선택(손가락 기기) 중이면 탭 = ⌘ 클릭
     if (state.selectedSet.has(s.id)) state.selectedSet.delete(s.id);
     else state.selectedSet.add(s.id);
     state.selected = s.id;
@@ -727,7 +731,7 @@ async function refresh() {
   const exist = new Set(slides().map((s) => s.id));
   state.selectedSet = new Set([...state.selectedSet].filter((id) => exist.has(id)));
   if (!exist.has(state.selected)) state.selected = slides()[0]?.id || null;
-  if (state.selected && state.selectedSet.size === 0) state.selectedSet.add(state.selected);
+  if (state.selected && state.selectedSet.size === 0 && !selectMode) state.selectedSet.add(state.selected);
   undoLog.observe(slides());   // 내 동작으로 바뀐 슬라이드를 실행취소 기록에(남의 변경은 빠진다)
   updateUndoButtons();
   render();
@@ -805,7 +809,7 @@ function renderList() {
   const root = $("slide-list");
   root.innerHTML = "";
   if (!state.service) { root.innerHTML = '<p class="muted" style="padding:12px">예배 순서가 없습니다. “+ 새 예배”로 시작하세요.</p>'; return; }
-  root.appendChild(elx("p", "list-hint muted", "드래그로 이동 · ⌘/Ctrl·Shift 클릭으로 여러 개 선택해 함께 이동 · Page↑/↓로 슬라이드 이동 · 더블클릭(두 번 탭)하면 발표로"));
+  root.appendChild(elx("p", "list-hint muted", listHint()));
   const pid = presentingSlideId();
   const sound = slidesWithSound();
   slides().forEach((s, i) => {
@@ -820,7 +824,8 @@ function renderList() {
     hide.title = s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기";
     hide.onclick = (e) => { e.stopPropagation(); toggleHidden(s.id); };
     const del = elx("button", "del danger", "✕");
-    del.onclick = (e) => { e.stopPropagation(); removeSlide(s.id); };
+    del.title = "이 슬라이드 지우기(확인 후)";
+    del.onclick = (e) => { e.stopPropagation(); confirmRemove(s.id); };
     // 터치 기기용 순서 이동(▲▼). CSS가 body.touch일 때만 보여준다.
     const movers = elx("div", "movers");
     const mv = (label, delta, title) => {
@@ -834,15 +839,16 @@ function renderList() {
     // 좁은 화면에서 제목이 21px밖에 못 받는다(아이패드 실측).
     const acts = elx("div", "row-acts");
     acts.append(movers, hide, del);
-    row.append(elx("span", "num", String(i + 1)), buildThumb(s), meta, acts);
+    row.append(elx("span", "pick", sel ? "☑" : "☐"), elx("span", "num", String(i + 1)), buildThumb(s), meta, acts);
     row.onclick = (e) => onRowClick(s, e);
     // 더블클릭/두 번 탭 → 발표로 보내기. 휴대폰·아이패드의 "순서" 탭에는 캔버스 하단의
     // 📺 버튼이 안 보여서 목록에서 바로 띄울 방법이 없었다(타일 뷰는 원래 더블클릭 지원).
-    row.ondblclick = () => presentIndex(i);
+    row.ondblclick = () => { if (!selectMode) presentIndex(i); };
     wireDoubleTap(row, () => presentIndex(i), { key: s.id });
     wireDrag(row);
     root.appendChild(row);
   });
+  renderSelectBar();
 }
 
 // 터치 기기의 "두 번 탭" → fn(). 아이패드는 네이티브 dblclick이 안 오거나 늦게 오는 경우가
@@ -857,7 +863,7 @@ let lastTap = { key: null, at: 0 };
 function wireDoubleTap(node, fn, { ms = 400, key = null } = {}) {
   node.addEventListener("pointerup", (e) => {
     if (e.pointerType !== "touch") return;
-    if (e.target.closest("button")) { lastTap = { key: null, at: 0 }; return; }
+    if (selectMode || e.target.closest("button")) { lastTap = { key: null, at: 0 }; return; }
     const k = key ?? node;
     if (lastTap.key === k && e.timeStamp - lastTap.at < ms) {
       lastTap = { key: null, at: 0 };
@@ -869,6 +875,86 @@ function wireDoubleTap(node, fn, { ms = 400, key = null } = {}) {
   });
 }
 
+// ===== 손가락 기기: 여러 장 고르기(☑ 선택) · 지우기 확인 =====
+// 데스크톱은 ⌘/Ctrl·Shift 클릭으로 여러 장을 고르지만 휴대폰·아이패드에는 그 키가 없어서 숨기기·삭제·여러 장 함께 고치기를
+// 한 장씩만 할 수 있었다. ☑ 선택을 누르면 탭 = 고르기/빼기(⌘ 클릭과 같은 길 — onRowClick), 두 번 탭해도 발표로 보내지 않는다.
+// 고른 채로 편집·속성에서 요소를 고치면 v4.19 일괄 수정이 고른 장 모두에 적용한다(여러 장을 골라 두면 기본으로 켜진다).
+// 숨기기·삭제는 예전 함수(toggleHidden·deleteSelected)를 그대로 부른다 — 여러 장을 보내는 방법은 거기서 정한다.
+function isTouchUi() { return document.body.classList.contains("touch"); }
+function setSelectMode(on) {
+  selectMode = !!on;
+  document.body.classList.toggle("select-mode", selectMode);
+  // 들어갈 때: 지금 보고 있던 한 장은 고른 것으로 치지 않는다 — 모르는 사이 그 장까지 숨기거나 지우지 않게(이미 여러 장을 골라 뒀으면 그대로).
+  if (selectMode && state.selectedSet.size === 1) state.selectedSet = new Set();
+  // 나올 때: 하나도 안 골랐으면 보고 있던 한 장으로 돌아간다.
+  if (!selectMode && !pickedIds().length && state.selected) state.selectedSet = new Set([state.selected]);
+  render();
+}
+function pickedIds() {
+  const exist = new Set(slides().map((s) => s.id));
+  return [...state.selectedSet].filter((id) => exist.has(id));
+}
+function listHint() {
+  if (!isTouchUi()) return "드래그로 이동 · ⌘/Ctrl·Shift 클릭으로 여러 개 선택해 함께 이동 · Page↑/↓로 슬라이드 이동 · 더블클릭(두 번 탭)하면 발표로";
+  if (selectMode) return "탭해서 고르기·빼기 · 아래 단추로 숨기기·삭제 · 고른 채로 편집·속성에서 고치면 고른 장 모두에 적용됩니다";
+  return "▲▼로 순서 이동 · ☑ 선택으로 여러 장 골라 숨기기·삭제·함께 고치기 · 두 번 탭하면 그 장을 발표";
+}
+const TILES_HINT_DESKTOP = "클릭·⌘/Ctrl·Shift로 선택 · 드래그로 순서 변경(여럿 함께) · 더블클릭하면 발표로 보냄";
+function renderSelectBar() {
+  for (const b of document.querySelectorAll(".select-toggle")) { b.classList.toggle("on", selectMode); b.textContent = selectMode ? "☑ 고르는 중" : "☑ 선택"; }
+  const th = $("tiles-hint");
+  if (th) th.textContent = !isTouchUi() ? TILES_HINT_DESKTOP
+    : selectMode ? "탭해서 고르기·빼기 · 아래 단추로 숨기기·삭제" : "탭으로 고르기 · ☑ 선택으로 여러 장 · 두 번 탭하면 발표로 · 순서 바꾸기는 리스트의 ▲▼";
+  const bar = $("select-bar");
+  if (!bar) return;
+  bar.hidden = !selectMode || !state.service;
+  if (bar.hidden) return;
+  // 보이는 쪽(리스트의 순서 칸 / 타일) 아래에 붙인다 — 둘 다 스크롤 상자라 sticky로 아래에 붙어 있다.
+  const host = state.mode === "tiles" ? $("tiles-view") : document.querySelector(".col.order");
+  if (host && bar.parentElement !== host) host.appendChild(bar);
+  const ids = pickedIds(), total = slides().length;
+  const allHidden = ids.length > 0 && ids.every((id) => slideById(id)?.hidden);
+  $("select-count").textContent = ids.length ? `${ids.length}장 고름` : "탭해서 고르세요";
+  $("select-all").textContent = ids.length === total && total ? "모두 빼기" : "전체";
+  $("select-hide").textContent = allHidden ? "다시 보이기" : "숨기기";
+  $("select-hide").disabled = $("select-del").disabled = !ids.length;
+}
+function wireSelectMode() {
+  for (const b of document.querySelectorAll(".select-toggle")) b.onclick = () => setSelectMode(!selectMode);
+  $("select-done").onclick = () => setSelectMode(false);   // 고른 것은 남긴다 — 그대로 편집·속성에서 여러 장을 함께 고친다
+  $("select-all").onclick = () => {
+    const all = slides().map((s) => s.id);
+    if (all.length && all.every((id) => state.selectedSet.has(id))) state.selectedSet = new Set();
+    else { state.selectedSet = new Set(all); if (!state.selected) state.selected = all[0] || null; }
+    render();
+  };
+  // 여러 장 동작은 #17의 id 목록 입구(setHidden · removeSlides) — 도구 한 번 · 화면 먼저.
+  $("select-hide").onclick = () => {
+    const ids = pickedIds();
+    if (!ids.length) return;
+    const hide = !ids.every((id) => slideById(id)?.hidden);
+    setHidden(ids, hide);
+    toast(hide ? `${ids.length}개 숨김(발표에서 건너뜀)` : `${ids.length}개 다시 보임`);
+  };
+  $("select-del").onclick = () => {
+    const ids = pickedIds();
+    if (!ids.length) return;
+    if (ids.length === 1 ? !askRemove(ids[0]) : !confirm(`${ids.length}개 슬라이드를 지울까요?\n지운 뒤에도 실행 취소(↶)로 되살릴 수 있습니다.`)) return;
+    state.anchor = null;
+    const job = removeSlides(ids);
+    setSelectMode(false);   // 지운 자리의 다음 장 하나만 고른 채로 끝낸다
+    return job;
+  };
+}
+// 순서·타일의 ✕ — 한 번 탭으로 바로 지워지던 것을 확인 후에만. 손가락 기기에선 ▲▼ 바로 옆이라 잘못 누르기 쉬웠다.
+function askRemove(id) {
+  const i = slides().findIndex((s) => s.id === id);
+  if (i < 0) return false;
+  const label = String(slideLabel(slides()[i]) || "").slice(0, 40);
+  return confirm(`${i + 1}번 슬라이드${label ? ` “${label}”` : ""}을(를) 지울까요?\n지운 뒤에도 실행 취소(↶)로 되살릴 수 있습니다.`);
+}
+function confirmRemove(id) { return askRemove(id) ? removeSlide(id) : Promise.resolve(); }
+
 function renderPreview() {
   const slide = selectedSlide();
   const prev = $("preview");
@@ -877,7 +963,7 @@ function renderPreview() {
   renderEditLayer();
   const idx = slides().findIndex((s) => s.id === slide.id);
   const n = state.selectedSet.size;
-  $("slide-pos").textContent = n > 1 ? `${n}개 선택됨 · 드래그로 함께 이동` : `${idx + 1} / ${slides().length}`;
+  $("slide-pos").textContent = n > 1 ? `${n}개 선택됨${isTouchUi() ? "" : " · 드래그로 함께 이동"}` : `${idx + 1} / ${slides().length}`;
 }
 
 function navSlide(delta) {
@@ -1716,7 +1802,7 @@ function renderDesignPanel() {
     empty.hidden = true; body.hidden = false;
     body.replaceChildren();
     body.appendChild(elx("div", "section-title", `${state.editElSet.size}개 요소 선택됨`));
-    body.appendChild(elx("p", "hint muted", "드래그로 함께 이동 · 방향키 미세이동 · Del 삭제 · ⌘/Ctrl+C·V 복사/붙여넣기"));
+    body.appendChild(elx("p", "hint muted", isTouchUi() ? "끌어서 함께 이동 · 아래 단추로 함께 삭제" : "드래그로 함께 이동 · 방향키 미세이동 · Del 삭제 · ⌘/Ctrl+C·V 복사/붙여넣기"));
     const del = elx("button", "mini danger", "선택 요소 삭제"); del.onclick = () => deleteSelectedEls();
     body.appendChild(del);
     restoreScroll();
@@ -2300,17 +2386,18 @@ function renderTiles() {
     tile.draggable = true;
     tile.dataset.id = s.id;
     const cap = elx("div", "cap");
-    cap.innerHTML = `<span class="num">${i + 1}</span><span class="badge">${slideKind(s)}</span>${sound.has(s.id) ? '<span class="sound-mark" title="사운드 트랙 재생 구간">♪</span>' : ""}<span class="label">${slideLabel(s)}</span><button class="edit-tile" title="이 슬라이드 편집 화면으로 이동">✎ 편집</button><button class="hide${s.hidden ? " on" : ""}" title="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}">${s.hidden ? "⊘" : "◉"}</button><button class="del danger">✕</button>`;
+    cap.innerHTML = `<span class="pick">${sel ? "☑" : "☐"}</span><span class="num">${i + 1}</span><span class="badge">${slideKind(s)}</span>${sound.has(s.id) ? '<span class="sound-mark" title="사운드 트랙 재생 구간">♪</span>' : ""}<span class="label">${slideLabel(s)}</span><button class="edit-tile" title="이 슬라이드 편집 화면으로 이동">✎ 편집</button><button class="hide${s.hidden ? " on" : ""}" title="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}">${s.hidden ? "⊘" : "◉"}</button><button class="del danger" title="이 슬라이드 지우기(확인 후)">✕</button>`;
     cap.querySelector(".edit-tile").onclick = (e) => { e.stopPropagation(); editSlideFromTile(s.id); };
     cap.querySelector(".hide").onclick = (e) => { e.stopPropagation(); toggleHidden(s.id); };
-    cap.querySelector(".del").onclick = (e) => { e.stopPropagation(); removeSlide(s.id); };
+    cap.querySelector(".del").onclick = (e) => { e.stopPropagation(); confirmRemove(s.id); };
     tile.append(buildThumb(s), cap);
     tile.onclick = (e) => onRowClick(s, e);   // same multi-select model as the list
-    tile.ondblclick = () => presentIndex(i);
+    tile.ondblclick = () => { if (!selectMode) presentIndex(i); };
     wireDoubleTap(tile, () => presentIndex(i), { key: s.id });   // 터치: 타일도 두 번 탭으로 발표
     wireDrag(tile);
     grid.appendChild(tile);
   });
+  renderSelectBar();
 }
 
 // ---------- add slide (unified: pick any template + schema-driven params) ----------

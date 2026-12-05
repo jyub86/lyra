@@ -158,7 +158,8 @@ check("서명을 바꾸면 403", tampered && (await fetch(tampered)).status === 
 check("검토자도 미디어 링크는 받는다(읽기)", !(await tool(RV, "get_download_link", { url: adUrl })).isError);
 const vlBot = await tool(BOT, "create_view_link", { service_id: sid });
 check("봇은 MCP로 보기 링크를 못 만든다(FORBIDDEN)", vlBot.isError && /FORBIDDEN/.test(vlBot.text), vlBot.text.slice(0, 80));
-const vlEd = (await tool(ED, "create_view_link", { service_id: sid })).value;
+// 새 링크 기본은 숨긴 장 포함(v4.32) — 이 확인은 "숨긴 장 뺀 수"라 빼기 링크로 만든다
+const vlEd = (await tool(ED, "create_view_link", { service_id: sid, include_hidden: false })).value;
 const vlData = vlEd?.url ? await fetch(`${vlEd.url}/data`) : null;
 const visible = (outline?.slides || []).filter((x) => !x.hidden).length;
 check("편집자는 MCP로 만든다 → 로그인 없이 /data(숨긴 장 뺀 수)", vlData?.status === 200 && (await vlData.json()).slides?.length === visible, vlEd?.url ? vlEd.url.replace(/[^/]{43}$/, "<토큰>") : "");

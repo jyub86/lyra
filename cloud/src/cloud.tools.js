@@ -177,21 +177,25 @@ const viewOf = (ctx) => {
 };
 const EXPIRES_ON = { type: "string", description: "만료 — YYYY-MM-DD(그날 끝까지, 한국 시간) 또는 시간대가 있는 시각(예: 2026-12-06T13:00+09:00 = 예배가 끝나는 시각까지). " +
   "비우면 예배일 + 14일(이미 지난 예배면 오늘 + 14일). 최대 365일." };
+const INCLUDE_HIDDEN = { type: "boolean", description: "숨긴 장(발표에서 건너뛰는 장)도 보여 줄지. true = \"숨김\" 표시와 함께 보인다(그 장의 사진·영상도). " +
+  "false = 숨긴 장은 장도 파일도 빠진다 — 교회 밖 사람에게 보낼 링크라면 false." };
 
 register({
   name: "create_view_link",
   title: "보기 링크 만들기",
   access: "change",
   min_role: "editor",
-  description: "예배 하나를 로그인 없이 볼 수 있는 공개 주소(https://<호스트>/v/<토큰>)를 만든다. 보는 사람은 넘겨 보기만 한다(숨긴 장은 빠진다, " +
-    "편집·발표 조작 없음). **주소는 이 결과에서 한 번만 보인다**(서버에는 토큰의 해시만 남는다) — 잃어버리면 새로 만들고 예전 것은 취소한다. " +
+  description: "예배 하나를 로그인 없이 볼 수 있는 공개 주소(https://<호스트>/v/<토큰>)를 만든다. 보는 사람은 보기만 한다 — 전체 장을 한눈에(목록) 보고 " +
+    "한 장씩 크게 넘겨 본다(편집·발표 조작 없음). 숨긴 장은 기본으로 \"숨김\" 표시와 함께 보인다(include_hidden:false면 빠진다). " +
+    "**주소는 이 결과에서 한 번만 보인다**(서버에는 토큰의 해시만 남는다) — 잃어버리면 새로 만들고 예전 것은 취소한다. " +
     "주소를 아는 사람은 누구나 볼 수 있으니 필요한 사람에게만 보내라.",
   input_schema: {
     type: "object",
-    properties: { service_id: { type: "string" }, expires_on: EXPIRES_ON },
+    properties: { service_id: { type: "string" }, expires_on: EXPIRES_ON, include_hidden: { ...INCLUDE_HIDDEN, default: true } },
     required: ["service_id"],
   },
-  handler: async ({ service_id, expires_on }, ctx) => viewOf(ctx).create({ service_id, expires_on, actor: ctx.actor, origin: ctx.cloud.publicOrigin }),
+  handler: async ({ service_id, expires_on, include_hidden }, ctx) =>
+    viewOf(ctx).create({ service_id, expires_on, include_hidden, actor: ctx.actor, origin: ctx.cloud.publicOrigin }),
 });
 
 register({
@@ -199,23 +203,24 @@ register({
   title: "보기 링크 목록",
   access: "read",
   min_role: "editor",
-  description: "보기 링크 목록(만든 사람·만료·취소·상태·요청 수). 주소(토큰)는 들어 있지 않다 — hint(끝 4자)로 구분한다. service_id를 주면 그 예배 것만.",
+  description: "보기 링크 목록(만든 사람·만료·숨긴 장 포함 여부·취소·상태·요청 수). 주소(토큰)는 들어 있지 않다 — hint(끝 4자)로 구분한다. service_id를 주면 그 예배 것만.",
   input_schema: { type: "object", properties: { service_id: { type: "string" } } },
   handler: ({ service_id }, ctx) => ({ links: viewOf(ctx).list({ service_id }), limits: viewOf(ctx).limits }),
 });
 
 register({
   name: "update_view_link",
-  title: "보기 링크 만료일 바꾸기",
+  title: "보기 링크 고치기(만료일 · 숨긴 장)",
   access: "change",
   min_role: "editor",
-  description: "보기 링크의 만료를 바꾼다(늘리거나 줄이기 — 날짜 또는 시각). 취소한 링크는 되살리지 않는다.",
+  description: "보기 링크의 만료(늘리거나 줄이기 — 날짜 또는 시각)나 숨긴 장 포함 여부를 바꾼다. 둘 중 하나 이상. 다음 요청부터 바로 듣는다. " +
+    "취소한 링크는 되살리지 않는다.",
   input_schema: {
     type: "object",
-    properties: { link_id: { type: "string" }, expires_on: EXPIRES_ON },
-    required: ["link_id", "expires_on"],
+    properties: { link_id: { type: "string" }, expires_on: EXPIRES_ON, include_hidden: INCLUDE_HIDDEN },
+    required: ["link_id"],
   },
-  handler: ({ link_id, expires_on }, ctx) => viewOf(ctx).update({ link_id, expires_on }),
+  handler: ({ link_id, expires_on, include_hidden }, ctx) => viewOf(ctx).update({ link_id, expires_on, include_hidden }),
 });
 
 register({

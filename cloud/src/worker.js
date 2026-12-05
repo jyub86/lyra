@@ -8,7 +8,7 @@
 //   /api/download                     → 서명된 내려받기 링크(get_download_link) → 미디어 파일
 //                                       (이 둘은 서명이 곧 인증이다 — Access JWT를 보지 않는다. Access를 우회해 curl로
 //                                        쓰려면 이 경로에 Bypass 앱이 필요하다: cloud/README.md)
-//   /v/<토큰> · /v/<토큰>/data · /v/<토큰>/m/<sha256>.<ext>
+//   /v/<토큰> · /v/<토큰>/data · /v/<토큰>/m/<sha256>.<ext> · /v/<토큰>/p/<영상 sha256>.jpg(대표 프레임)
 //                                     → 공개 보기 링크(로그인 없음 — 이 경로만 Access Bypass). 토큰의 sha256을 DO에 물어
 //                                       판단한다(view-links.js). 화면 파일은 /v/_/ 정적 자산(Worker를 거치지 않는다).
 //   /_migrate/*                       → 이전 도구 전용(LYRA_MIGRATE_TOKEN이 있을 때만 열린다)
@@ -209,7 +209,8 @@ async function download(request, env, url) {
 // Access는 이 경로만 Bypass로 열어 둔다(경로 한정 Bypass 앱 — docs/cloud-cutover.md). 그래서 여기서 받는 요청은
 // **아무것도 믿지 않는다**: 토큰 모양만 보고, 판단(있나·취소·만료·이 예배 파일인가·하루 사용량)은 DO가 토큰의 sha256으로 한다.
 // 화면 파일(HTML 뼈대·JS·CSS·글꼴·테마)은 /v/_/ 정적 자산이다(Worker를 안 거쳐 요청 한도와 무관).
-const VIEW = /^\/v\/([A-Za-z0-9_-]{43})(?:\/(data)|\/m\/([0-9a-f]{64}\.[a-z0-9]{1,10}))?\/?$/;
+// /p/<영상 sha256>.jpg = 그 영상의 대표 프레임(R2 posters/…) — 목록 보기가 영상을 다 틀지 않고 이걸 그린다.
+const VIEW = /^\/v\/([A-Za-z0-9_-]{43})(?:\/(data)|\/m\/([0-9a-f]{64}\.[a-z0-9]{1,10})|\/p\/([0-9a-f]{64})\.jpg)?\/?$/;
 const VIEW_HEADERS = {
   "x-robots-tag": "noindex, nofollow, noarchive",
   "referrer-policy": "no-referrer",          // 주소의 토큰이 다른 사이트로 새지 않게
@@ -238,7 +239,8 @@ async function view(request, env, url) {
   if (request.method !== "GET" && request.method !== "HEAD") return viewJson({ error: "GET만 됩니다" }, 405);
   const m = VIEW.exec(url.pathname);
   if (!m || !TOKEN_RE.test(m[1])) return viewJson({ error: "not found" }, 404);
-  const [, token, isData, name] = m;
+  const [, token, isData, mediaName, posterSha] = m;
+  const name = mediaName || (posterSha ? `posters/${posterSha}.jpg` : undefined);
   const h = await hashToken(token);
   // ① 짧은 시간 몰아치는 요청(같은 링크 · Cloudflare 위치별 근사) — 바인딩이 없으면(로컬 등) 건너뛴다.
   if (env.VIEW_RATE) {

@@ -407,10 +407,12 @@
         <span class="spacer"></span>
         <button id="viewlink-close" class="mini">닫기 ✕</button>
       </div>
-      <p class="muted ex-note">로그인 없이 이 예배를 넘겨 보기만 하는 주소입니다(숨긴 장은 빠지고, 고칠 수 없습니다).
+      <p class="muted ex-note">로그인 없이 이 예배를 보기만 하는 주소입니다(전체 장을 한눈에 보고, 눌러서 한 장씩 크게 — 고칠 수 없습니다).
         주소를 아는 사람은 누구나 볼 수 있으니 필요한 사람에게만 보내세요.</p>
       <div class="vl-new">
         <label class="vl-exp">만료일 <input id="viewlink-exp" type="date" /></label>
+        <label class="vl-hid" title="숨긴 장(발표에서 건너뛰는 장)도 '숨김' 표시와 함께 보여 줍니다. 교회 밖 사람에게 보낼 링크라면 끄세요.">
+          <input id="viewlink-hidden" type="checkbox" checked /> 숨긴 장 포함</label>
         <button id="viewlink-create" class="primary">＋ 새 링크 만들기</button>
       </div>
       <div id="viewlink-made" class="vl-made" hidden>

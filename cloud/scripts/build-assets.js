@@ -49,7 +49,6 @@ writeFileSync(join(OUT, "_headers"), "/v/_/*\n  X-Robots-Tag: noindex, nofollow,
 
 // 브라우저가 쓰는 라이브러리(설계 3.5 — 클라우드 서버에는 pdf.js·poppler가 없다): node_modules에서 그대로 복사.
 //   /vendor/pdfjs/  PDF 가져오기·주보 성구 추출(client/shared/pdf-browser.js) — 처음 쓸 때만 내려받는다
-//   /vendor/fflate.js  .lyra 풀기(가져오기 — 편집기)
 // 버전은 루트 package.json이 정한다(설치판과 같은 pdf.js — 성구 추출 결과가 같아야 한다).
 const NM = join(ROOT, "node_modules");
 const VENDOR = [
@@ -59,7 +58,6 @@ const VENDOR = [
   ["pdfjs-dist/standard_fonts", "vendor/pdfjs/standard_fonts"],
   ["pdfjs-dist/wasm", "vendor/pdfjs/wasm"],
   ["pdfjs-dist/LICENSE", "vendor/pdfjs/LICENSE"],
-  ["fflate/esm/browser.js", "vendor/fflate.js"],
 ];
 for (const [src, dst] of VENDOR) {
   const from = join(NM, src);

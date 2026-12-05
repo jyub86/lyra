@@ -3,7 +3,7 @@
 //   cd cloud && LYRA_DEV_STATE=<빈 폴더> bun run dev:write   (+ migrate.js members — e2e-write.js 머리말 참고)
 //   bun run cloud/test/e2e-editor.js [크롬 경로]
 // 확인: 설치판 전용 메뉴 숨김 · H.264 영상 올리기(코덱 검사·대표 프레임) · HEVC 거절 · PDF 가져오기(pdf.js → WebP)
-//       · 주보 성구 추출(브라우저) · PPTX 안내 · 내보내기 메뉴 없음(클라우드) · 보기 링크(편집기에서 만들기 → 새 브라우저 문맥에서
+//       · 주보 성구 추출(브라우저) · PPTX 안내 · 내보내기·.lyra 가져오기 메뉴 없음(클라우드) · 보기 링크(편집기에서 만들기 → 새 브라우저 문맥에서
 //       로그인 없이 보기 · 넘기기 · 취소) · 검토자에게는 보기 링크 버튼이 없다.
 //       필요: 구글 크롬(H.264 디코딩), ffmpeg(시험 영상 만들기 — libx265가 없으면 HEVC 확인은 건너뛴다).
 // 합성 데이터만 쓴다. 로컬 주소에만 돈다.
@@ -136,9 +136,10 @@ try {
   const dlg = await T.ev(`window.__dialogs.slice(-1)[0] || ''`);
   check("PPTX → PDF로 저장해 가져오라는 안내(클라우드에 LibreOffice 없음)", /LibreOffice/.test(dlg) && /PDF/.test(dlg), dlg.split("\n")[0]);
 
-  // ⑥ 내보내기는 클라우드에 없다(오너 결정 2026-12-04) — 메뉴 자체가 숨는다 · 보기 링크 버튼은 편집자 이상에게
-  const ui2 = await T.ev(`({ exp: document.getElementById('export-btn').hidden, vl: document.getElementById('viewlink-btn').hidden })`);
-  check("내보내기 메뉴 없음 · 보기 링크 버튼 있음(관리자)", ui2.exp === true && ui2.vl === false, JSON.stringify(ui2));
+  // ⑥ 내보내기(2026-12-04)·.lyra 가져오기(2026-12-05)는 클라우드에 없다 — 메뉴 자체가 숨는다("파일" 이름표까지) ·
+  //    보기 링크 버튼은 편집자 이상에게
+  const ui2 = await T.ev(`({ exp: document.getElementById('export-btn').hidden, imp: document.getElementById('import-btn').hidden, file: document.getElementById('menu-file-label').hidden, vl: document.getElementById('viewlink-btn').hidden })`);
+  check("내보내기·.lyra 가져오기 메뉴 없음(\"파일\" 칸째) · 보기 링크 버튼 있음(관리자)", ui2.exp === true && ui2.imp === true && ui2.file === true && ui2.vl === false, JSON.stringify(ui2));
 
   // ⑦ 보기 링크: 편집기에서 만들기(숨긴 장 하나 두고) → 새 브라우저 문맥에서 로그인 없이 보기
   for (const t of ["합성 둘째 장", "합성 셋째 장"]) await api("add_slide", { service_id: S, elements: [{ type: "text", text: t, x: 0.1, y: 0.4, w: 0.8, h: 0.2, size: 6 }] });
@@ -191,8 +192,8 @@ try {
   // ⑨ 검토자에게는 보기 링크 버튼이 없다(서버도 FORBIDDEN — e2e-view.js)
   const R = await freshTab(`${BASE}/editor/?service=${S}`, { "x-lyra-dev-user": "reviewer@example.org" });
   await sleep(3500);
-  const r1 = await R.ev(`({ role: (document.body.classList.contains('cloud')), vl: document.getElementById('viewlink-btn').hidden, exp: document.getElementById('export-btn').hidden })`);
-  check("검토자: 보기 링크·내보내기 버튼 없음", r1.role && r1.vl === true && r1.exp === true, JSON.stringify(r1));
+  const r1 = await R.ev(`({ role: (document.body.classList.contains('cloud')), vl: document.getElementById('viewlink-btn').hidden, exp: document.getElementById('export-btn').hidden, imp: document.getElementById('import-btn').hidden })`);
+  check("검토자: 보기 링크·내보내기·가져오기 버튼 없음", r1.role && r1.vl === true && r1.exp === true && r1.imp === true, JSON.stringify(r1));
   R.close();
   await api("update_slide", { slide_id: all[0].id, fields: { hidden: false } });
 

@@ -1,5 +1,5 @@
 // 클라우드 편집기의 미디어 올리기(설계 3.5) — 바이트는 브라우저 → R2로 바로 간다(Worker·DO를 거치지 않음).
-//   ① 브라우저가 sha256·CRC32를 계산하고(내용 주소 · .lyra 스트리밍 zip용) 영상이면 코덱을 본다(H.264 MP4만)
+//   ① 브라우저가 sha256(내용 주소)·CRC32(기록만)를 계산하고 영상이면 코덱을 본다(H.264 MP4만)
 //   ② create_upload → 이미 있으면 끝(같은 파일은 한 번만 저장된다)
 //   ③ 받은 주소(들)에 PUT — 95MiB가 넘으면 50MiB 조각(멀티파트), 조각마다 ETag를 모은다
 //   ④ finish_upload → /uploads/<sha256>.<ext>
@@ -220,7 +220,6 @@ function put(url, body, contentType, onProgress) {
  * 파일 하나 올리기. callTool = api.js의 도구 호출(역할·읽기 전용 검사는 서버가 한다).
  * @param opts.onProgress ({phase:"hash"|"upload"|"poster", ratio})
  * @param opts.posterFor  이 파일이 영상의 대표 프레임이면 그 영상 주소
- * @param opts.checkVideo false면 코덱 검사를 건너뛴다(.lyra 가져오기 — 이미 쓰던 파일)
  * @param opts.poster     false면 대표 프레임을 만들지 않는다
  * @returns {{url, filename, already?, poster?}}
  */
@@ -228,7 +227,7 @@ export async function uploadToCloud(file, callTool, opts = {}) {
   const { onProgress, posterFor = null, poster = true } = opts;
   const video = !posterFor && isVideoFile(file);
   let frame = null, codec = null;
-  if (video && opts.checkVideo !== false) {
+  if (video) {
     const c = await checkVideo(file);
     if (!c.ok) { const e = new Error(c.reason); e.code = "VIDEO_FORMAT"; throw e; }
     codec = c.codec;

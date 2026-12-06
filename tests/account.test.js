@@ -74,6 +74,14 @@ describe("로그아웃 확인 문장", () => {
     expect(p.text).toContain("예배가 끝난 뒤 로그아웃하세요");
     expect(p.text).not.toContain("다른 기기에서 켜 둔 발표 화면");
   });
+  test("앱 안 확인창용 제목·본문 — 합치면 예전 한 덩어리 문장과 같다", () => {
+    for (const s of [{}, { unsaved: 1 }, { presenterHere: 1, presentLive: true }, { template: true, presentLive: true }]) {
+      const q = logoutQuestion(s);
+      expect(q.title).toBe(q.text.split("\n")[0]);
+      expect(q.text).toBe(`${q.title}\n\n${q.message}`);
+      expect(q.message).not.toContain(q.title);
+    }
+  });
   test("발표 화면이 다른 기기에만 있으면 그대로 이어진다고 알린다(경고 아님)", () => {
     const q = logoutQuestion({ presenterHere: 0, presentLive: true });
     expect(q.warn).toBe(false);
@@ -122,7 +130,7 @@ describe("어디에 보이나(소스 가드)", () => {
     const body = fnBody(js, "logout");
     const at = (re) => { const m = body.search(re); expect(m).toBeGreaterThanOrEqual(0); return m; };
     const blur = at(/\.blur\(\)/), nudge = at(/if \(nudgeT\)/), settle = at(/settleWrites\(/), here = at(/presentersHere\(\)/),
-      ask = at(/confirm\(q\.text\)/), go = at(/location\.assign\(logoutUrl\(location\.origin, account\?\.access_team\)\)/);
+      ask = at(/ui\.confirm\(\{ title: q\.title, message: q\.message, confirmText: "로그아웃", danger: q\.warn \}\)/), go = at(/location\.assign\(logoutUrl\(location\.origin, account\?\.access_team\)\)/);
     expect(blur).toBeLessThan(settle);
     expect(nudge).toBeLessThan(settle);
     expect(settle).toBeLessThan(ask);

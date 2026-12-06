@@ -12,6 +12,7 @@ import { readFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { AUTO_ANSWER } from "./_dialog-hook.js";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const CHROME = process.argv[2] || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -90,7 +91,7 @@ try {
   await api("add_slide", { service_id: S, elements: [{ type: "text", text: "합성 첫 장", x: 0.1, y: 0.4, w: 0.8, h: 0.2, size: 6 }] });
   const T = await tab(`${BASE}/editor/?service=${S}`);
   await sleep(3000);
-  await T.ev(`window.__dialogs = []; window.alert = (m) => window.__dialogs.push(String(m)); window.confirm = (m) => (window.__dialogs.push(String(m)), true); true`);
+  await T.ev(AUTO_ANSWER);   // 앱 안 확인창을 모으고 [확인]을 누른다(cloud/test/_dialog-hook.js)
   await pickService(T, S);
   const ui = await T.ev(`({ cloud: document.body.classList.contains('cloud'), lib: document.getElementById('library-btn').hidden, diag: document.getElementById('diag-btn').hidden, ver: document.getElementById('app-version').textContent, net: document.getElementById('net-addrs').textContent, sub: document.querySelector('#import-ppt .mi-sub').textContent })`);
   check("클라우드 편집기: 설치판 전용 메뉴 숨김 · 접속 주소 = 이 주소", ui.cloud && ui.lib && ui.diag && ui.ver === "Lyra 클라우드" && ui.net === BASE, JSON.stringify(ui));
@@ -148,7 +149,7 @@ try {
   const all = (await api("get_service", { service_id: S })).slides;
   await api("update_slide", { slide_id: all[0].id, fields: { hidden: true } });
   await T.ev(`location.reload(), true`); await sleep(3000);
-  await T.ev(`window.__dialogs = []; window.alert = (m) => window.__dialogs.push(String(m)); window.confirm = (m) => (window.__dialogs.push(String(m)), true); true`);
+  await T.ev(AUTO_ANSWER);   // 앱 안 확인창을 모으고 [확인]을 누른다(cloud/test/_dialog-hook.js)
   await pickService(T, S);
   await T.ev(`document.getElementById('viewlink-btn').click(), true`); await sleep(800);
   const exp0 = await T.ev(`document.getElementById('viewlink-exp').value`);

@@ -1,0 +1,86 @@
+/* 앱 안 확인창 · 알림창 · 입력창 · 토스트 (client/shared/dialog.js).
+   편집기 색(--panel 등)을 쓰되, 다른 화면에서도 보이도록 대체값을 둔다. */
+
+/* 창 = 화면(보이는 영역) 전체를 덮는 투명한 <dialog>, 그 안 가운데에 상자(.ld-box). 어두운 곳은 ::backdrop.
+   top·height는 화면 키보드가 올라오면 dialog.js가 visualViewport에 맞춘다. */
+dialog.lyra-dialog {
+  position: fixed; left: 0; top: 0; right: auto; bottom: auto;
+  width: 100%; height: 100%; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; border: 0; background: transparent; color: var(--fg, #e6e9f0);
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  overflow: hidden; overscroll-behavior: contain;
+  font-family: 'Pretendard', 'Apple SD Gothic Neo', system-ui, sans-serif;
+}
+dialog.lyra-dialog[open] { display: flex; align-items: center; justify-content: center; }
+dialog.lyra-dialog:not([open]) { display: none; }
+dialog.lyra-dialog::backdrop { background: rgba(8, 10, 15, .62); }
+dialog.lyra-dialog.ld-fallback { z-index: 100000; background: rgba(8, 10, 15, .62); }
+html.lyra-dialog-open, html.lyra-dialog-open body { overflow: hidden; }
+
+.lyra-dialog .ld-box {
+  width: min(440px, 100%); max-height: 100%; overflow: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 20px 20px 16px; margin: 0;
+  background: var(--panel, #171a23); border: 1px solid var(--line, #2a2f3d); border-radius: 14px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .55);
+}
+.lyra-dialog.danger .ld-box { border-top: 3px solid var(--danger, #f7768e); }
+.lyra-dialog .ld-title { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 700; overflow-wrap: anywhere; }
+.lyra-dialog .ld-msg { margin: 0; font-size: 14px; line-height: 1.6; color: var(--fg, #e6e9f0); opacity: .9; white-space: pre-line; overflow-wrap: anywhere; }
+.lyra-dialog .ld-title + .ld-msg { color: var(--muted, #a3abbd); opacity: 1; }
+
+.lyra-dialog .ld-fields { display: flex; flex-direction: column; gap: 12px; }
+.lyra-dialog .ld-field { display: flex; flex-direction: column; gap: 5px; }
+.lyra-dialog .ld-label { font-size: 12px; font-weight: 700; color: var(--muted, #a3abbd); }
+.lyra-dialog .ld-input {
+  width: 100%; min-height: 40px; padding: 8px 10px; font: inherit; font-size: 15px;
+  color: var(--fg, #e6e9f0); background: var(--panel2, #1f2330); border: 1px solid var(--line, #2a2f3d); border-radius: 8px;
+}
+.lyra-dialog .ld-input:focus { outline: 2px solid var(--accent, #7aa2f7); outline-offset: 1px; border-color: var(--accent, #7aa2f7); }
+.lyra-dialog .ld-input[aria-invalid="true"] { border-color: var(--danger, #f7768e); }
+.lyra-dialog .ld-hint { font-size: 12px; color: var(--muted, #a3abbd); }
+.lyra-dialog .ld-err { font-size: 12px; color: var(--danger, #f7768e); min-height: 0; }
+.lyra-dialog .ld-err:empty { display: none; }
+
+.lyra-dialog .ld-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.lyra-dialog .ld-btn {
+  display: inline-flex; align-items: center; justify-content: center; text-align: center;
+  min-width: 92px; min-height: 40px; padding: 8px 16px; border-radius: 8px;
+  font: inherit; font-size: 14px; font-weight: 600; line-height: 1.3; cursor: pointer; text-decoration: none;
+  color: var(--fg, #e6e9f0); background: var(--panel2, #1f2330); border: 1px solid var(--line, #2a2f3d);
+}
+.lyra-dialog .ld-btn:hover { border-color: var(--accent, #7aa2f7); }
+.lyra-dialog .ld-btn:focus-visible { outline: 2px solid var(--accent, #7aa2f7); outline-offset: 2px; }
+.lyra-dialog .ld-btn.ld-primary { background: var(--accent, #7aa2f7); border-color: var(--accent, #7aa2f7); color: #0b0e14; font-weight: 700; }
+.lyra-dialog .ld-btn.ld-danger { background: #e5484d; border-color: #e5484d; color: #fff; }
+.lyra-dialog .ld-btn.ld-danger:hover { background: #f2555a; border-color: #ffb3b6; }
+.lyra-dialog .ld-btn.ld-danger:focus-visible { outline-color: #ffb3b6; }
+
+/* 손가락 기기: 단추·입력칸 44px, 입력 글자 16px(사파리가 확대하지 않게) */
+@media (pointer: coarse) {
+  .lyra-dialog .ld-btn { min-height: 44px; }
+  .lyra-dialog .ld-input { min-height: 44px; font-size: 16px; }
+}
+/* 휴대폰: 단추를 반반으로(엄지가 닿게), 셋 이상이면 세로로 쌓는다(주 동작이 맨 위) */
+@media (max-width: 520px) {
+  .lyra-dialog .ld-box { padding: 18px 16px 14px; }
+  .lyra-dialog .ld-acts > .ld-btn { flex: 1 1 0; min-width: 0; }
+  .lyra-dialog .ld-acts.many { flex-direction: column-reverse; }
+  .lyra-dialog .ld-acts.many > .ld-btn { flex: 0 0 auto; width: 100%; }
+}
+
+/* 토스트 — 막지 않는 짧은 알림(복사·붙여넣기·저장됨). 오류는 6초 + ✕ */
+.toast {
+  position: fixed; left: 50%; bottom: 28px; bottom: max(28px, calc(env(safe-area-inset-bottom) + 16px));
+  transform: translateX(-50%) translateY(8px); max-width: min(560px, calc(100vw - 32px));
+  display: flex; align-items: flex-start; gap: 10px;
+  background: rgba(20,22,30,.95); color: #e8e8ea; padding: 8px 16px; border-radius: 8px;
+  font-size: 13px; line-height: 1.45; box-shadow: 0 6px 20px rgba(0,0,0,.4); border: 1px solid rgba(255,255,255,.08);
+  opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s; z-index: 9999;
+  white-space: pre-line; overflow-wrap: anywhere;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.toast-error { background: #3b1a20; color: #ffd6dc; border-color: #b8495a; font-size: 14px; padding: 10px 12px 10px 16px; }
+.toast.toast-error.show { pointer-events: auto; }
+.toast .toast-x { background: transparent; border: 0; color: inherit; padding: 0 2px; font-size: 14px; line-height: 1.45; cursor: pointer; min-width: 24px; }
+@media (pointer: coarse) { .toast .toast-x { min-width: 36px; min-height: 36px; margin: -8px -6px -8px 0; } }

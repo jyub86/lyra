@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { wireDialogs } from "./_dialog-hook.js";
 
 const BASE = (process.argv.find((a) => a.startsWith("http")) || "http://127.0.0.1:8787").replace(/\/+$/, "");
 const CHROME = process.argv.slice(2).find((a) => !a.startsWith("http") && !a.startsWith("--")) || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -69,10 +70,9 @@ async function openPage(d, url, { ctxId, user } = {}) {
   // 로그아웃 주소(Access — 로컬에는 없다)와 저장 요청을 붙잡는다. 저장은 hold(ms)만큼 늦춰 "가는 중인 저장"을 만든다.
   const net = { logout: [], writes: [], hold: 0 };
   await c.send("Fetch.enable", { patterns: [{ urlPattern: "*/cdn-cgi/access/logout*", requestStage: "Request" }, { urlPattern: "*/api/tools/set_slide_elements*", requestStage: "Request" }] });
-  const errors = [], dialogs = [], dlg = { accept: true };   // 확인창: 받은 문장을 모으고 dlg.accept로 확인/취소
+  const errors = [], dialogs = [], dlg = { accept: true };   // 앱 안 확인창: 받은 문장을 모으고 dlg.accept로 확인/취소
   c.on((m) => {
     if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text);
-    if (m.method === "Page.javascriptDialogOpening") { dialogs.push({ text: m.params.message, at: Date.now() }); c.send("Page.handleJavaScriptDialog", { accept: dlg.accept }); }
     if (m.method === "Fetch.requestPaused") {
       const { requestId, request } = m.params;
       if (request.url.includes("/cdn-cgi/access/logout")) {
@@ -85,6 +85,7 @@ async function openPage(d, url, { ctxId, user } = {}) {
       }
     }
   });
+  await wireDialogs(c, dialogs, dlg);   // 앱 안 확인창(client/shared/dialog.js)을 모으고 dlg.accept로 대답한다
   await c.send("Page.navigate", { url });
   const ev = async (expr) => { const r = await c.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "eval error"); return r.result?.result?.value; };
   const shot = async (file) => { const r = await c.send("Page.captureScreenshot", { format: "png" }); await Bun.write(file, Buffer.from(r.result.data, "base64")); };

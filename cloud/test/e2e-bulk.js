@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { AUTO_ANSWER } from "./_dialog-hook.js";
 
 const arg = (k, d) => (process.argv.find((a) => a.startsWith(`--${k}=`)) || "").split("=")[1] || d;
 const BASE = "http://127.0.0.1:8787";
@@ -133,7 +134,7 @@ async function pickService(T, id) {
     const has = await T.ev(`!!document.querySelector('#service-select option[value="${id}"]')`).catch(() => false);
     if (has) break;
   }
-  return T.ev(`(async () => { window.confirm = () => true; window.alert = () => {};
+  return T.ev(`(async () => { ${AUTO_ANSWER};   // 앱 안 확인창은 늘 [확인](cloud/test/_dialog-hook.js)
     const sel = document.getElementById('service-select'); sel.value = ${JSON.stringify(id)}; sel.dispatchEvent(new Event('change'));
     for (let i = 0; i < 200 && !(document.querySelectorAll('.slide-row').length === ${TOTAL} && document.getElementById('order-count').textContent === '${TOTAL}장'); i++) await new Promise(r => setTimeout(r, 50));
     return document.querySelectorAll('.slide-row').length; })()`);

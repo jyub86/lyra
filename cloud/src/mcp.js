@@ -24,7 +24,7 @@ whoami는 지금 누구로·어떤 역할로 연결됐는지 알려 줍니다. �
 
 const READONLY_NOTE = `
 
-지금은 **읽기 전용**입니다 — 예배·슬라이드를 보고, 성경·찬송·찬양·교독문을 찾고, 템플릿·배경·글꼴 목록을 볼 수 있습니다.
+지금은 **읽기 전용**입니다 — 예배·슬라이드를 보고, 성경·찬송·찬양·교독문과 PPT 라이브러리(search_library)를 찾고, 템플릿·배경·글꼴 목록을 볼 수 있습니다.
 쓰기(슬라이드 추가·수정)는 아직 설치판에서 합니다.`;
 
 const WRITE_NOTE = `
@@ -37,6 +37,8 @@ const WRITE_NOTE = `
 - 파일 올리기(셸이 있을 때만): create_upload(filename, bytes, sha256) → 받은 urls에 curl -X PUT로 올리기 →
   finish_upload(upload_id) → 돌려받은 /uploads/… 주소를 슬라이드에 씁니다. 영상은 H.264 MP4만 받습니다.
   셸이 없으면(claude.ai 등) 사진은 편집기에서 올리고 이미 있는 미디어를 쓰세요.
+- PPT 라이브러리(자주 쓰는 찬송가·찬양 PPT를 장마다 그림으로 바꿔 둔 것): search_library(query)로 찾고 get_library_item으로 장을 본 뒤
+  add_library_slides(service_id, item_id, from·to 또는 pages, position)로 넣습니다. 라이브러리에 올리기·고치기·지우기는 편집기에서만 합니다.
 - 미디어 내려받기: get_download_link(url) → 15분 서명 링크. 예배를 파일(PDF·이미지·.lyra)로 내보내거나 .lyra·첨부가 든 예배 파일을
   가져오는 일은 클라우드에 없습니다(설치판에서만). import_service는 첨부 없는 JSON(스냅샷 되살리기)만 받습니다.
 - 예배를 다른 사람에게 보여 줄 때(편집자 이상): create_view_link(service_id) → 로그인 없이 보기만 하는 주소(전체 장을 한눈에 +

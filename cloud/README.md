@@ -40,6 +40,9 @@
 | `src/migrate-do.js` | 이전 도구가 부르는 DO 쪽 적재·확인 끝점 |
 | `src/cloud.tools.js` | 클라우드판 `content_status`·`list_fonts`·`get_video_poster` + `create_upload`·`finish_upload`·`cancel_upload` + `get_download_link`(미디어만) + 보기 링크 4개(`create_view_link`·`list_view_links`·`update_view_link`·`revoke_view_link`, 편집자 이상) + `set_mcp_max_role`·`list_mcp_log` |
 | `src/uploads.js` | media·upload_sessions 표, 올리기 주소(presigned/relay)·마치기·확인 |
+| `src/library.js` | PPT 라이브러리: `library_items` 표 · trigram + instr 검색 · 만들기(R2 확인 + 핀)·고치기·지우기(핀만 풀기) · 장 고르기 |
+| `src/library.tools.js` | 라이브러리 도구 7개 — 찾기·보기(검토자 이상)·예배에 넣기(자동화 이상, 원격 MCP에도) · 올리기·고치기·지우기(편집자 이상, `remote: false`) |
+| `../client/shared/cloud-library.js` | 브라우저 라이브러리 올리기 — 원본 sha256 → pdf.js 1920 WebP + 글자 층 + 표지 → 25장씩 주소 → PUT → 항목 만들기 |
 | `src/sigv4.js` | presigned URL(SigV4, WebCrypto만) |
 | `src/media-scan.js` | 옛 파일 media 행 만들기(DO 알람, R2 목록 100개씩 — 알람당 CPU 3~6ms) |
 | `src/view-links.js` | 공개 보기 링크: 토큰(해시만 저장)·만료·취소 · 링크마다 숨긴 장 포함 여부(`include_hidden`) · 그 링크가 보여 주는 장만 담은 내용 · 미디어·대표 프레임 허용 목록 · 하루 상한(DO) |
@@ -54,6 +57,7 @@
 | `test/e2e-editor.js` | 클라우드 편집기를 헤드리스 크롬으로 — 업로드·PDF 가져오기·성구·내보내기·`.lyra` 가져오기 메뉴 없음·보기 링크(만들기 · 새 브라우저로 목록 · 한 장씩 넘기기 · "숨긴 장" 끄기 · 취소 · 검토자) 18개 |
 | `test/e2e-mcp.js` | 원격 MCP 쓰기 35개 — 역할별 목록(보기 링크 도구는 편집자만)·봇·업로드·`build_weekly_service`·내려받기 링크·보기 링크·로그·한도(합성 데이터) |
 | `test/e2e-view.js` | 공개 보기 링크 97개 — `wrangler dev`를 스스로 띄워(포트 8789) 로그인 없이 열기 · 숨긴 장 포함/빼기 · 미디어·대표 프레임 허용 목록 · 휴대폰·아이패드·PC 목록과 한 장씩 보기(헤드리스 크롬, 화면 사진) · 170장 요청 수 · 취소·만료·하루 상한·역할·헤더 |
+| `test/e2e-library.js` | PPT 라이브러리 58개 — wrangler dev(포트 8791)를 스스로 띄워 API(역할·행 수·중복·검색·범위·보기 링크) + 헤드리스 크롬(데스크톱·아이패드·휴대폰 — 올리기·찾기·넣기·고치기·지우기, 화면 사진) |
 | `test/e2e-members.js` | 멤버 관리 29개 — wrangler dev(포트 8790)를 Access 수동 → 자동(가짜 Cloudflare API)으로 스스로 두 번 띄우고 헤드리스 크롬으로 화면까지(합성 데이터) |
 | `test/e2e-cutover.js` | 옮기는 날·되돌리기 18개 — wrangler dev를 읽기 전용 → 쓰기 가능으로 스스로 띄워 sync·verify·설치판 읽기 전용·이번 주 받기·rollback(합성 데이터) |
 | `../scripts/lyra-remote.js` | 주보 자동화용 셸 클라이언트(whoami 확인 · 업로드 · 도구 호출) — Claude Code와 같은 설정 파일을 읽는다 |
@@ -169,7 +173,8 @@ DO는 판단·기록만 한다. 편집기는 `whoami.local`로 클라우드인�
 | 주보 성구 추출 | Node pdf.js + poppler | 브라우저 pdf.js — **같은 규칙 파일**(`core/lib/pdf-refs-core.js`, `client/shared`에 생성 사본) |
 | PDF·이미지·.lyra 내보내기 | 됨 | **없다**(오너 결정 2026-12-04) — 메뉴·`/api/export/*`(404)·MCP 도구 모두 없다. 보여 줄 때는 **공개 보기 링크**, 파일이 필요하면 설치판("이번 주 예배 받기" 사본)에서 |
 | .lyra·예전 JSON 가져오기 | 서버가 푼다(`/api/import-service`) | **없다**(오너 결정 2026-12-05) — 메뉴(⚙예배의 "파일" 칸째)를 감추고 `/api/import-service` = 404(이유). `import_service`는 남는다(스냅샷 되살리기) — 첨부(base64)가 든 페이로드는 거절 |
-| 루프 영상 굽기 · PPT 라이브러리 · 상태 점검 · 업데이트 | 됨 | 설치판 전용(메뉴를 감추거나 누르면 이유를 말한다) |
+| PPT 라이브러리 | 맥 폴더 색인 · 그때그때 변환(LibreOffice·poppler) | **장 그림을 미리 만들어 R2에** — 편집기 📚 PPT 라이브러리(브라우저 pdf.js) · 맥의 옛 라이브러리는 옮기기 도구 — 아래 "PPT 라이브러리(클라우드)" |
+| 루프 영상 굽기 · 상태 점검 · 업데이트 | 됨 | 설치판 전용(메뉴를 감추거나 누르면 이유를 말한다) |
 
 **올리기 주소 두 가지**(`src/uploads.js` — 클라이언트 코드는 같다):
 - `presigned`(설계 기본안): `R2_ACCOUNT_ID`·`R2_ACCESS_KEY_ID`·`R2_SECRET_ACCESS_KEY`(R2 API 토큰, 버킷 하나 Object Read & Write)가 있으면
@@ -207,10 +212,10 @@ bun run cloud/test/e2e-editor.js          # 17개(구글 크롬 + ffmpeg 필요)
 
 | 역할(원격 MCP) | 도구 | 비고 |
 |---|---:|---|
-| reviewer(검토자) | 27 | 읽기 26 + `get_download_link` |
-| automation(주보 봇) | 67 | + 쓰기 40(설계의 쓰기 35 + `build_weekly_service`·`add_image_slides`·`create_upload`·`finish_upload`·`cancel_upload`) |
-| editor(편집자) | 71 | + 보기 링크 4개(`create_view_link`·`list_view_links`·`update_view_link`·`revoke_view_link` — 도구 `min_role: "editor"`라 봇·검토자 목록에 없다) |
-| admin | 71 | 원격 MCP는 **상한 `mcp_max_role`(기본 editor)** 을 씌운다 — 예배 삭제·콘텐츠 재등록·설정은 편집기에서만 |
+| reviewer(검토자) | 29 | 읽기 26 + `get_download_link` + 라이브러리 찾기·보기(`search_library`·`get_library_item`) |
+| automation(주보 봇) | 70 | + 쓰기 40(설계의 쓰기 35 + `build_weekly_service`·`add_image_slides`·`create_upload`·`finish_upload`·`cancel_upload`) + 라이브러리에서 넣기(`add_library_slides`) |
+| editor(편집자) | 74 | + 보기 링크 4개(`create_view_link`·`list_view_links`·`update_view_link`·`revoke_view_link` — 도구 `min_role: "editor"`라 봇·검토자 목록에 없다) |
+| admin | 74 | 원격 MCP는 **상한 `mcp_max_role`(기본 editor)** 을 씌운다 — 예배 삭제·콘텐츠 재등록·설정은 편집기에서만 |
 
 - **자동화 역할은 자기가 만든 예배에서만 장을 지운다**(`remove_slide`): `services.created_by`(새 열, 만든 행위자 — 사람은 이메일, 봇은 등록 이름 `bot:weekly-bulletin`)가
   같을 때만. 예전 예배(`created_by` 없음)·남이 만든 예배는 `FORBIDDEN`. 추가·수정은 어디서나 된다(rev가 덮어쓰기를 막는다).
@@ -464,6 +469,67 @@ DO 행 수는 `/api/tools/*` 응답 머리 `x-lyra-rows-read` · `x-lyra-rows-wr
 "changed" 50번 → 묶음 1요청 **77~139ms** · 행 읽기 151 · 쓰기 51 · "changed" 1번(1.7KB), 다른 화면이 받는 `get_slides`(50장) 행 읽기 51.
 충돌(3장 중 2장 낡음) → 409 · `conflicts` 2 · 아무것도 안 바뀜. 지우기 50장 81~127ms(남은 자리 0..N-1). CPU(`wrangler tail`): 묶음 도구 전부 **Worker 0~2ms · DO 0~5ms**
 (`remove_slide` 50장 DO 5ms · `copy_slide_style` 4 · `update_elements`·`set_slide_background` 3 · `reorder_slides` 2).
+
+## PPT 라이브러리(클라우드)
+
+오너 요청(2026-12-05): "예전 PPT 가져오기 — 찬송가 등 많이 쓰던 PPT를 PDF든 이미지든 변환해서 불러오고, 라이브러리처럼 관리하고 추가하거나 삭제도".
+설치판 라이브러리는 맥 폴더를 LibreOffice·poppler로 **그때그때** 굽는다. 클라우드에는 폴더도 변환기도 없으므로 **장 그림을 미리 만들어 R2에 둔다**.
+데이터·검색은 `src/library.js`, 도구는 `src/library.tools.js`, 브라우저 올리기는 `client/shared/cloud-library.js`.
+
+**데이터**(교회 DO): `library_items` 한 행 = 항목 하나(제목 · 분류(찬송가·찬양·기타 — 자유) · 태그 · 원래 파일 이름·sha256 · 검색용 글자 ·
+`pages` JSON `[{key, bytes, width, height}]` · 작은 표지 그림 · `created_by/at` · `rev`). 장마다 행을 두지 않는다 — 옛 라이브러리 약 9천 장이
+행 쓰기 9천(+색인)이 되기 때문. 장 그림 키는 일반 미디어와 같은 **내용 주소**(`media/<sha256>.webp` → `/uploads/…`)라 예배에 넣으면 **같은 그림을 그대로 쓴다**(복사 없음).
+같은 원본(`source_sha256` 유일 색인)은 두 번 만들지 않는다(`already: true`).
+
+**검색**: FTS5 **trigram**(3글자 이상 — 부분 문자열, 색인) + 1~2글자 낱말은 `instr()`(한국어는 두 글자 낱말이 많다 · DO `LIKE` 패턴 50바이트 한도를 피한다).
+띄어 쓴 낱말은 AND, 제목·분류·태그·파일 이름·글자를 본다, NFC로 맞춘다(macOS 파일 이름 NFD). 글자 = PDF 글자 층(pdf.js — 크롬이 만든 PDF는 띄어쓰기를
+`\u0001` 글리프로 넣어 공백으로 바꾼다) 또는 사람이 적은 가사. trigram을 못 만드는 SQLite면 전부 `instr`(항목 수천 — 행 읽기 수천).
+
+**보호(핀)**: 라이브러리 그림은 `media.pinned = 1`, `pin_reason = 'library'`(설계 4.5 — 앞으로 생길 미디어 정리가 지우지 않는다).
+항목을 지우면 **다른 항목이 쓰지 않는 그림만** 핀을 푼다(다른 이유의 핀은 그대로). **R2 파일은 지우지 않는다** — 이미 예배에 넣은 장이 같은 주소를 쓴다.
+라이브러리에만 있는 그림은 공개 보기 링크로 열 수 없다(허용 목록 = 그 예배의 장이 쓰는 파일 — 넣으면 열린다).
+
+| 도구 | 역할 | 원격 MCP | 하는 일 |
+|---|---|:-:|---|
+| `search_library` | 검토자 이상 | ○ | 낱말(AND) · 분류 · 둘러보기(비우면 분류·이름순) · `categories`면 분류별 수 |
+| `get_library_item` | 검토자 이상 | ○ | 장 목록(n · `/uploads/…`) · 검색용 글자 — 넣을 장 고르기용 |
+| `add_library_slides` | 자동화·편집자 이상 | ○ | 전부 / `from`~`to` / `pages`[] → 이미지 장(PDF 가져오기와 같은 모양) · `position` · 한 트랜잭션 · `changes` |
+| `prepare_library_upload` | 편집자 이상 | × | `source_sha256`만 주면 이미 있는 항목 · `pages`면 장 그림 올릴 주소(최대 100 · 행 쓰기 0 · 이미 있는 그림은 `already`) |
+| `create_library_item` | 편집자 이상 | × | R2에 정말 있는지(크기까지) 보고 항목 + 핀을 한 트랜잭션 |
+| `update_library_item` | 편집자 이상 | × | 제목·분류·태그·글자 · `base_rev` |
+| `delete_library_item` | 편집자 이상 | × | 항목 + 핀 풀기 · `base_rev` · R2 파일은 그대로 |
+
+MCP로 파일을 올리는 길은 예전처럼 `create_upload` 하나다(라이브러리 올리기 도구는 `remote: false`). 라이브러리 도구 넷(올리기·고치기·지우기)은
+DO가 "changed"를 방송하지 않는다(예배 내용이 아니다 — `church.js`). 공개 보기 링크에는 라이브러리가 없다.
+
+**편집기**: ＋추가 → **📚 PPT 라이브러리**(클라우드에서만 — 설치판의 🔎 라이브러리(맥 폴더)는 그대로). 찾기·분류 칩·표지 그림 격자(더 보기) →
+항목 = 장 그림 격자 · **눌러서 고르기**(아무것도 안 고르면 전부) · 범위(`부터`~`까지`) · "N번 다음에 넣기"(지금 고른 장 다음, 없으면 맨 끝) →
+넣으면 마지막으로 넣은 장을 고른다. 항목 고치기(제목·분류·태그·글자) · 지우기(확인 — "이미 예배에 넣은 장은 그대로"). **＋ 새 항목**: PDF 하나 또는
+이미지 여러 장(이름순 → 한 항목) · 제목은 파일 이름에서 채운다 · PPT는 "PowerPoint에서 PDF로 저장해서"(오너 결정 — 클라우드에 변환기 없음).
+올리기 = 원본 sha256 → 이미 있으면 거기서 끝 → pdf.js가 쪽마다 **1920px WebP(품질 0.85)** + 글자 층 + 표지 480px → 25장씩 주소 받기 → 4개씩 PUT →
+`create_library_item`. 검토자는 보기만(넣기·고치기·올리기 없음), 자동화 봇은 넣기만. 휴대폰은 전체 화면 · 2열, 손가락 기기는 단추 44px · 칩 40px.
+
+실측(로컬 wrangler dev, `x-lyra-rows-*` 머리):
+
+| 동작 | 행 쓰기 | 행 읽기 |
+|---|---:|---:|
+| `prepare_library_upload`(주소만) | 0 | 0~1 |
+| `create_library_item` 2장 · 4장 · 30장 | 8 · 13 · 64(≈ 장당 2 + 항목당 5 — 항목·색인·media 핀) | 장 수 정도 |
+| `add_library_slides` 2장 · 30장 | 9 · 91 | 6 · 33 |
+| `search_library`(낱말) · 둘러보기 + 분류 수 | 0 | 3~4 · 9 |
+
+합성 PDF 1장 = 1920 WebP 14~16KB · 표지 4KB(실제 악보·사진 PPT는 장당 100~300KB쯤 — 옮기기 도구의 dry-run이 실제 값을 낸다).
+
+**스테이징**(무료 플랜, 시험 서비스 토큰을 잠깐 editor로, 합성 1920 WebP 30장 · 장당 약 175KB · 40/40): 만들기 30장 **746ms · 행 쓰기 67** · 같은 원본 다시 = `already`(쓰기 0) ·
+찾기(trigram·2글자·NFD·AND) 58~113ms · 행 읽기 2~4 · 넣기 3장 67ms(쓰기 12) · 30장 77ms(쓰기 91) · 지우기 = 쓰기 33(핀 풀기 31 포함) · 보기 링크 넣은 장 200 / 라이브러리에만 있는 장 404 ·
+원격 MCP 편집자 74 · 자동화 70(라이브러리 3개 — 만들기 없음) · 자동화 고치기·지우기 403. CPU(`wrangler tail`): **Worker 1~6ms** 전부 ·
+DO `create_library_item` 30장 **11ms**(R2 확인 31번 — 25개씩 나란히, 벽시계 686ms) · 2장 3ms · `add_library_slides` 30장 5ms · `prepare_library_upload` 25장 4ms · 찾기 0~1ms ·
+첫 요청(배포 직후 스키마) 17ms. 항목당 300장이면 R2 확인 301번(DO 요청당 하위 요청 1,000 안) — 벽시계 약 4~5초.
+
+```sh
+bun run cloud/test/e2e-library.js   # 58개 — wrangler dev(포트 8791)를 스스로 띄워 API(역할·행 수·중복·trigram/instr/NFD·범위·보기 링크) +
+                                    # 헤드리스 크롬 데스크톱·아이패드 820·휴대폰 390(올리기·찾기·고르기·넣기·고치기·지우기·검토자·봇, 화면 사진)
+```
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
 

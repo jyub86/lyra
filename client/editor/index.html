@@ -39,6 +39,7 @@
         <button id="song-btn" class="menu-item">🎵 찬양 가사에서 찾기 <span class="mi-sub">PPT 모음에서 뽑은 가사</span></button>
         <button id="import-ppt" class="menu-item">🖼 파일에서 가져오기 <span class="mi-sub">PPT · PDF · 이미지</span></button>
         <button id="library-btn" class="menu-item">🔎 PPT 라이브러리에서 찾기</button>
+        <button id="clib-btn" class="menu-item" hidden>📚 PPT 라이브러리 <span class="mi-sub">찬송가 · 찬양 PPT 모음</span></button>
       </div>
     </div>
 
@@ -247,6 +248,74 @@
         <button id="lib-prerender" class="mini" title="검색 결과의 PPT를 미리 이미지로 변환해두면 다음부터 즉시 가져옵니다">⚡ 검색결과 미리 변환</button>
       </div>
       <div id="lib-results" class="lib-results"></div>
+    </div>
+  </div>
+
+  <!-- ===== 📚 PPT 라이브러리(클라우드) =====
+       자주 쓰는 찬송가·찬양 PPT를 장마다 그림으로 두고(R2) 찾아서 예배에 넣는다. 설치판의 🔎 라이브러리(맥 폴더)와 다른 것이다.
+       찾기·보기 = 누구나(검토자 포함) · 예배에 넣기 = 자동화·편집자 이상 · 올리기·고치기·지우기 = 편집자 이상 — 서버가 같은 규칙을 지킨다. -->
+  <div id="clib-modal" class="modal-overlay" hidden>
+    <div class="modal modal-lib" role="dialog" aria-labelledby="clib-title">
+      <div class="modal-head">
+        <button id="clib-back" class="mini" type="button" hidden>← 목록</button>
+        <strong id="clib-title" class="clib-title">📚 PPT 라이브러리</strong>
+        <span id="clib-count" class="muted clib-count"></span>
+        <span class="spacer"></span>
+        <button id="clib-new" class="mini clib-accent" type="button" hidden>＋ 새 항목</button>
+        <button id="clib-close" class="mini" type="button">닫기 ✕</button>
+      </div>
+
+      <!-- 목록 · 찾기 -->
+      <div id="clib-browse" class="clib-view">
+        <input id="clib-query" type="search" placeholder="제목 · 가사 · 태그로 찾기 (예: 509, 은혜 아니면)" autocomplete="off" enterkeyhint="search" />
+        <div id="clib-cats" class="clib-cats" role="group" aria-label="분류"></div>
+        <div id="clib-grid" class="clib-grid"></div>
+        <button id="clib-more" class="mini clib-more" type="button" hidden>더 보기</button>
+      </div>
+
+      <!-- 항목 하나: 장 고르기 · 넣기 · 고치기 -->
+      <div id="clib-item" class="clib-view" hidden>
+        <div id="clib-meta" class="clib-meta muted"></div>
+        <div id="clib-insert" class="clib-insert">
+          <span id="clib-where" class="clib-where muted"></span>
+          <label class="clib-range">장 <input id="clib-from" type="number" min="1" inputmode="numeric" aria-label="첫 장" /> ~
+            <input id="clib-to" type="number" min="1" inputmode="numeric" aria-label="끝 장" /></label>
+          <button id="clib-clear" class="mini" type="button" hidden>고른 장 비우기</button>
+          <button id="clib-add" class="primary-sm" type="button">＋ 예배에 넣기</button>
+        </div>
+        <p id="clib-hint" class="muted ex-note">장을 누르면 그 장만 고릅니다(다시 누르면 빼기). 고른 장이 없으면 위 범위를 넣습니다.</p>
+        <div id="clib-pages" class="clib-pages"></div>
+        <details id="clib-edit" class="clib-edit" hidden>
+          <summary>✏️ 이름 · 분류 · 태그 · 검색용 글자 고치기</summary>
+          <form id="clib-edit-form" class="clib-form" autocomplete="off">
+            <label><span>제목</span><input id="clib-ed-title" required maxlength="200" /></label>
+            <label><span>분류</span><input id="clib-ed-cat" list="clib-cat-list" maxlength="30" /></label>
+            <label><span>태그</span><input id="clib-ed-tags" placeholder="쉼표로 (예: 부활절, 성탄)" /></label>
+            <label class="clib-text"><span>검색용 글자</span><textarea id="clib-ed-text" rows="4"></textarea></label>
+            <div class="clib-form-acts">
+              <button id="clib-delete" class="mini clib-danger" type="button">🗑 라이브러리에서 지우기</button>
+              <span class="spacer"></span>
+              <button id="clib-ed-save" class="primary-sm" type="submit">저장</button>
+            </div>
+          </form>
+        </details>
+      </div>
+
+      <!-- 새 항목 올리기(편집자 이상) -->
+      <div id="clib-upload" class="clib-view" hidden>
+        <p class="muted ex-note">PDF 하나 또는 이미지 여러 장(이름순 = 장 순서)을 항목 하나로 올립니다. 장마다 그림으로 바뀌어 저장되고,
+          PDF의 글자는 검색용으로 함께 저장됩니다. <b>PowerPoint는 [파일 → 다른 이름으로 저장 → PDF]로 저장해서</b> 올리세요.</p>
+        <form id="clib-up-form" class="clib-form" autocomplete="off">
+          <label><span>파일</span><input id="clib-file" type="file" accept="application/pdf,.pdf,image/*" multiple required /></label>
+          <label><span>제목</span><input id="clib-up-title" required maxlength="200" /></label>
+          <label><span>분류</span><input id="clib-up-cat" list="clib-cat-list" maxlength="30" value="찬양" /></label>
+          <label><span>태그</span><input id="clib-up-tags" placeholder="쉼표로 (예: 부활절, 성탄)" /></label>
+          <label class="clib-text"><span>검색용 글자</span><textarea id="clib-up-text" rows="3" placeholder="(선택) 가사 첫 줄 등 — PDF 안의 글자는 저절로 들어갑니다"></textarea></label>
+          <div id="clib-up-msg" class="clib-msg muted" aria-live="polite"></div>
+          <div class="clib-form-acts"><span class="spacer"></span><button id="clib-up-go" class="primary-sm" type="submit">⬆ 올리기</button></div>
+        </form>
+      </div>
+      <datalist id="clib-cat-list"></datalist>
     </div>
   </div>
 

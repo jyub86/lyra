@@ -26,6 +26,7 @@ import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { scanMedia } from "./media-scan.js";
 import { migrateViewLinks, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
 import { MCP_LOG_SQL, createMcpGuard } from "./mcp-guard.js";
+import { migrateLibrary, LIBRARY_TOOL_NAMES } from "./library.js";
 import { signDownload } from "./uploads.js";
 import { teamOrigin } from "./access.js";
 
@@ -69,6 +70,7 @@ export class Church extends DurableObject {
     this.db.exec(UPLOAD_SQL);
     this.db.exec(MCP_LOG_SQL);
     migrateViewLinks(this.db);   // view_links (+ 예전 DO에 include_hidden — 예전 링크는 0 = 숨긴 장 빠짐)
+    migrateLibrary(this.db);     // PPT 라이브러리(library_items + trigram 색인 — 못 만들면 instr 검색)
     await loadTools();
     // loadTools는 격리 공간당 한 번만 시드한다 — 이 객체의 DB에도 확실히(INSERT OR IGNORE라 이미 있으면 쓰지 않는다).
     seedBuiltins(this.db, get);
@@ -76,7 +78,8 @@ export class Church extends DurableObject {
     // 공개 보기 링크 — 내용이 바뀌면(장 숨기기·지우기 포함) 캐시를 비워 다음 요청이 새로 읽는다.
     this.viewer = createViewer({ db: this.db, env: this.env });
     this.events.subscribe("changed", (info) => {
-      if (MEMBER_TOOL_NAMES.has(info?.tool)) return;   // 멤버 관리는 예배 내용이 아니다 — 편집기를 다시 불러오게 하지 않는다
+      // 멤버 관리·라이브러리 올리기/고치기는 예배 내용이 아니다 — 편집기를 다시 불러오게 하지 않는다(보기 링크 캐시도 그대로)
+      if (MEMBER_TOOL_NAMES.has(info?.tool) || LIBRARY_TOOL_NAMES.has(info?.tool)) return;
       this.viewer.invalidate();
       this.broadcast(changedMessage(info));   // 바뀐 예배·장 목록까지(core/lib/changes.js) — 받는 쪽이 그 장만 다시 받는다
     });

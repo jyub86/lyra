@@ -195,6 +195,8 @@ export async function videoFrame(src, { at = null, maxWidth = 1920, quality = 0.
 
 // ---------- 올리기 ----------
 // PUT 한 번(진행률이 필요해 XHR). 응답의 ETag(멀티파트 조각) 또는 relay가 돌려준 JSON {etag}.
+// PPT 라이브러리(cloud-library.js)도 이걸로 장 그림을 올린다.
+export function putBlob(url, body, contentType, onProgress) { return put(url, body, contentType, onProgress); }
 function put(url, body, contentType, onProgress) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();

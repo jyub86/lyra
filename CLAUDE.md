@@ -28,6 +28,26 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.36 (클라우드 PPT 라이브러리)** — 구현 기준(현행). 설계·표 = `cloud/README.md` "PPT 라이브러리(클라우드)". 2026-12-05 오너 요청 "예전 PPT 가져오기 — 변환해서 불러오고 라이브러리처럼 관리·추가·삭제"
+> - 설치판 라이브러리(v4.2 — 맥 폴더 + 그때그때 변환)는 그대로. 클라우드는 **장 그림을 미리 만들어 R2에** 둔다: `cloud/src/library.js`(표·검색·핀) ·
+>   `library.tools.js`(도구 7개, cloud.tools.js가 싣는다 — 설치판 `search_library`와 이름이 같아 **런타임마다 하나만** 실린다) · 브라우저 `client/shared/cloud-library.js`.
+> - **`library_items` 한 행 = 항목**(제목·분류·태그·원본 이름/sha256(유일 — 같은 파일 두 번 안 만든다)·검색 글자·`pages` JSON·표지·rev). **장마다 행을 두지 않는다**
+>   (옛 라이브러리 약 9천 장 = 행 쓰기 9천이 된다). 장 그림 = 일반 미디어와 같은 내용 주소(`/uploads/<sha256>.webp`) → 예배에 넣으면 **같은 주소**(복사 없음).
+> - 검색 = FTS5 **trigram**(3글자+) + 1~2글자는 `instr()`(DO LIKE 50바이트 한도) · 낱말 AND · NFC. PDF 글자 층은 pdf.js(`pageText` — 크롬 PDF의 `\u0001` 공백 글리프 → 공백, 서버 `normText`도).
+> - **핀**: 라이브러리 그림 `media.pinned=1, pin_reason='library'`. 지우기 = 항목 + **다른 항목이 안 쓰는 그림만** 핀 풀기. **R2 파일은 지우지 않는다**(넣은 예배가 같은 주소).
+>   라이브러리에만 있는 그림은 보기 링크로 404(허용 목록 그대로 — 예배에 넣으면 열린다).
+> - 역할: 찾기·보기 = 검토자 이상 · `add_library_slides` = 자동화·편집자 이상(원격 MCP에도) · 올리기(`prepare_library_upload` — 주소만, 행 쓰기 0)·`create/update/delete_library_item`
+>   = **`min_role: "editor"` + `remote: false`**(MCP 올리기는 `create_upload` 하나). 올리기·고치기·지우기는 "changed"를 방송하지 않는다(`LIBRARY_TOOL_NAMES`, church.js).
+>   원격 MCP 수: reviewer **29** · automation **70** · editor/admin **74**.
+> - **편집기 ＋추가 → 📚 PPT 라이브러리**(`#clib-modal`, 클라우드에서만 — `applyCloudUi`): 찾기·분류 칩·표지 격자 → 항목 = 장 격자(탭해서 고르기 · 범위) → "N번 다음에 넣기"(지금 장 + 1) →
+>   넣은 마지막 장 선택. 고치기(`base_rev`)·지우기(확인). ＋새 항목 = PDF 하나 또는 이미지 여러 장(이름순 한 항목) · **PPT는 "PDF로 저장해서"**(오너 결정).
+>   올리기: 원본 sha256 → 이미 있으면 끝 → pdf.js **1920 WebP q0.85** + 글자 + 표지 480 → 25장씩 주소 → 4개씩 PUT → `create_library_item`(R2 크기 확인 + 핀, 한 트랜잭션).
+>   검토자 = 보기만, 봇 = 넣기만. 휴대폰 전체 화면 2열 · 손가락 기기 44px/칩 40px. `state.readonly`(새 필드)는 `applyCloudUi`가 whoami로 채운다.
+> - 행(로컬 실측): 만들기 ≈ 장당 2 + 항목당 5(30장 = 64) · 넣기 30장 = 91 · 찾기 읽기 3~4 · 주소 받기 0.
+> - 시험: `bun run test` **266개**(`cloud/test/library.test.js` 19 — 역할·노출은 `_library-probe.js` 따로 띄운 프로세스), `cloud/test/e2e-library.js` **58개**
+>   (wrangler dev 8791 스스로 · 합성 3쪽 PDF(크롬 printToPDF) · 데스크톱/아이패드 820/휴대폰 390 화면 사진 · 검토자·봇 · 보기 링크 404/200).
+>   `e2e-mcp.js`의 보기 링크 확인은 v4.32 기본값(숨긴 장 포함)에 맞춰 `include_hidden:false`로 고쳤다.
+
 > ⚠️ **v4.35 (클라우드 편집기 계정 메뉴 · 로그아웃)** — 구현 기준(현행). 2026-12-05 오너 보고 "로그인한 뒤 로그아웃할 방법이 없다"
 > - 상단바 맨 오른쪽(▶ 발표 옆) **계정 동그라미**(이메일 첫 글자, 봇은 🤖) → 패널: 이메일 · 역할(관리자·편집자·검토자·자동화) · **↪ 로그아웃**.
 >   **클라우드에서만**(`applyCloudUi` → `showAccount(whoami)`, 기본 `hidden`). 발표 화면·공개 보기 링크에는 없다. 서비스 토큰(봇)은 로그아웃 단추 대신 안내.

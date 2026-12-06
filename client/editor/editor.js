@@ -4154,6 +4154,280 @@ async function importFromLibrary(r) {
   } catch (e) { hideBusy(); alert("가져오기 실패: " + e.message); }
 }
 
+// ===== 📚 PPT 라이브러리(클라우드) =====
+// 자주 쓰는 찬송가·찬양 PPT를 장마다 그림으로 둔 목록(서버 cloud/src/library.js). 찾기·보기 = 누구나, 예배에 넣기 = 자동화·편집자 이상,
+// 올리기·고치기·지우기 = 편집자 이상 — 서버가 같은 규칙을 지키므로 화면은 단추를 감출 뿐이다. 그림은 복사하지 않고 같은 /uploads 주소를 쓴다.
+const clib = { query: "", category: "", items: [], offset: 0, hasMore: false, item: null, picks: [], cats: [], seq: 0, timer: null };
+const clibCanEdit = () => state.cloud && ["editor", "admin"].includes(state.role) && !state.readonly;
+const clibCanInsert = () => state.cloud && ["automation", "editor", "admin"].includes(state.role) && !state.readonly;
+const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+
+function clibShow(view) {
+  for (const v of ["browse", "item", "upload"]) $(`clib-${v}`).hidden = v !== view;
+  $("clib-back").hidden = view === "browse";
+  $("clib-new").hidden = view !== "browse" || !clibCanEdit();
+  $("clib-count").hidden = view !== "browse";
+  if (view === "browse") $("clib-title").textContent = "📚 PPT 라이브러리";
+  if (view === "upload") $("clib-title").textContent = "＋ 라이브러리에 새 항목";
+}
+async function openCloudLibrary() {
+  $("clib-modal").hidden = false;
+  clibShow("browse");
+  await clibSearch();
+  if (!document.body.classList.contains("touch")) $("clib-query").focus();
+}
+function closeCloudLibrary() { $("clib-modal").hidden = true; }
+
+async function clibSearch({ more = false } = {}) {
+  const seq = ++clib.seq;
+  if (!more) clib.offset = 0;
+  const grid = $("clib-grid");
+  if (!more && !clib.items.length) grid.replaceChildren(elx("div", "clib-empty", "불러오는 중…"));
+  try {
+    const r = await callTool("search_library", { query: clib.query, category: clib.category || undefined, limit: 30, offset: clib.offset, categories: !more });
+    if (seq !== clib.seq) return;   // 그사이 다른 검색이 나갔다
+    clib.items = more ? [...clib.items, ...r.items] : r.items;
+    clib.hasMore = r.has_more;
+    clib.offset = r.next_offset ?? clib.offset;
+    if (r.categories) { clib.cats = r.categories; renderClibCats(); }
+    renderClibGrid();
+  } catch (e) {
+    if (seq !== clib.seq) return;
+    grid.replaceChildren(elx("div", "clib-empty", "목록을 못 불러왔습니다: " + e.message));
+  }
+}
+function renderClibCats() {
+  const box = $("clib-cats");
+  const total = clib.cats.reduce((n, c) => n + c.count, 0);
+  $("clib-count").textContent = `${total}개`;
+  const chip = (value, label, n) => {
+    const b = elx("button", "clib-chip" + (clib.category === value ? " on" : ""));
+    b.type = "button";
+    b.append(label);
+    if (n != null) b.append(elx("span", "n", String(n)));
+    b.setAttribute("aria-pressed", String(clib.category === value));
+    b.onclick = () => { clib.category = clib.category === value ? "" : value; renderClibCats(); clibSearch(); };
+    return b;
+  };
+  box.replaceChildren(chip("", "전체", total), ...clib.cats.map((c) => chip(c.category, c.category, c.count)));
+  const dl = $("clib-cat-list");
+  dl.replaceChildren(...clib.cats.map((c) => { const o = document.createElement("option"); o.value = c.category; return o; }));
+}
+function renderClibGrid() {
+  const grid = $("clib-grid");
+  grid.replaceChildren();
+  if (!clib.items.length) {
+    const none = clib.query || clib.category
+      ? "찾는 항목이 없습니다. 다른 낱말로 찾아 보세요(띄어 쓴 낱말은 모두 들어 있어야 합니다)."
+      : clibCanEdit() ? "아직 라이브러리가 비어 있습니다. 오른쪽 위 ＋ 새 항목으로 PDF나 이미지를 올리세요." : "아직 라이브러리가 비어 있습니다.";
+    grid.append(elx("div", "clib-empty", none));
+  }
+  for (const it of clib.items) {
+    const card = elx("button", "clib-card");
+    card.type = "button";
+    card.dataset.id = it.id;
+    const img = document.createElement("img");
+    img.className = "clib-cover"; img.loading = "lazy"; img.decoding = "async"; img.alt = "";
+    if (it.cover_url) img.src = it.cover_url;
+    card.append(img, elx("div", "t", it.title), elx("div", "m", `${it.category} · ${it.page_count}장`));
+    if (it.snippet) card.append(elx("div", "s", it.snippet));
+    card.title = it.title;
+    card.onclick = () => openClibItem(it.id);
+    grid.append(card);
+  }
+  $("clib-more").hidden = !clib.hasMore;
+}
+
+async function openClibItem(id) {
+  try {
+    const { item } = await callTool("get_library_item", { item_id: id });
+    clib.item = item;
+    clib.picks = [];
+    clibShow("item");
+    renderClibItem();
+    $("clib-item").scrollTop = 0;
+  } catch (e) { toast("열지 못했습니다: " + e.message); }
+}
+function renderClibItem() {
+  const it = clib.item;
+  $("clib-title").textContent = it.title;
+  $("clib-title").title = it.title;
+  const meta = $("clib-meta");
+  meta.replaceChildren(elx("span", "", `${it.category} · ${it.page_count}장 · ${fmtBytes(it.bytes || 0)}`));
+  for (const t of it.tags || []) meta.append(elx("span", "clib-tag", t));
+  if (it.source_name) meta.append(elx("span", "", `원본: ${it.source_name}`));
+  // 넣기(자동화·편집자 이상, 예배가 열려 있을 때)
+  const canIns = clibCanInsert() && !!state.serviceId;
+  $("clib-insert").classList.toggle("off", !canIns);
+  $("clib-hint").hidden = !canIns;
+  $("clib-from").max = $("clib-to").max = it.page_count;
+  $("clib-from").value = 1; $("clib-to").value = it.page_count;
+  updateClibWhere();
+  // 장 그림(눌러서 고르기)
+  const box = $("clib-pages");
+  box.replaceChildren();
+  for (const p of it.pages) {
+    const b = elx("button", "clib-page");
+    b.type = "button";
+    b.dataset.n = p.n;
+    const img = document.createElement("img");
+    img.loading = "lazy"; img.decoding = "async"; img.alt = `${p.n}장`; img.src = p.url;
+    b.append(img, elx("span", "no", String(p.n)));
+    if (canIns) b.onclick = () => toggleClibPick(p.n);
+    else b.disabled = true;
+    box.append(b);
+  }
+  syncClibPicks();
+  // 고치기 · 지우기(편집자 이상)
+  const ed = $("clib-edit");
+  ed.hidden = !clibCanEdit();
+  ed.open = false;
+  $("clib-ed-title").value = it.title;
+  $("clib-ed-cat").value = it.category;
+  $("clib-ed-tags").value = (it.tags || []).join(", ");
+  $("clib-ed-text").value = it.text || "";
+}
+// 어디에 들어가나 — 지금 고른 장 다음(없으면 맨 끝). 넣기 바로 전에 다시 계산한다(그사이 남이 장을 더했을 수 있다).
+function clibPosition() {
+  const idx = slides().findIndex((s) => s.id === state.selected);
+  return idx >= 0 ? idx + 1 : undefined;
+}
+function updateClibWhere() {
+  const w = $("clib-where");
+  if (!clibCanInsert()) { w.textContent = state.cloud && state.role === "reviewer" ? "검토자는 보기만 할 수 있습니다." : state.readonly ? "읽기 전용입니다 — 넣을 수 없습니다." : ""; return; }
+  if (!state.serviceId) { w.textContent = "예배를 먼저 고르면 넣을 수 있습니다."; return; }
+  const pos = clibPosition();
+  w.textContent = pos ? `「${state.service?.title || "이 예배"}」의 ${pos}번째 장 다음에 넣습니다.` : `「${state.service?.title || "이 예배"}」 맨 끝에 넣습니다.`;
+}
+function toggleClibPick(n) {
+  const i = clib.picks.indexOf(n);
+  if (i >= 0) clib.picks.splice(i, 1); else clib.picks.push(n);
+  clib.picks.sort((a, b) => a - b);
+  syncClibPicks();
+}
+function syncClibPicks() {
+  const picks = new Set(clib.picks);
+  const from = Number($("clib-from").value), to = Number($("clib-to").value);
+  for (const b of $("clib-pages").children) {
+    const n = Number(b.dataset.n);
+    b.classList.toggle("on", picks.has(n));
+    b.classList.toggle("out", picks.size ? !picks.has(n) : (n < from || n > to));
+    b.setAttribute("aria-pressed", String(picks.has(n)));
+  }
+  const k = clib.picks.length;
+  $("clib-from").disabled = $("clib-to").disabled = k > 0;
+  $("clib-clear").hidden = k === 0;
+  const range = clibRange();
+  $("clib-add").textContent = k ? `＋ 고른 ${k}장 넣기` : range ? `＋ ${range.to - range.from + 1}장 넣기` : "＋ 예배에 넣기";
+  $("clib-add").disabled = !k && !range;
+}
+function clibRange() {
+  const n = clib.item?.page_count || 0;
+  const from = Number($("clib-from").value), to = Number($("clib-to").value);
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to > n || from > to) return null;
+  return { from, to };
+}
+async function clibInsert() {
+  if (!clib.item || !state.serviceId) return;
+  const args = { service_id: state.serviceId, item_id: clib.item.id, position: clibPosition() };
+  if (clib.picks.length) args.pages = [...clib.picks];
+  else {
+    const r = clibRange();
+    if (!r) { toast(`장 범위를 확인하세요(1~${clib.item.page_count})`); return; }
+    if (r.from !== 1 || r.to !== clib.item.page_count) Object.assign(args, r);
+  }
+  const btn = $("clib-add");
+  btn.disabled = true;
+  try {
+    const res = await callTool("add_library_slides", args);
+    await refresh();
+    if (res.slide_ids?.length) { setSingleSelection(res.slide_ids[res.slide_ids.length - 1]); render(); }
+    closeCloudLibrary();
+    toast(`📚 「${res.title}」 ${res.slide_ids.length}장을 넣었습니다`);
+  } catch (e) { alert("넣지 못했습니다: " + e.message); }
+  finally { btn.disabled = false; }
+}
+async function clibSaveEdit(e) {
+  e.preventDefault();
+  const it = clib.item;
+  if (!it) return;
+  const btn = $("clib-ed-save");
+  btn.disabled = true;
+  try {
+    const r = await callTool("update_library_item", {
+      item_id: it.id, base_rev: it.rev,
+      title: $("clib-ed-title").value, category: $("clib-ed-cat").value,
+      tags: $("clib-ed-tags").value.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+      text: $("clib-ed-text").value,
+    });
+    clib.item = r.item;
+    renderClibItem();
+    toast(r.changed ? "저장했습니다" : "바뀐 것이 없습니다");
+    clibSearch();   // 목록의 이름·분류 수
+  } catch (err) {
+    if (err.code === "CONFLICT") { alert("다른 사람이 먼저 고쳤습니다 — 최신 내용으로 다시 엽니다."); openClibItem(it.id); }
+    else alert("저장하지 못했습니다: " + err.message);
+  } finally { btn.disabled = false; }
+}
+async function clibDelete() {
+  const it = clib.item;
+  if (!it) return;
+  if (!confirm(`「${it.title}」(${it.page_count}장)을 라이브러리에서 지울까요?\n\n이미 예배에 넣은 장은 그대로 남습니다. 지운 항목은 되살릴 수 없습니다(다시 올리면 됩니다).`)) return;
+  try {
+    await callTool("delete_library_item", { item_id: it.id, base_rev: it.rev });
+    clib.item = null;
+    clibShow("browse");
+    toast(`「${it.title}」을 지웠습니다`);
+    await clibSearch();
+  } catch (err) {
+    if (err.code === "CONFLICT") { alert("다른 사람이 먼저 고쳤습니다 — 최신 내용을 확인한 뒤 다시 지우세요."); openClibItem(it.id); }
+    else alert("지우지 못했습니다: " + err.message);
+  }
+}
+
+// 새 항목 — 브라우저가 PDF를 장마다 그림으로 그려 R2에 바로 올리고(client/shared/cloud-library.js) 항목 하나를 만든다.
+function openClibUpload() {
+  clibShow("upload");
+  $("clib-up-form").reset();
+  if (clib.category) $("clib-up-cat").value = clib.category;
+  const m = $("clib-up-msg"); m.textContent = ""; m.classList.remove("err");
+}
+async function clibPickedFiles() {
+  const files = [...$("clib-file").files];
+  const lib = await import("/shared/cloud-library.js");
+  const why = files.length ? lib.checkFiles(files) : null;
+  const m = $("clib-up-msg");
+  m.textContent = why || (files.length ? `${files.length === 1 ? files[0].name : `${files.length}개 파일 (이름순 = 장 순서)`} · ${fmtBytes(files.reduce((n, f) => n + f.size, 0))}` : "");
+  m.classList.toggle("err", !!why);
+  if (!why && files.length && !$("clib-up-title").value.trim()) $("clib-up-title").value = lib.titleFromName(files[0].name);
+}
+async function clibUpload(e) {
+  e.preventDefault();
+  const files = [...$("clib-file").files];
+  const lib = await import("/shared/cloud-library.js");
+  const m = $("clib-up-msg");
+  const why = lib.checkFiles(files);
+  if (why) { m.textContent = why; m.classList.add("err"); return; }
+  const title = $("clib-up-title").value.trim();
+  if (!title) { $("clib-up-title").focus(); return; }
+  showBusy("라이브러리에 올리는 중…", files[0].name);
+  try {
+    const r = await lib.addToLibrary(files, {
+      title, category: $("clib-up-cat").value.trim() || "기타",
+      tags: $("clib-up-tags").value.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+      text: $("clib-up-text").value,
+    }, callTool, { onStep: (t) => setBusySub(t) });
+    hideBusy();
+    toast(r.already ? `이미 라이브러리에 있는 파일입니다 — 「${r.item.title}」` : `📚 「${r.item.title}」 ${r.item.page_count}장을 올렸습니다`);
+    clibSearch();
+    await openClibItem(r.item.id);
+  } catch (err) {
+    hideBusy();
+    m.textContent = "올리지 못했습니다: " + err.message;
+    m.classList.add("err");
+  }
+}
+
 function msg(id, text, err) { const el = $(id); if (!el) return; el.textContent = text; el.className = "msg" + (err ? " err" : ""); }
 
 // ---------- wire ----------
@@ -4220,7 +4494,7 @@ document.addEventListener("keydown", (e) => {
   closeMenus();
   // 열려 있는 모달도 Esc로 닫는다(추가·템플릿·사운드·성구·라이브러리).
   for (const [id, close] of [["add-modal", closeAddSlide], ["tpl-modal", closeTemplates],
-    ["sound-modal", closeSound], ["bibleref-modal", closeBibleRef], ["library-modal", closeLibrary],
+    ["sound-modal", closeSound], ["bibleref-modal", closeBibleRef], ["library-modal", closeLibrary], ["clib-modal", closeCloudLibrary],
     ["bg-modal", closeBgPicker], ["song-modal", closeSongs], ["export-modal", closeExport], ["viewlink-modal", closeViewLinks], ["members-modal", closeMembers],
     ["diag-modal", closeDiag]]) {
     if (!$(id)?.hidden) { close(); break; }
@@ -4648,11 +4922,15 @@ async function submitAddMember(e) {
 function applyCloudUi(w = {}) {
   state.cloud = true;
   state.role = w.role || null;
+  state.readonly = !!w.readonly;
   document.body.classList.add("cloud");
   // 설치판 전용 + 클라우드에 없는 것(내보내기·.lyra 가져오기 — 오너 결정: 예배 파일은 설치판에서만).
   // "파일" 칸은 내보내기·가져오기·☁ 받기(설치판 전용)뿐이라 이름표까지 감춘다.
   for (const id of ["library-btn", "diag-btn", "export-btn", "import-btn", "menu-file-label"]) { const b = $(id); if (b) b.hidden = true; }
   // 보기 링크는 편집자·관리자만(서버도 같은 규칙 — create_view_link min_role editor). 읽기 전용(옮기기 전)이면 만들 수 없으니 감춘다.
+  // 📚 PPT 라이브러리(클라우드 — R2에 둔 장 그림). 찾기·보기는 누구나라 늘 보인다(넣기·올리기는 안에서 역할로 가른다).
+  const cl = $("clib-btn");
+  if (cl) cl.hidden = false;
   const vl = $("viewlink-btn");
   if (vl) vl.hidden = !["editor", "admin"].includes(state.role) || !!w.readonly;
   // 멤버 관리는 관리자만(서버도 같은 규칙 — 도구 min_role admin · 원격 MCP에는 없다). 읽기 전용이면 고칠 수 없으니 감춘다.
@@ -4912,6 +5190,24 @@ function init() {
   $("lib-pre-cancel").onclick = cancelPrerenderDir;
   $("lib-pre-dir").addEventListener("keydown", (e) => { if (e.key === "Enter") scanPrerenderDir(); });
   $("library-modal").addEventListener("pointerdown", (e) => { if (e.target === $("library-modal")) closeLibrary(); });
+  // 📚 PPT 라이브러리(클라우드)
+  $("clib-btn").onclick = openCloudLibrary;
+  $("clib-close").onclick = closeCloudLibrary;
+  $("clib-back").onclick = () => { clibShow("browse"); renderClibGrid(); };
+  $("clib-new").onclick = openClibUpload;
+  $("clib-more").onclick = () => clibSearch({ more: true });
+  $("clib-query").addEventListener("input", () => {
+    clearTimeout(clib.timer);
+    clib.timer = setTimeout(() => { clib.query = $("clib-query").value.trim(); clibSearch(); }, 250);
+  });
+  for (const id of ["clib-from", "clib-to"]) $(id).addEventListener("input", syncClibPicks);
+  $("clib-clear").onclick = () => { clib.picks = []; syncClibPicks(); };
+  $("clib-add").onclick = clibInsert;
+  $("clib-edit-form").addEventListener("submit", clibSaveEdit);
+  $("clib-delete").onclick = clibDelete;
+  $("clib-file").addEventListener("change", clibPickedFiles);
+  $("clib-up-form").addEventListener("submit", clibUpload);
+  $("clib-modal").addEventListener("pointerdown", (e) => { if (e.target === $("clib-modal")) closeCloudLibrary(); });
   // 사운드 트랙 모달
   $("sound-btn").onclick = openSound;
   $("sound-close").onclick = closeSound;

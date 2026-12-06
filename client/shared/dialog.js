@@ -46,6 +46,10 @@ function el(tag, cls, text) {
 }
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const visible = (n) => !!n && n.isConnected && !n.closest("[hidden]") && n.getClientRects().length > 0;
+// 사파리(맥·아이패드)는 단추를 눌러도 그 단추에 포커스를 주지 않는다(activeElement = body) → 창을 닫은 뒤
+// 포커스를 돌려줄 자리로 "방금 누른 단추"를 기억해 둔다(WebKit 실측).
+let lastPress = null;
+document.addEventListener("pointerdown", (e) => { lastPress = { el: e.target?.closest?.(FOCUSABLE) || null, at: Date.now() }; }, true);
 
 // 순서대로 하나씩 — 앞 창이 닫혀야 다음 창이 뜬다.
 function enqueue(spec) {
@@ -58,7 +62,8 @@ function open(spec) {
   ensureCss();
   return new Promise((resolve) => {
     const id = `ld${++seq}`;
-    const trigger = document.activeElement;
+    let trigger = document.activeElement;
+    if ((!trigger || trigger === document.body) && lastPress?.el && Date.now() - lastPress.at < 5000 && !lastPress.el.closest("dialog.lyra-dialog")) trigger = lastPress.el;
     const dlg = el("dialog", `lyra-dialog${spec.danger ? " danger" : ""}`);
     dlg.dataset.kind = spec.kind;
     dlg.setAttribute("role", spec.fields?.length ? "dialog" : "alertdialog");
@@ -164,11 +169,13 @@ function open(spec) {
       if (e.type === "keydown") {
         if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); finish(spec.dismissValue); }
         else if (e.key === "Tab") {
+          // 창 안 칸·단추를 직접 돈다 — 사파리는 기본 설정에서 Tab이 단추를 건너뛰어 포커스가 창 밖(body)으로 나갔다(WebKit 실측)
+          e.preventDefault();
           const list = [...dlg.querySelectorAll(FOCUSABLE)].filter(visible);
           if (list.length) {
             const i = list.indexOf(document.activeElement);
-            if (e.shiftKey && (i <= 0)) { e.preventDefault(); list[list.length - 1].focus(); }
-            else if (!e.shiftKey && (i === list.length - 1 || i < 0)) { e.preventDefault(); list[0].focus(); }
+            const n = e.shiftKey ? (i <= 0 ? list.length - 1 : i - 1) : (i < 0 || i === list.length - 1 ? 0 : i + 1);
+            list[n].focus();
           }
         }
       }

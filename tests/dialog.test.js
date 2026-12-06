@@ -224,6 +224,27 @@ describe.skipIf(!CHROME)("앱 안 확인창 — 헤드리스 크롬", () => {
     expect(await focused()).toBe("trigger");
   }, 20000);
 
+  test("사파리처럼 눌러도 단추에 포커스가 안 가도 닫으면 그 단추로 돌아온다 · Tab은 입력칸과 단추를 다 돈다(WebKit 실측)", async () => {
+    await fresh();
+    // 사파리(맥·아이패드)는 단추를 눌러도 포커스를 주지 않는다 — mousedown 기본 동작을 막아 같은 상태를 만든다(activeElement = body)
+    await ev(`(() => { const t = document.getElementById("trigger"); t.addEventListener("mousedown", (e) => e.preventDefault());
+      t.onclick = () => { window.__p = ui.confirm({ title: "확인" }).then((v) => { window.__res = { v }; }); }; document.activeElement?.blur(); window.__res = undefined; return true })()`);
+    await click("#trigger");
+    await sleep(80);
+    expect(await ev(`!!document.querySelector("dialog.lyra-dialog[open]")`)).toBe(true);
+    await key("Escape");
+    expect(await result()).toBe(false);
+    expect(await focused()).toBe("trigger");
+    // 입력창: Tab = 입력칸 → [취소] → [확인] → 입력칸(브라우저 기본 Tab 순서에 맡기지 않는다 — 사파리는 단추를 건너뛰어 창 밖으로 나갔다)
+    await open(`ui.prompt({ title: "이름", value: "abc" })`);
+    const seen = [];
+    for (let i = 0; i < 4; i++) { seen.push(await focused()); await key("Tab"); }
+    expect(seen[0]).toMatch(/^ld\d+-f0$/);
+    expect(seen.slice(1)).toEqual(["cancel", "ok", seen[0]]);
+    await key("Escape");
+    expect(await result()).toBe(null);
+  }, 20000);
+
   test("창이 떠 있는 동안 키·포인터가 창 밖(편집기 단축키·메뉴 닫기)으로 새지 않는다 · 바깥(어두운 곳)을 누르면 취소", async () => {
     await fresh();
     await open(`ui.confirm({ title: "지울까요?", danger: true })`);

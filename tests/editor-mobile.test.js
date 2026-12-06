@@ -55,8 +55,9 @@ describe("편집기 손가락 기기 후속(v4.33)", () => {
   test("순서·타일의 ✕는 확인창 뒤에만 지운다(바로 removeSlide를 부르지 않는다)", () => {
     expect(js).not.toMatch(/"✕"[^\n]*onclick[^\n]*removeSlide\(/);
     expect(js).not.toMatch(/del\.onclick\s*=\s*\([^)]*\)\s*=>\s*\{?\s*[^}]*removeSlide\(/);
-    expect(fnBody("askRemove")).toMatch(/confirm\(/);
-    expect(fnBody("confirmRemove")).toMatch(/askRemove\(id\)\s*\?\s*removeSlide\(id\)/);
+    expect(fnBody("askRemove")).toMatch(/ui\.confirm\(/);   // 앱 안 확인창(client/shared/dialog.js) — 브라우저 confirm()은 발표 창 전체 화면을 끈다
+    expect(fnBody("askRemove")).toMatch(/danger: true/);
+    expect(fnBody("confirmRemove")).toMatch(/\(await askRemove\(id\)\)\s*\?\s*removeSlide\(id\)/);
     expect((js.match(/confirmRemove\(s\.id\)/g) || []).length).toBeGreaterThanOrEqual(2);   // 리스트 ✕ · 타일 ✕
   });
 
@@ -68,7 +69,7 @@ describe("편집기 손가락 기기 후속(v4.33)", () => {
     const wire = fnBody("wireSelectMode");
     expect(wire).toMatch(/setHidden\(ids, hide\)/);
     expect(wire).toMatch(/removeSlides\(ids\)/);
-    expect(wire).toMatch(/confirm\(/);
+    expect(wire).toMatch(/await \(ids\.length === 1 \? askRemove\(ids\[0\]\) : askRemoveMany\(ids\.length\)\)/);   // 지우기 전 확인(앱 안 창)
   });
 
   test("☑ 선택 중 비어 있는 선택에 보던 장을 몰래 되돌리지 않는다(남의 변경·다시 읽기 때도)", () => {

@@ -9,6 +9,9 @@ import { matchKeys, keyLabel, patchElements, copyStyleElements } from "/shared/e
 import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
 // 계정 메뉴(클라우드) — 로그아웃 주소·확인 문장(순수 함수, 시험 tests/account.test.js)
 import { ROLE_KO, logoutUrl, accountBadge, logoutQuestion } from "/shared/account.js";
+// 앱 안 확인창·알림·입력창·토스트 — 브라우저 기본 confirm/alert/prompt는 쓰지 않는다(tests/dialog.test.js가 지킨다).
+// 크롬·엣지는 기본 대화상자를 띄우면 ▶ 발표로 연 발표 창의 전체 화면을 꺼 버린다(예배 중 프로젝터에 창틀이 나온다).
+import { ui, isDialogOpen } from "/shared/dialog.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -153,14 +156,10 @@ function fillFontSelect(sel, current) {
   sel.value = current ?? "";
 }
 
-// 잠깐 뜨는 알림(복사/붙여넣기 등 피드백).
-let toastT = null;
-function toast(text) {
-  let t = document.getElementById("toast");
-  if (!t) { t = document.createElement("div"); t.id = "toast"; t.className = "toast"; document.body.appendChild(t); }
-  t.textContent = text; t.classList.add("show");
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 1400);
-}
+// 잠깐 뜨는 알림(복사/붙여넣기 등 피드백) — 막지 않는다.
+function toast(text) { ui.toast(text); }
+// 실패 알림 — 예전엔 브라우저 알림창이었다. 6초 + ✕로 읽을 시간을 주되 아무것도 막지 않는다.
+function failed(what, e) { ui.toast(`${what}: ${e?.message || e}`, { kind: "error" }); }
 
 function setSingleSelection(id) {
   state.selected = id;
@@ -685,16 +684,27 @@ function serviceName(id) {
   return s ? `${s.date} ${s.worship_part} · ${s.title}` : "다른 예배";
 }
 // 다른 예배가 지금 발표 화면에 나가고 있으면 먼저 묻는다(예배 중 실수로 바꾸지 않게).
-function confirmSwitchPresentation() {
-  if (!present.live || !present.service_id || present.service_id === state.serviceId) return true;
-  return confirm(`지금 발표 화면에는 다른 예배(${serviceName(present.service_id)})가 나가고 있습니다.\n\n` +
-    "발표를 이 예배로 바꿀까요? 발표 화면이 이 예배로 넘어갑니다.");
+const switchingPresentation = () => !!(present.live && present.service_id && present.service_id !== state.serviceId);
+function switchQuestion(href) {
+  return {
+    title: "발표를 이 예배로 바꿀까요?",
+    message: `지금 발표 화면에는 다른 예배(${serviceName(present.service_id)})가 나가고 있습니다.\n` +
+      "바꾸면 발표 화면이 바로 이 예배의 첫 장으로 넘어갑니다.",
+    confirmText: "이 예배로 발표", cancelText: "그대로 두기", danger: true, href,
+  };
+}
+async function confirmSwitchPresentation() {
+  if (!switchingPresentation()) return true;
+  return ui.confirm(switchQuestion());
 }
 function wirePresentButton() {
   const a = $("open-presenter");
   a.onclick = (e) => {
     a.href = presenterUrl(state.serviceId);   // 링크를 연 직후에 쓰인다(기본 동작은 핸들러 뒤)
-    if (!confirmSwitchPresentation()) e.preventDefault();
+    if (!switchingPresentation()) return;    // 묻을 것 없음 → 링크 그대로(새 창)
+    // 물어야 하면 링크는 멈추고, 확인 단추가 같은 주소의 링크가 된다(그 단추를 누른 동작으로 새 창이 열린다 — 팝업 차단 없음).
+    e.preventDefault();
+    ui.confirm(switchQuestion(a.href));
   };
 }
 
@@ -951,10 +961,10 @@ function wireSelectMode() {
     setHidden(ids, hide);
     toast(hide ? `${ids.length}개 숨김(발표에서 건너뜀)` : `${ids.length}개 다시 보임`);
   };
-  $("select-del").onclick = () => {
+  $("select-del").onclick = async () => {
     const ids = pickedIds();
     if (!ids.length) return;
-    if (ids.length === 1 ? !askRemove(ids[0]) : !confirm(`${ids.length}개 슬라이드를 지울까요?\n지운 뒤에도 실행 취소(↶)로 되살릴 수 있습니다.`)) return;
+    if (!(await (ids.length === 1 ? askRemove(ids[0]) : askRemoveMany(ids.length)))) return;
     state.anchor = null;
     const job = removeSlides(ids);
     setSelectMode(false);   // 지운 자리의 다음 장 하나만 고른 채로 끝낸다
@@ -962,13 +972,25 @@ function wireSelectMode() {
   };
 }
 // 순서·타일의 ✕ — 한 번 탭으로 바로 지워지던 것을 확인 후에만. 손가락 기기에선 ▲▼ 바로 옆이라 잘못 누르기 쉬웠다.
-function askRemove(id) {
+async function askRemove(id) {
   const i = slides().findIndex((s) => s.id === id);
   if (i < 0) return false;
   const label = String(slideLabel(slides()[i]) || "").slice(0, 40);
-  return confirm(`${i + 1}번 슬라이드${label ? ` “${label}”` : ""}을(를) 지울까요?\n지운 뒤에도 실행 취소(↶)로 되살릴 수 있습니다.`);
+  return ui.confirm({
+    title: `${i + 1}번 슬라이드${label ? ` “${label}”` : ""}을(를) 지울까요?`,
+    message: "이 장 1개를 지웁니다. 지운 뒤에도 실행 취소(↶)로 되살릴 수 있습니다.",
+    confirmText: "지우기", danger: true,
+  });
 }
-function confirmRemove(id) { return askRemove(id) ? removeSlide(id) : Promise.resolve(); }
+// 여러 장 지우기 확인(☑ 선택 · Delete 키 · 🗑) — 같은 문장
+function askRemoveMany(n) {
+  return ui.confirm({
+    title: `${n}개 슬라이드를 지울까요?`,
+    message: `이 장 ${n}개를 지웁니다. 지운 뒤에도 실행 취소(↶)로 되살릴 수 있습니다.`,
+    confirmText: `${n}장 지우기`, danger: true,
+  });
+}
+async function confirmRemove(id) { return (await askRemove(id)) ? removeSlide(id) : undefined; }
 
 function renderPreview() {
   const slide = selectedSlide();
@@ -1187,7 +1209,7 @@ function isTypingTarget() {
 
 // 모달(추가·템플릿·사운드·성구·라이브러리)이 열려 있는지 — 전역 단축키 가드용.
 function anyModalOpen() {
-  return !!document.querySelector(".modal-overlay:not([hidden])");
+  return isDialogOpen() || !!document.querySelector(".modal-overlay:not([hidden])");
 }
 
 // ----- 인라인 편집용 플로팅 서식 바 (드래그로 글자 선택 → 색/굵기 적용) -----
@@ -1763,7 +1785,11 @@ function renderBatchEl(body) {
       const preview = (el.text || "").slice(0, 20);
       // 세는 단위는 **이 요소가 실제로 있는 장**(n)이어야 한다. 대상 id 수(= 나머지 전부)를
       // 쓰면 "85장을 바꿉니다"라고 겁을 주고 실제로는 24장만 바뀐다(실측으로 걸림).
-      if (!confirm(`이 요소가 있는 ${n}장의 "${keyLabel(key)}" 글자를 모두\n\n“${preview}”\n\n로 바꿉니다. 장마다 다르던 글은 사라집니다. 계속할까요?`)) return;
+      if (!(await ui.confirm({
+        title: `${n}장의 글자를 모두 바꿀까요?`,
+        message: `이 요소가 있는 ${n}장의 "${keyLabel(key)}" 글자를 모두\n“${preview}”\n로 바꿉니다. 장마다 다르던 글은 사라집니다(실행 취소로 되돌릴 수 있습니다).`,
+        confirmText: `${n}장 바꾸기`, danger: true,
+      }))) return;
       const patch = { text: el.text, html: el.html ?? null };
       const hit = ids.filter((id) => { const s = slideById(id); const r = s && patchElements(s.elements || [], key, patch); if (r?.hits) s.elements = r.elements; return !!r?.hits; });
       sendWrite("글자 맞추기", async () => {
@@ -1779,7 +1805,11 @@ function renderBatchEl(body) {
   const del = elx("button", "mini danger", `${n}장에서 삭제`);
   del.title = "이 요소를 같은 역할끼리 찾아 한 번에 지운다";
   del.onclick = async () => {
-    if (!confirm(`"${keyLabel(key)}" 요소를 ${n}장에서 지웁니다. 계속할까요?`)) return;
+    if (!(await ui.confirm({
+      title: `"${keyLabel(key)}" 요소를 ${n}장에서 지울까요?`,
+      message: `같은 역할의 요소를 ${n}장에서 한 번에 지웁니다. 실행 취소(↶)로 되살릴 수 있습니다.`,
+      confirmText: `${n}장에서 지우기`, danger: true,
+    }))) return;
     const ids = [...batchTargetIds(), selectedSlide().id];
     // 서버(remove_elements)와 같은 규칙으로 먼저 지워 그린다 — 짝짓기 키가 같은 요소.
     const hit = ids.filter((id) => {
@@ -2189,7 +2219,7 @@ async function fetchContentElement(i) {
     repaintEls();
     await commitEls();
     renderDesignPanel();              // 절 목록·번호 입력 갱신(템플릿 초안 편집 중에도)
-  } catch (e) { alert("가져오기 실패: " + e.message); }
+  } catch (e) { failed("가져오기 실패", e); }
 }
 
 // ===== 디자인 템플릿 =====
@@ -2283,7 +2313,12 @@ function hasFillable(t) {
 }
 
 async function upgradeTemplate(id, name) {
-  if (!confirm(`“${name}”에 입력칸을 만들까요?\n\n디자인(위치·글꼴·크기·배경)은 그대로 남고, 저장 당시의 내용(지난 가사 등)은 지워집니다.\n이후엔 추가할 때 가사를 넣으면 같은 디자인으로 여러 장이 생성됩니다.`)) return;
+  if (!(await ui.confirm({
+    title: `“${name}”에 입력칸을 만들까요?`,
+    message: "디자인(위치·글꼴·크기·배경)은 그대로 남고, 저장 당시의 내용(지난 가사 등)은 지워집니다.\n" +
+      "이후엔 추가할 때 가사를 넣으면 같은 디자인으로 여러 장이 생성됩니다.",
+    confirmText: "입력칸 만들기",
+  }))) return;
   try {
     const r = await callTool("upgrade_template_params", { template_id: id });
     await loadTemplates();
@@ -2295,7 +2330,7 @@ async function upgradeTemplate(id, name) {
 async function saveCurrentAsTemplate() {
   const slide = serviceSlide();
   if (!slide) { msg("tpl-msg", "슬라이드를 먼저 선택하세요.", true); return; }
-  const name = prompt("새 디자인 템플릿 이름", slideLabel(slide) || "새 템플릿");
+  const name = (await ui.prompt({ title: "디자인 템플릿으로 저장", label: "새 디자인 템플릿 이름", value: slideLabel(slide) || "새 템플릿", confirmText: "저장" }))?.trim();
   if (!name) return;
   const r = await callTool("save_template", { name, slide: slideDesign(slide) });
   const params = Object.keys(r?.params_schema?.properties || {});
@@ -2310,25 +2345,38 @@ async function updateTemplate(id) {
   if (!slide) { msg("tpl-msg", "디자인 소스 슬라이드를 선택하세요.", true); return; }
   const t = state.templates.find((x) => x.id === id);
   const what = t?.kind === "builtin" ? "이 종류의 디자인(배경·요소 배치/스타일)" : "이 템플릿";
-  if (!confirm(`현재 슬라이드 디자인으로 ${what}을 저장할까요?`)) return;
+  if (!(await ui.confirm({
+    title: `${what}을 덮어쓸까요?`,
+    message: `지금 고른 슬라이드의 디자인으로 ${what}을 저장합니다. 예전 디자인은 되돌릴 수 없습니다.`,
+    confirmText: "덮어쓰기", danger: true,
+  }))) return;
   await callTool("update_template", { template_id: id, slide: slideDesign(slide) });
   msg("tpl-msg", "디자인 저장됨");
   await loadTemplates();
 }
 async function renameTemplate(id, cur) {
-  const name = prompt("새 이름", cur);
-  if (!name) return;
+  const name = (await ui.prompt({ title: "템플릿 이름 바꾸기", label: "새 이름", value: cur, confirmText: "바꾸기" }))?.trim();
+  if (!name || name === cur) return;
   await callTool("update_template", { template_id: id, name });
   await loadTemplates();
 }
 async function resetTemplate(id) {
-  if (!confirm("이 종류의 디자인을 초기화할까요?")) return;
+  if (!(await ui.confirm({
+    title: "이 종류의 디자인을 초기화할까요?",
+    message: "처음 디자인으로 돌아갑니다. 고쳐 둔 배경·요소 배치는 되돌릴 수 없습니다.",
+    confirmText: "초기화", danger: true,
+  }))) return;
   await callTool("update_template", { template_id: id, reset: true });
   msg("tpl-msg", "초기화됨");
   await loadTemplates();
 }
 async function deleteTemplate(id) {
-  if (!confirm("이 템플릿을 삭제할까요?")) return;
+  const t = state.templates.find((x) => x.id === id);
+  if (!(await ui.confirm({
+    title: `템플릿${t?.name ? ` “${t.name}”` : ""}을(를) 지울까요?`,
+    message: "템플릿만 지웁니다. 이미 예배에 넣은 장은 그대로 남습니다. 지운 템플릿은 되살릴 수 없습니다.",
+    confirmText: "지우기", danger: true,
+  }))) return;
   await callTool("delete_template", { template_id: id });
   await loadTemplates();
 }
@@ -2861,7 +2909,11 @@ async function copyStyleToOthers() {
   const picked = [...state.selectedSet].filter((id) => id !== src);
   const targets = picked.length ? picked : slides().map((s) => s.id).filter((id) => id !== src);
   if (!targets.length) { toast("붙일 다른 슬라이드가 없습니다"); return; }
-  if (!picked.length && !confirm(`나머지 ${targets.length}장 전체에 이 서식을 붙일까요?\n(내용은 그대로, 같은 역할의 요소만 글꼴·크기·색·정렬·위치가 바뀝니다)`)) return;
+  if (!picked.length && !(await ui.confirm({
+    title: `나머지 ${targets.length}장 전체에 이 서식을 붙일까요?`,
+    message: "내용은 그대로, 같은 역할의 요소만 글꼴·크기·색·정렬·위치가 바뀝니다. 실행 취소(↶)로 되돌릴 수 있습니다.",
+    confirmText: `${targets.length}장에 붙이기`,
+  }))) return;
   // 서버(copy_slide_style)와 같은 함수로 먼저 입혀 그린다 — 짝이 하나도 없는 장은 서버도 쓰지 않는다.
   const srcEls = structuredClone(slideById(src)?.elements || []);
   for (const id of targets) {
@@ -2957,15 +3009,25 @@ function toggleHidden(id) {
 async function deleteSelected() {
   const ids = [...state.selectedSet];
   if (!ids.length) return;
-  if (ids.length > 1 && !confirm(`${ids.length}개 슬라이드를 삭제할까요?`)) return;
+  if (ids.length > 1 && !(await askRemoveMany(ids.length))) return;
   state.anchor = null;
   await removeSlides(ids);
 }
+// 예배 정보 입력창(새로 만들기·고치기 공용) — 예전엔 브라우저 입력창을 세 번 띄웠다.
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+function serviceFields({ title, date, worship_part }) {
+  return [
+    { name: "title", label: "예배 제목", value: title, maxLength: 120 },
+    { name: "date", label: "날짜", type: "date", value: date,
+      validate: (v) => (YMD.test(v.trim()) ? "" : "날짜를 YYYY-MM-DD 모양으로 넣으세요(예: 2030-12-22).") },
+    { name: "worship_part", label: "예배부", value: worship_part, placeholder: "1부 · 2부 · 연합", required: false, maxLength: 40 },
+  ];
+}
 async function newService() {
-  const title = prompt("예배 제목", "주일 예배"); if (!title) return;
-  const date = prompt("날짜 (YYYY-MM-DD)", new Date().toISOString().slice(0, 10)); if (!date) return;
-  const worship_part = prompt("예배부 (1부/2부/연합)", "1부") || "1부";
-  const { service_id } = await callTool("create_service", { title, date, worship_part });
+  const v = await ui.form({ title: "새 예배 만들기", confirmText: "만들기",
+    fields: serviceFields({ title: "주일 예배", date: new Date().toISOString().slice(0, 10), worship_part: "1부" }) });
+  if (!v) return;
+  const { service_id } = await callTool("create_service", { title: v.title.trim(), date: v.date.trim(), worship_part: v.worship_part.trim() || "1부" });
   await loadServices(service_id);
 }
 
@@ -2973,10 +3035,10 @@ async function newService() {
 async function editService() {
   const s = state.service;
   if (!s) return;
-  const title = prompt("예배 제목", s.title); if (title == null) return;
-  const date = prompt("날짜 (YYYY-MM-DD)", s.date); if (date == null) return;
-  const worship_part = prompt("예배부 (1부/2부/연합 등)", s.worship_part); if (worship_part == null) return;
-  await callTool("update_service", { service_id: state.serviceId, fields: { title, date, worship_part }, base_rev: state.service?.rev });
+  const v = await ui.form({ title: "예배 정보 고치기", confirmText: "저장", fields: serviceFields(s) });
+  if (!v) return;
+  const fields = { title: v.title.trim(), date: v.date.trim(), worship_part: v.worship_part.trim() };
+  await callTool("update_service", { service_id: state.serviceId, fields, base_rev: state.service?.rev });
   await loadServices(state.serviceId);
   toast("예배 정보 수정됨");
 }
@@ -2985,7 +3047,11 @@ async function editService() {
 async function deleteService() {
   const s = state.service;
   if (!s) return;
-  if (!confirm(`예배 순서 "${s.title}" 을(를) 삭제할까요?\n안의 슬라이드가 모두 함께 삭제되며 되돌릴 수 없습니다.`)) return;
+  if (!(await ui.confirm({
+    title: `예배 “${s.title}”을(를) 지울까요?`,
+    message: `${s.date} ${s.worship_part || ""} · 슬라이드 ${(s.slides || []).length}장이 모두 함께 지워집니다. 실행 취소로도 되살릴 수 없습니다.`,
+    confirmText: "예배 지우기", danger: true,
+  }))) return;
   await callTool("delete_service", { service_id: state.serviceId });
   state.serviceId = null;
   state.service = null;
@@ -2997,7 +3063,8 @@ async function deleteService() {
 async function duplicateService() {
   const s = state.service;
   if (!s) return;
-  const title = prompt("다른 이름으로 저장 — 새 제목", `${s.title} (사본)`);
+  const title = await ui.prompt({ title: "다른 이름으로 저장", message: "이 예배 전체(슬라이드·테마)를 새 예배로 복제합니다.",
+    label: "새 제목", value: `${s.title} (사본)`, confirmText: "저장", maxLength: 120 });
   if (title == null) return;
   const { service_id } = await callTool("duplicate_service", { service_id: state.serviceId, title: title || undefined });
   await loadServices(service_id);
@@ -3005,7 +3072,7 @@ async function duplicateService() {
 }
 async function presentIndex(i) {
   // 발표 화면이 다른 예배를 보여 주고 있으면 확인을 받은 뒤 이 예배로 새 세션(present_start).
-  if (!confirmSwitchPresentation()) return;
+  if (!(await confirmSwitchPresentation())) return;
   const switching = present.service_id !== state.serviceId;
   try {
     if (switching) await callTool("present_start", { service_id: state.serviceId, page_index: i });
@@ -3034,11 +3101,16 @@ async function exportService() {
   let include = refs.length > 0;
   if (bytes > ASSET_WARN_BYTES) {
     const mb = (bytes / MB).toFixed(0);
-    include = confirm(
-      `첨부 파일(배경 영상·이미지·음악)이 ${refs.length}개, 합계 ${mb}MB입니다.\n\n` +
-      `확인 = 첨부까지 담기 (약 ${mb}MB · 처음 옮기거나 다른 교회에 줄 때)\n` +
-      `취소 = 참조만 담기 (수십 KB · 받는 쪽에 같은 파일이 이미 있을 때)`
-    );
+    // 예전 confirm은 [취소]가 "참조만 담기"였다 — 그만두는 길이 없었다. 이제 셋 중에서 고른다.
+    const pick = await ui.choose({
+      title: "첨부 파일도 담을까요?",
+      message: `첨부 파일(배경 영상·이미지·음악)이 ${refs.length}개, 합계 ${mb}MB입니다.\n` +
+        `· 첨부까지 담기: 약 ${mb}MB — 처음 옮기거나 다른 교회에 줄 때\n` +
+        "· 참조만 담기: 수십 KB — 받는 쪽에 같은 파일이 이미 있을 때",
+      choices: [{ value: "refs", text: "참조만 담기" }, { value: "all", text: "첨부까지 담기", primary: true }],
+    });
+    if (!pick) return;
+    include = pick === "all";
   }
   showBusy("패키지 만드는 중…", include ? `첨부 ${refs.length}개 포함` : "참조만");
   try {
@@ -3193,11 +3265,11 @@ async function importService(file) {
     if (body.reused) parts.push(`${body.reused}개는 이미 있어 재사용`);
     msg("add-msg", parts.length ? `가져오기 완료 · ${parts.join(" · ")}` : "가져오기 완료");
     if (miss) {
-      alert(`가져왔지만 첨부 ${miss}개가 없습니다.\n\n` +
-        `"참조만" 패키지를 받았고 이 PC에 그 파일이 없을 때 생깁니다.\n` +
-        `보낸 쪽에서 첨부까지 담아 다시 내보내거나, 해당 배경을 직접 지정해 주세요.`);
+      await ui.alert({ title: `가져왔지만 첨부 ${miss}개가 없습니다`,
+        message: `"참조만" 패키지를 받았고 이 PC에 그 파일이 없을 때 생깁니다.\n` +
+          "보낸 쪽에서 첨부까지 담아 다시 내보내거나, 해당 배경을 직접 지정해 주세요." });
     }
-  } catch (e) { hideBusy(); alert("가져오기 실패: " + e.message); }
+  } catch (e) { hideBusy(); failed("가져오기 실패", e); }
 }
 
 // ---- busy overlay: spinner + message + live elapsed time ----
@@ -3228,9 +3300,10 @@ async function importSlidesFile(file) {
   const cloud = await isCloud();
   if (cloud && isOffice) {
     // 클라우드에는 LibreOffice가 없다(설계 3.5) — 설치판이나 PDF로.
-    alert("PowerPoint 파일은 클라우드에서 바로 가져올 수 없습니다(변환 프로그램 LibreOffice가 필요합니다).\n\n" +
-      "PowerPoint에서 [파일 → 다른 이름으로 저장 → PDF]로 저장한 뒤 그 PDF를 가져오세요.\n" +
-      "(설치판 Lyra에서는 PPT를 그대로 가져올 수 있습니다.)");
+    await ui.alert({ title: "PowerPoint 파일은 PDF로 바꿔서 가져오세요",
+      message: "클라우드에는 변환 프로그램(LibreOffice)이 없어 PowerPoint 파일을 바로 가져올 수 없습니다.\n" +
+        "PowerPoint에서 [파일 → 다른 이름으로 저장 → PDF]로 저장한 뒤 그 PDF를 가져오세요.\n" +
+        "(설치판 Lyra에서는 PPT를 그대로 가져올 수 있습니다.)" });
     return;
   }
   const label = isOffice ? "PowerPoint 변환 중…" : ext === "pdf" ? "PDF 변환 중…" : "이미지 가져오는 중…";
@@ -3260,7 +3333,7 @@ async function importSlidesFile(file) {
     setTimeout(() => { $("busy").querySelector(".spinner").style.display = ""; hideBusy(); }, 900);
   } catch (e) {
     hideBusy();
-    alert("슬라이드 가져오기 실패: " + e.message);
+    failed("슬라이드 가져오기 실패", e);
   }
 }
 
@@ -3546,7 +3619,8 @@ function markSongDirty(on) {
 // 저장하지 않은 편집이 있으면 물어본다(다른 곡 선택·모달 닫기 전에).
 async function confirmSongDiscard() {
   if (!songDirty) return true;
-  return confirm("저장하지 않은 가사 수정이 있습니다. 버릴까요?");
+  return ui.confirm({ title: "고친 가사를 버릴까요?", message: "저장하지 않은 가사 수정이 있습니다. 버리면 되살릴 수 없습니다.",
+    confirmText: "버리기", cancelText: "계속 고치기", danger: true });
 }
 
 async function saveSong() {
@@ -3568,7 +3642,8 @@ async function saveSong() {
 
 async function deleteSong() {
   if (!songPicked?.id) return;
-  if (!confirm(`“${songPicked.title}”을(를) 목록에서 지울까요?\n원본 PPT 파일은 그대로 남습니다.`)) return;
+  if (!(await ui.confirm({ title: `“${songPicked.title}”을(를) 목록에서 지울까요?`,
+    message: "가사 목록에서만 지웁니다. 원본 PPT 파일과 이미 넣은 장은 그대로 남습니다.", confirmText: "지우기", danger: true }))) return;
   try {
     await callTool("delete_song", { song_id: songPicked.id });
     songPicked = null;
@@ -3683,8 +3758,9 @@ function askLoopMode(bg, card) {
 async function makeLoopBackground(bg, mode) {
   if (state.cloud) {
     // 루프 굽기는 ffmpeg이 필요하다 — 클라우드 서버에는 없다(설계 3.5 "나. 설치판에서 굽기").
-    alert("루프 영상 굽기는 설치판 Lyra에서만 됩니다(영상 변환 프로그램 ffmpeg이 필요합니다).\n\n" +
-      "설치판에서 🔁 루프로 구운 영상을 여기에 올리면 됩니다. 구운 결과는 H.264 MP4라 클라우드에서 그대로 받습니다.");
+    await ui.alert({ title: "루프 영상 굽기는 설치판에서만 됩니다",
+      message: "영상 변환 프로그램(ffmpeg)이 필요합니다. 설치판에서 🔁 루프로 구운 영상을 여기에 올리면 됩니다.\n" +
+        "구운 결과는 H.264 MP4라 클라우드에서 그대로 받습니다." });
     return;
   }
   const label = mode === "pingpong" ? "왕복" : "디졸브";
@@ -3716,7 +3792,8 @@ function renderBgPicker() {
   for (const item of state.backgrounds) {
     saved.appendChild(bgCard(item.background, item.name, [
       ["삭제", "danger", async () => {
-        if (!confirm(`저장한 배경 “${item.name}”을(를) 목록에서 지울까요?`)) return;
+        if (!(await ui.confirm({ title: `저장한 배경 “${item.name}”을(를) 지울까요?`,
+          message: "저장한 배경 목록에서만 지웁니다. 이미 그 배경을 쓰는 장은 그대로입니다.", confirmText: "지우기", danger: true }))) return;
         await callTool("remove_background", { background_id: item.id });
         await loadBackgrounds();
         renderBgPicker();
@@ -3730,7 +3807,7 @@ function renderBgPicker() {
   for (const { background, count } of backgroundsInUse()) {
     inuse.appendChild(bgCard(background, `${bgLabel(background)} · ${count}장`, [
       ["⭐ 저장", "", async () => {
-        const name = prompt("배경 이름 (예: 잔잔한 물결 루프)", bgLabel(background));
+        const name = (await ui.prompt({ title: "배경 저장", label: "배경 이름", hint: "예: 잔잔한 물결 루프", value: bgLabel(background), confirmText: "저장", maxLength: 80 }))?.trim();
         if (!name) return;
         await callTool("save_background", { name, background });
         await loadBackgrounds();
@@ -3880,7 +3957,8 @@ async function saveTrack(track_id, fields) {
 }
 
 async function removeTrack(track_id, name) {
-  if (!confirm(`“${name || "이 트랙"}”을 목록에서 뺄까요?`)) return;
+  if (!(await ui.confirm({ title: `“${name || "이 트랙"}”을 뺄까요?`, message: "이 예배의 사운드 트랙 목록에서 뺍니다. 올린 음악 파일은 지우지 않습니다.",
+    confirmText: "빼기", danger: true }))) return;
   stopTrackPreview();
   await callTool("remove_track", { service_id: state.serviceId, track_id });
   await refresh();
@@ -4151,7 +4229,7 @@ async function importFromLibrary(r) {
     $("busy-sub").textContent = "";
     $("busy").querySelector(".spinner").style.display = "none";
     setTimeout(() => { $("busy").querySelector(".spinner").style.display = ""; hideBusy(); }, 900);
-  } catch (e) { hideBusy(); alert("가져오기 실패: " + e.message); }
+  } catch (e) { hideBusy(); failed("가져오기 실패", e); }
 }
 
 // ===== 📚 PPT 라이브러리(클라우드) =====
@@ -4344,7 +4422,7 @@ async function clibInsert() {
     if (res.slide_ids?.length) { setSingleSelection(res.slide_ids[res.slide_ids.length - 1]); render(); }
     closeCloudLibrary();
     toast(`📚 「${res.title}」 ${res.slide_ids.length}장을 넣었습니다`);
-  } catch (e) { alert("넣지 못했습니다: " + e.message); }
+  } catch (e) { failed("넣지 못했습니다", e); }
   finally { btn.disabled = false; }
 }
 async function clibSaveEdit(e) {
@@ -4365,14 +4443,16 @@ async function clibSaveEdit(e) {
     toast(r.changed ? "저장했습니다" : "바뀐 것이 없습니다");
     clibSearch();   // 목록의 이름·분류 수
   } catch (err) {
-    if (err.code === "CONFLICT") { alert("다른 사람이 먼저 고쳤습니다 — 최신 내용으로 다시 엽니다."); openClibItem(it.id); }
-    else alert("저장하지 못했습니다: " + err.message);
+    if (err.code === "CONFLICT") { await ui.alert({ title: "다른 사람이 먼저 고쳤습니다", message: "방금 고친 내용은 저장하지 않았습니다. 최신 내용으로 다시 엽니다." }); openClibItem(it.id); }
+    else failed("저장하지 못했습니다", err);
   } finally { btn.disabled = false; }
 }
 async function clibDelete() {
   const it = clib.item;
   if (!it) return;
-  if (!confirm(`「${it.title}」(${it.page_count}장)을 라이브러리에서 지울까요?\n\n이미 예배에 넣은 장은 그대로 남습니다. 지운 항목은 되살릴 수 없습니다(다시 올리면 됩니다).`)) return;
+  if (!(await ui.confirm({ title: `「${it.title}」(${it.page_count}장)을 라이브러리에서 지울까요?`,
+    message: "이미 예배에 넣은 장은 그대로 남습니다. 지운 항목은 되살릴 수 없습니다(다시 올리면 됩니다).",
+    confirmText: "라이브러리에서 지우기", danger: true }))) return;
   try {
     await callTool("delete_library_item", { item_id: it.id, base_rev: it.rev });
     clib.item = null;
@@ -4380,8 +4460,8 @@ async function clibDelete() {
     toast(`「${it.title}」을 지웠습니다`);
     await clibSearch();
   } catch (err) {
-    if (err.code === "CONFLICT") { alert("다른 사람이 먼저 고쳤습니다 — 최신 내용을 확인한 뒤 다시 지우세요."); openClibItem(it.id); }
-    else alert("지우지 못했습니다: " + err.message);
+    if (err.code === "CONFLICT") { await ui.alert({ title: "다른 사람이 먼저 고쳤습니다", message: "지우지 않았습니다. 최신 내용을 확인한 뒤 다시 지우세요." }); openClibItem(it.id); }
+    else failed("지우지 못했습니다", err);
   }
 }
 
@@ -4543,15 +4623,16 @@ async function loadVersion() {
     btn.textContent = `⬆ 새 버전 ${u.latest}`;
     btn.title = `지금 ${u.current} → ${u.latest} 로 업데이트합니다`;
     btn.onclick = async () => {
-      if (!confirm(`Lyra ${u.latest} 로 업데이트합니다.\n예배·업로드 자료는 그대로 유지됩니다.\n\n설치 후 Lyra를 다시 시작해야 합니다. 계속할까요?`)) return;
+      if (!(await ui.confirm({ title: `Lyra ${u.latest}(으)로 업데이트할까요?`,
+        message: "예배·업로드 자료는 그대로 유지됩니다. 설치 후 Lyra를 다시 시작해야 합니다.", confirmText: "업데이트" }))) return;
       btn.disabled = true; btn.textContent = "내려받는 중…";
       try {
         const r = await callTool("apply_update");
         btn.textContent = r.updated ? "✓ 다시 시작하세요" : "이미 최신";
-        if (r.updated) alert(`${r.to} 설치 완료.\n\nLyra를 닫았다가 다시 실행해 주세요.`);
+        if (r.updated) await ui.alert({ title: `${r.to} 설치 완료`, message: "Lyra를 닫았다가 다시 실행해 주세요." });
       } catch (e) {
         btn.disabled = false; btn.textContent = "업데이트 실패";
-        alert("업데이트 실패: " + e.message);
+        failed("업데이트 실패", e);
       }
     };
   } catch { /* 버전 확인 실패는 무시 — 기능에 영향 없음 */ }
@@ -4570,16 +4651,18 @@ async function wireCloudPull(w) {
   btn.hidden = false;
   btn.onclick = async () => {
     if (!st.configured) {
-      alert(`클라우드 설정이 없습니다.${st.error ? "\n\n" + st.error : ""}\n\n데이터 폴더에 cloud.json을 두면 받을 수 있습니다(설치 안내 참고).`);
+      await ui.alert({ title: "클라우드 설정이 없습니다",
+        message: `${st.error ? st.error + "\n" : ""}데이터 폴더에 cloud.json을 두면 받을 수 있습니다(설치 안내 참고).` });
       return;
     }
     let plan;
     showBusy("클라우드 확인 중…", st.origin);
     try { plan = await callTool("pull_cloud_service", { dry_run: true }); }
-    catch (e) { hideBusy(); alert("클라우드에 연결하지 못했습니다: " + e.message); return; }
+    catch (e) { hideBusy(); failed("클라우드에 연결하지 못했습니다", e); return; }
     hideBusy();
     const lines = plan.services.map((s) => `· ${s.date} ${s.worship_part || ""} ${s.title}`).join("\n");
-    if (!confirm(`클라우드에서 이 예배를 받습니다:\n\n${lines}\n\n예전에 받은 사본은 새 사본으로 바뀝니다. 계속할까요?`)) return;
+    if (!(await ui.confirm({ title: "클라우드에서 이 예배를 받을까요?",
+      message: `${lines}\n\n예전에 받은 사본은 새 사본으로 바뀝니다.`, confirmText: "받기" }))) return;
     showBusy("클라우드에서 받는 중…", "슬라이드 · 첨부 파일");
     try {
       const r = await callTool("pull_cloud_service", {});
@@ -4591,7 +4674,7 @@ async function wireCloudPull(w) {
         (f.m ? ` · ⚠️ 클라우드에도 없는 첨부 ${f.m}개` : "") + (kept ? ` · 발표 중인 예전 사본 ${kept}개는 남겼습니다` : ""));
     } catch (e) {
       hideBusy();
-      alert("받지 못했습니다: " + e.message);
+      failed("받지 못했습니다", e);
     }
   };
 }
@@ -4661,7 +4744,8 @@ async function renderViewLinks() {
     const rv = document.createElement("button");
     rv.className = "mini danger"; rv.textContent = "취소"; rv.disabled = !!l.revoked_at;
     rv.onclick = async () => {
-      if (!confirm(`링크 …${l.hint}를 취소할까요? 이 주소로는 바로 더 볼 수 없습니다.`)) return;
+      if (!(await ui.confirm({ title: `보기 링크 …${l.hint}를 취소할까요?`,
+        message: "이 주소로는 바로 더 볼 수 없습니다. 되살릴 수 없으니, 다시 보여 주려면 새 링크를 만드세요.", confirmText: "링크 취소", cancelText: "그대로 두기", danger: true }))) return;
       try { await callTool("revoke_view_link", { link_id: l.id }); toast("링크를 취소했습니다"); }
       catch (e) { toast(e.message); }
       renderViewLinks();
@@ -4755,22 +4839,23 @@ async function checkAccessDrift() {
   for (const e of r.missing) {
     const c = mkEl("div", "mem-chip");
     const b = mkEl("button", "mini", "Access에 더하기"); b.type = "button";
-    b.onclick = () => fixAccess({ add: [e] }, `${e}을(를) Access 로그인 목록에 더할까요?`);
+    b.onclick = () => fixAccess({ add: [e] }, { title: `${e}을(를) Access 로그인 목록에 더할까요?`, message: "더하면 이 이메일로 로그인 코드를 받을 수 있습니다.", confirmText: "더하기" });
     c.append(mkEl("span", null, `멤버인데 Access에 없음(로그인 못 함): ${e}`), b);
     box.append(c);
   }
   for (const e of r.extra) {
     const c = mkEl("div", "mem-chip");
     const b = mkEl("button", "mini danger", "Access에서 빼기"); b.type = "button";
-    b.onclick = () => fixAccess({ remove: [e] }, `${e}을(를) Access 로그인 목록에서 뺄까요? 멤버가 아니라 Lyra는 이미 거절하지만, 사진·영상 파일은 Access만 봅니다.`);
+    b.onclick = () => fixAccess({ remove: [e] }, { title: `${e}을(를) Access 로그인 목록에서 뺄까요?`,
+      message: "멤버가 아니라 Lyra는 이미 거절하지만, 사진·영상 파일은 Access만 봅니다.", confirmText: "Access에서 빼기", danger: true });
     c.append(mkEl("span", null, `Access에만 있음(멤버 아님): ${e}`), b);
     box.append(c);
   }
 }
 async function fixAccess(args, question) {
-  if (!confirm(question)) return;
+  if (!(await ui.confirm(question))) return;
   try { await callTool("sync_access_members", args); toast("Access를 맞췄습니다"); }
-  catch (e) { alert("Access를 맞추지 못했습니다: " + e.message); }
+  catch (e) { failed("Access를 맞추지 못했습니다", e); }
   await renderMembers();
   checkAccessDrift();
 }
@@ -4827,11 +4912,11 @@ async function renderMembers() {
     sel.title = self ? "자기 역할은 바꿀 수 없습니다 — 다른 관리자에게 부탁하세요" : lastAdmin ? "마지막 관리자는 낮출 수 없습니다" : "역할 바꾸기";
     sel.onchange = async () => {
       const to = sel.value;
-      if (!confirm(`${m.email}의 역할을 ${ROLE_KO[m.role] || m.role} → ${ROLE_KO[to] || to}(으)로 바꿀까요?`)) { sel.value = m.role; return; }
+      if (!(await ui.confirm({ title: "역할을 바꿀까요?", message: `${m.email}: ${ROLE_KO[m.role] || m.role} → ${ROLE_KO[to] || to}`, confirmText: "바꾸기" }))) { sel.value = m.role; return; }
       try {
         const x = await callTool("set_member_role", { email: m.email, role: to });
         showMemberResult(`${m.email}: ${ROLE_KO[x.before] || x.before} → ${ROLE_KO[x.role] || x.role}`, x.access);
-      } catch (e) { alert("역할을 바꾸지 못했습니다: " + e.message); }
+      } catch (e) { failed("역할을 바꾸지 못했습니다", e); }
       renderMembers();
     };
     const rm = mkEl("button", "mini danger", "빼기");
@@ -4840,11 +4925,13 @@ async function renderMembers() {
     rm.title = self ? "자기 자신은 뺄 수 없습니다" : lastAdmin ? "마지막 관리자는 뺄 수 없습니다" : "멤버에서 빼기";
     rm.onclick = async () => {
       const manual = r.access.mode !== "auto";
-      if (!confirm(`${m.email}을(를) 멤버에서 뺄까요? 다음 요청부터 Lyra가 거절합니다.` + (manual ? "\n\nAccess 로그인 목록에서는 따로 빼야 합니다(다음 화면에 방법이 나옵니다)." : ""))) return;
+      if (!(await ui.confirm({ title: `${m.email}을(를) 멤버에서 뺄까요?`,
+        message: "다음 요청부터 Lyra가 거절합니다." + (manual ? "\nAccess 로그인 목록에서는 따로 빼야 합니다(다음 화면에 방법이 나옵니다)." : ""),
+        confirmText: "멤버에서 빼기", danger: true }))) return;
       try {
         const x = await callTool("remove_member", { email: m.email });
         showMemberResult(`${m.email}을(를) 뺐습니다.`, x.access);
-      } catch (e) { alert("빼지 못했습니다: " + e.message); }
+      } catch (e) { failed("빼지 못했습니다", e); }
       renderMembers();
     };
     const meta = mkEl("div", "mem-meta",
@@ -4886,20 +4973,23 @@ async function renderMembers() {
 // 주보 봇(서버의 protected_principals)은 이름을 그대로 다시 적어야 뺀다 — 서버도 confirm으로 같은 확인을 한다.
 async function removePrincipalUi(t, guarded) {
   const role = ROLE_KO[t.role] || t.role;
-  const base = `서비스 토큰 「${t.name}」(${role})의 Lyra 등록을 뺄까요?\n\n이 토큰으로 오는 다음 요청부터 Lyra가 거절합니다. ` +
+  const title = `서비스 토큰 「${t.name}」(${role})의 Lyra 등록을 뺄까요?`;
+  const base = "이 토큰으로 오는 다음 요청부터 Lyra가 거절합니다. " +
     "Cloudflare Access의 서비스 토큰 자체는 그대로라, 아직 남아 있다면 Access에서 따로 지워야 합니다.";
   let confirmName = null;
   if (guarded) {
-    const typed = prompt(`⚠️ 「${t.name}」은(는) 토요일 주보 자동 만들기가 쓰는 토큰입니다. 빼면 주보 자동화가 멈춥니다.\n\n` +
-      `그래도 빼려면 이름을 그대로 적으세요: ${t.name}`);
+    // 이름을 그대로 적어야 [빼기]가 된다 — 틀리면 창 안에 바로 알려 준다(예전엔 alert 한 번 뒤 처음부터 다시).
+    const typed = await ui.prompt({ title, danger: true,
+      message: `⚠️ 「${t.name}」은(는) 토요일 주보 자동 만들기가 쓰는 토큰입니다. 빼면 주보 자동화가 멈춥니다.\n그래도 빼려면 이름을 그대로 적으세요: ${t.name}`,
+      label: "토큰 이름", placeholder: t.name, value: "", confirmText: "등록 빼기",
+      validate: (v) => (v.trim() === t.name ? "" : "이름이 맞지 않습니다. 위 이름을 그대로 적으세요.") });
     if (typed == null) return;
-    if (typed.trim() !== t.name) { alert("이름이 맞지 않아 빼지 않았습니다."); return; }
     confirmName = typed.trim();
-  } else if (!confirm(base)) return;
+  } else if (!(await ui.confirm({ title, message: base, confirmText: "등록 빼기", danger: true }))) return;
   try {
     const x = await callTool("remove_service_principal", { name: t.name, ...(confirmName ? { confirm: confirmName } : {}) });
     showMemberResult(`서비스 토큰 「${x.name}」(${ROLE_KO[x.before] || x.before})의 Lyra 등록을 뺐습니다.`, { note: x.note });
-  } catch (e) { alert("빼지 못했습니다: " + e.message); }
+  } catch (e) { failed("빼지 못했습니다", e); }
   renderMembers();
 }
 
@@ -4915,7 +5005,7 @@ async function submitAddMember(e) {
     $("mem-email").value = "";
     showMemberResult(`${x.member.email}을(를) ${ROLE_KO[x.member.role] || x.member.role}(으)로 더했습니다.`, x.access);
     await renderMembers();
-  } catch (err) { alert("더하지 못했습니다: " + err.message); }
+  } catch (err) { failed("더하지 못했습니다", err); }
   finally { btn.disabled = false; }
 }
 
@@ -5010,7 +5100,7 @@ async function logout() {
     const [unsaved, presenterHere] = await Promise.all([settleWrites(8000), presentersHere()]);
     // ③ 사라지거나 끊기는 것이 있으면 알리고 묻는다(없어도 한 번은 묻는다 — 휴대폰에서 잘못 누르기 쉽다).
     const q = logoutQuestion({ unsaved, template: !!state.editingTemplate, presenterHere, presentLive: present.live });
-    if (!confirm(q.text)) return;
+    if (!(await ui.confirm({ title: q.title, message: q.message, confirmText: "로그아웃", danger: q.warn }))) return;
     location.assign(logoutUrl(location.origin, account?.access_team));
   } finally {
     loggingOut = false;

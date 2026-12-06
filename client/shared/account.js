@@ -44,9 +44,10 @@ export function logoutQuestion(s = {}) {
     warns.push("⚠️ 이 브라우저에 발표 화면이 열려 있습니다. 로그아웃하면 그 창의 로그인도 함께 풀립니다 — 이미 띄운 슬라이드는 계속 넘길 수 있지만 " +
       "고친 내용·휴대폰 리모컨·아직 안 받은 영상은 더 이상 오지 않고, 새로 고치면 로그인 화면이 됩니다. 예배가 끝난 뒤 로그아웃하세요.");
   }
-  const lines = [warns.length ? "그래도 로그아웃할까요?" : "로그아웃할까요?", ""];
-  lines.push("이 브라우저의 Lyra 로그인이 끝나고 로그인 화면으로 갑니다. 다시 들어오려면 이메일로 받은 코드를 넣습니다.");
-  if (!s.presenterHere && s.presentLive) lines.push("다른 기기에서 켜 둔 발표 화면은 그대로 이어집니다.");
-  if (warns.length) lines.push("", ...warns);
-  return { text: lines.join("\n"), warn: warns.length > 0 };
+  const title = warns.length ? "그래도 로그아웃할까요?" : "로그아웃할까요?";
+  const body = ["이 브라우저의 Lyra 로그인이 끝나고 로그인 화면으로 갑니다. 다시 들어오려면 이메일로 받은 코드를 넣습니다."];
+  if (!s.presenterHere && s.presentLive) body.push("다른 기기에서 켜 둔 발표 화면은 그대로 이어집니다.");
+  if (warns.length) body.push("", ...warns);
+  // title·message = 앱 안 확인창(client/shared/dialog.js), text = 한 덩어리(예전 모양 — 시험·기록용)
+  return { title, message: body.join("\n"), text: [title, "", ...body].join("\n"), warn: warns.length > 0 };
 }

@@ -14,6 +14,7 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createFakePolicyApi, FAKE_ACCOUNT, FAKE_POLICY, FAKE_TOKEN } from "./_fake-cf-access.js";
+import { AUTO_ANSWER } from "./_dialog-hook.js";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLOUD = join(REPO, "cloud");
@@ -100,7 +101,7 @@ async function editorAs(who) {
   const ev = async (expr) => { const r = await c.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "eval error"); return r.result?.result?.value; };
   const shot = async (file) => { const r = await c.send("Page.captureScreenshot", { format: "png" }); await Bun.write(file, Buffer.from(r.result.data, "base64")); };
   for (let i = 0; i < 40; i++) { if (await ev(`document.body.classList.contains('cloud')`).catch(() => false)) break; await sleep(250); }
-  await ev(`window.__dialogs = []; window.alert = (m) => window.__dialogs.push(String(m)); window.confirm = (m) => (window.__dialogs.push(String(m)), true); true`);
+  await ev(AUTO_ANSWER);   // 앱 안 확인창을 모으고 [확인]을 누른다(cloud/test/_dialog-hook.js)
   return { ev, shot, close: c.close };
 }
 const btnHidden = (T) => T.ev(`document.getElementById('members-btn').hidden`);
@@ -205,21 +206,23 @@ try {
   await new Promise((r) => (ws2.onopen = r));
   // 주보 봇: 이름 입력창에서 취소 → 그대로 · 시험 토큰: 확인창 → 빠진다
   const ui4 = await TA.ev(`(async () => {
-    window.__prompts = []; window.prompt = (m) => (window.__prompts.push(String(m)), null);
+    window.__dlgValue = null;   // 이름 입력창은 취소
     const rowOf = (n) => [...document.querySelectorAll('#mem-sp .mem-row')].find(r => r.querySelector('.mem-who').textContent === n);
     rowOf('bot:weekly-bulletin').querySelector('button').click();
     await new Promise(r => setTimeout(r, 800));
     const keptBot = !!rowOf('bot:weekly-bulletin');
+    const promptInfo = window.__dialogInfo.find((d) => d.kind === 'form') || {};
+    window.__dlgValue = undefined;
     const before = window.__dialogs.length;
     rowOf('check:synth-temp').querySelector('button').click();
     await new Promise(r => setTimeout(r, 1500));
-    return { keptBot, prompt: window.__prompts[0] || '', confirm: window.__dialogs.slice(before).join(' | '),
+    return { keptBot, prompt: promptInfo.text || '', promptDanger: !!promptInfo.danger, confirm: window.__dialogs.slice(before).join(' | '),
       sp: [...document.querySelectorAll('#mem-sp .mem-who')].map(e => e.textContent), result: document.getElementById('mem-result').textContent,
       log: document.querySelector('#mem-log div')?.textContent || '' };
   })()`);
   await sleep(500);
   ws2.close();
-  check("화면: 주보 봇 빼기는 이름 입력을 요구(취소하면 그대로)", ui4.keptBot && /주보 자동/.test(ui4.prompt) && /bot:weekly-bulletin/.test(ui4.prompt), ui4.prompt.slice(0, 60));
+  check("화면: 주보 봇 빼기는 이름 입력을 요구(앱 안 입력창 · 빨간 단추 · 취소하면 그대로)", ui4.keptBot && ui4.promptDanger && /주보 자동/.test(ui4.prompt) && /bot:weekly-bulletin/.test(ui4.prompt), ui4.prompt.slice(0, 60));
   check("화면: 시험 토큰 빼기 → 한국어 확인창(Access 토큰은 따로) → 목록에서 빠지고 결과·기록", /Lyra 등록을 뺄까요/.test(ui4.confirm) && /Access/.test(ui4.confirm)
     && ui4.sp.join(",") === "bot:ops-admin,bot:weekly-bulletin" && /Lyra 등록을 뺐습니다/.test(ui4.result) && /서비스 토큰 뺌 check:synth-temp \(편집자\)/.test(ui4.log),
     JSON.stringify({ sp: ui4.sp, log: ui4.log.slice(0, 90) }));

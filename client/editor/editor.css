@@ -469,14 +469,7 @@ textarea { resize: vertical; }
 .net-addrs a { color: var(--accent, #7aa2f7); text-decoration:none; word-break:break-all; }
 .net-addrs a:hover { text-decoration:underline; }
 
-/* 토스트 알림 (복사/붙여넣기 등) */
-.toast {
-  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(8px);
-  background: rgba(20,22,30,.95); color: #e8e8ea; padding: 8px 16px; border-radius: 8px;
-  font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,.4); border: 1px solid rgba(255,255,255,.08);
-  opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s; z-index: 9999;
-}
-.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+/* 토스트 알림 — client/shared/styles/dialog.css(앱 안 확인창과 같은 파일) */
 
 /* 충돌 안내 — 내 변경이 저장되지 않았다는 건 토스트(1.4초)보다 분명히 보여야 한다. 상단 가운데, 6초. */
 .notice {

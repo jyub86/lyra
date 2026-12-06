@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS library_items (
   bytes         INTEGER NOT NULL DEFAULT 0,     -- 장 그림 합계
   cover         TEXT,                           -- 작은 미리보기 그림 키(없으면 첫 장)
   text          TEXT NOT NULL DEFAULT '',       -- 검색용 글자(PDF 글자 층 · 손으로 적은 가사 · 옮길 때 찾은 가사)
-  text_source   TEXT,                           -- pdf | typed | lyrics | hymn | none
+  text_source   TEXT,                           -- pdf | ppt | typed | lyrics | hymn | none
   created_by    TEXT,
   created_at    TEXT NOT NULL,
   updated_by    TEXT,
@@ -54,7 +54,7 @@ export const PAGE_KEY = /^([0-9a-f]{64})\.(webp|png|jpg|jpeg)$/;
 // 이 도구들의 "changed"는 편집기에 돌리지 않는다(예배 내용이 아니다 — church.js). add_library_slides는 예배를 바꾸므로 돌린다.
 export const LIBRARY_TOOL_NAMES = new Set(["prepare_library_upload", "create_library_item", "update_library_item", "delete_library_item"]);
 export const DEFAULT_CATEGORIES = ["찬송가", "찬양", "기타"];
-export const TEXT_SOURCES = ["pdf", "typed", "lyrics", "hymn", "none"];
+export const TEXT_SOURCES = ["pdf", "ppt", "typed", "lyrics", "hymn", "none"];   // ppt = PPT 안의 글자(옮기기 도구)
 const SHA = /^[0-9a-f]{64}$/;
 
 const bad = (message, code = "INVALID_INPUT") => Object.assign(new Error(message), { code });

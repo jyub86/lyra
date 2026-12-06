@@ -28,6 +28,17 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.37 (맥 PPT 라이브러리 → 클라우드 옮기기 도구)** — 구현 기준(현행). 설명·실제 폴더 미리 보기 숫자 = `cloud/README.md` "맥 라이브러리 옮기기"
+> - `cloud/migrate/library-migrate.js`(오너의 맥에서): 설치판 DB **사본**(library_dir · 찬양 가사 `songs` · 찬송가 본문) → 폴더 훑기(sha256 — 같은 내용 한 항목) →
+>   설치판 변환기(LibreOffice는 **원본을 작업 폴더에 복사해서** · pdftoppm 1920 · cwebp 85 · 표지 480) → 편집기와 같은 `/api/tools` 길(편집자·관리자만 — whoami로 확인, 봇은 종료코드 5).
+>   검색 글자 = PPT 안 글자(`text_source: "ppt"` — `TEXT_SOURCES`에 새 값) → 찬양 가사 OCR(`lyrics`) → 찬송가 본문(`hymn` — 경로 "찬송" + "NNN장") → PDF 글자.
+> - `--dry-run`(클라우드에 아무것도 안 보냄, 표본만 구워 잰다) · 하루 행 예산 `--max-rows`(기본 60,000, UTC — `x-lyra-rows-written`로 센다, 추정 `rowsFor` = 그림마다 2 + 항목당 5,
+>   같은 그림은 서버가 한 번만 두므로 **상한**) · 상태 파일로 이어 하기 + 잠금 · 상태를 잃어도 원본 sha256으로 "이미 있음". 작업 폴더는 저장소 밖(도구가 거절).
+>   `core/lib/pdf-import.js`의 `findSoffice`·`koreanFontconfig`를 export했다.
+> - **실제 옮기기는 오너 승인 뒤**(미리 보기만 실측: 1,119항목 · 약 9,671장 · R2 약 956MB · 행 쓰기 약 27,175 = 하루). 인증(임시 editor 서비스 토큰 vs 오너 계정)도 오너가 고른다.
+> - 시험: `cloud/test/library-migrate.test.js` 10(가짜 클라우드 · 합성 파일 `_synthetic-files.js`), `cloud/test/e2e-library-migrate.js` **32개**(wrangler dev 8792 ·
+>   LibreOffice가 만든 진짜 .pptx/.ppt · 예산 멈춤 → 이어 하기 · 서버 행 수 = 추정 · 원본 폴더·DB 그대로).
+
 > ⚠️ **v4.36 (클라우드 PPT 라이브러리)** — 구현 기준(현행). 설계·표 = `cloud/README.md` "PPT 라이브러리(클라우드)". 2026-12-05 오너 요청 "예전 PPT 가져오기 — 변환해서 불러오고 라이브러리처럼 관리·추가·삭제"
 > - 설치판 라이브러리(v4.2 — 맥 폴더 + 그때그때 변환)는 그대로. 클라우드는 **장 그림을 미리 만들어 R2에** 둔다: `cloud/src/library.js`(표·검색·핀) ·
 >   `library.tools.js`(도구 7개, cloud.tools.js가 싣는다 — 설치판 `search_library`와 이름이 같아 **런타임마다 하나만** 실린다) · 브라우저 `client/shared/cloud-library.js`.

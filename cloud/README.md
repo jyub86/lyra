@@ -48,6 +48,7 @@
 | `src/view-links.js` | 공개 보기 링크: 토큰(해시만 저장)·만료·취소 · 링크마다 숨긴 장 포함 여부(`include_hidden`) · 그 링크가 보여 주는 장만 담은 내용 · 미디어·대표 프레임 허용 목록 · 하루 상한(DO) |
 | `../client/viewer/` | 보기 링크 화면(`/v/_/`로 서빙) — 같은 렌더러 · 기본 = 전체 장 목록(한눈에) · 누르면 한 장씩 크게(키·탭·밀기) · 편집 UI 없음 |
 | `migrate/migrate.js` | 이전 도구(오너의 맥에서 실행) — `plan`·`run`·`members`·`verify` + 옮기는 날 `sync`(바뀐 행만 · 지운 행 지우기) |
+| `migrate/library-migrate.js` | 맥 PPT 라이브러리 → 클라우드 라이브러리(오너의 맥에서 — 설치판 변환기로 굽고 편집자로 올린다 · `--dry-run` · 하루 행 예산 · 이어 하기) |
 | `migrate/rollback.js` | 되돌리기 — DO 덤프 + R2 → 설치판 `worship.db` + `uploads/`(클라우드에 쓰지 않는다) |
 | `scripts/build-assets.js` | `client/`·`themes/`·`data/fonts` → `public/`(복사만) |
 | `scripts/deploy-config.js` | 주소를 넣은 배포 설정(`.wrangler.deploy.jsonc`, git 제외) |
@@ -58,6 +59,7 @@
 | `test/e2e-mcp.js` | 원격 MCP 쓰기 35개 — 역할별 목록(보기 링크 도구는 편집자만)·봇·업로드·`build_weekly_service`·내려받기 링크·보기 링크·로그·한도(합성 데이터) |
 | `test/e2e-view.js` | 공개 보기 링크 97개 — `wrangler dev`를 스스로 띄워(포트 8789) 로그인 없이 열기 · 숨긴 장 포함/빼기 · 미디어·대표 프레임 허용 목록 · 휴대폰·아이패드·PC 목록과 한 장씩 보기(헤드리스 크롬, 화면 사진) · 170장 요청 수 · 취소·만료·하루 상한·역할·헤더 |
 | `test/e2e-library.js` | PPT 라이브러리 58개 — wrangler dev(포트 8791)를 스스로 띄워 API(역할·행 수·중복·검색·범위·보기 링크) + 헤드리스 크롬(데스크톱·아이패드·휴대폰 — 올리기·찾기·넣기·고치기·지우기, 화면 사진) |
+| `test/e2e-library-migrate.js` | 라이브러리 옮기기 32개 — wrangler dev(포트 8792)를 스스로 띄워 합성 .pptx·.ppt(LibreOffice가 만든 진짜 파일)·PDF + 합성 설치판 DB로 미리 보기·역할·예산 멈춤·이어 하기·행 수·검색 글자·넣기·원본 그대로 |
 | `test/e2e-members.js` | 멤버 관리 29개 — wrangler dev(포트 8790)를 Access 수동 → 자동(가짜 Cloudflare API)으로 스스로 두 번 띄우고 헤드리스 크롬으로 화면까지(합성 데이터) |
 | `test/e2e-cutover.js` | 옮기는 날·되돌리기 18개 — wrangler dev를 읽기 전용 → 쓰기 가능으로 스스로 띄워 sync·verify·설치판 읽기 전용·이번 주 받기·rollback(합성 데이터) |
 | `../scripts/lyra-remote.js` | 주보 자동화용 셸 클라이언트(whoami 확인 · 업로드 · 도구 호출) — Claude Code와 같은 설정 파일을 읽는다 |
@@ -530,6 +532,44 @@ DO `create_library_item` 30장 **11ms**(R2 확인 31번 — 25개씩 나란히, 
 bun run cloud/test/e2e-library.js   # 58개 — wrangler dev(포트 8791)를 스스로 띄워 API(역할·행 수·중복·trigram/instr/NFD·범위·보기 링크) +
                                     # 헤드리스 크롬 데스크톱·아이패드 820·휴대폰 390(올리기·찾기·고르기·넣기·고치기·지우기·검토자·봇, 화면 사진)
 ```
+
+### 맥 라이브러리 옮기기(`migrate/library-migrate.js`)
+
+옛 라이브러리(설치판 `library_dir` — .pptx·.ppt 1천여 개)를 한 번에 옮기는 도구. **오너의 맥에서** 설치판의 변환기(LibreOffice · poppler · cwebp)로 굽고,
+편집기와 **같은 길**(`/api/tools` — `prepare_library_upload` → PUT → `create_library_item`)로 올린다. 클라우드에 새 끝점이 없다.
+
+- **읽기만**: 설치판 DB는 작업 폴더로 **사본**을 떠서 읽는다(WAL까지). 원본 PPT도 작업 폴더에 복사해서 변환한다(원본 옆에 LibreOffice 잠금 파일이 생기지 않게).
+  e2e가 원본 폴더(경로·크기·시각·내용)와 DB가 그대로인지 본다. 작업 폴더는 **저장소 밖**이어야 한다(실제 파일 이름·그림이 잠깐 들어간다 — 도구가 거절한다).
+- **굽기**: LibreOffice → PDF → `pdftoppm` 너비 **1920** → `cwebp` 품질 **85** + 표지 480 — 편집기 올리기(1920 · 0.85)와 같다. 한 항목 300장까지.
+- **제목·분류**: 파일 이름 정리(`cleanTitle` — 찬양 가사 데이터와 같은 규칙: `(WIDE)`·`16_9`·`PPT` 등을 뗀다) · 경로에 "찬송" → 찬송가, "찬양·CCM·복음성가" → 찬양, 그 밖 기타.
+- **검색 글자**(처음 있는 것, `text_source`): PPT 안 글자(20자 이상 — `ppt`) → 찬양 가사 데이터(같은 원본 파일을 OCR한 `songs` — `lyrics`) →
+  찬송가 본문(경로에 "찬송" + 이름의 "NNN장" — `hymn`) → 변환한 PDF 글자(`pdf`) → 없음(제목·파일 이름으로만 찾힌다). 옛 라이브러리는 가사가 **그림**인 PPT가 대부분이라
+  OCR 데이터·찬송가 본문이 중요하다.
+- **중복**: 내용이 같은 파일(sha256)은 한 항목. 이미 있는 원본은 서버가 알려 준다(`prepare_library_upload {source_sha256}` — 굽기 전에, 행 쓰기 0).
+- **하루 예산**: 무료 플랜 DO 행 쓰기 하루 100,000(UTC). 도구가 그날 쓴 행(응답 머리 `x-lyra-rows-written`)을 상태 파일에 적고, 다음 항목 추정
+  (`rowsFor` = 그림마다 2 + 항목당 5)까지 더해 `--max-rows`(기본 **60,000** — 평소 편집 몫을 남긴다)를 넘으면 멈추고 "내일(UTC) 같은 명령으로"라고 말한다.
+  추정은 **상한**이다 — 같은 그림(빈 장·같은 배경)은 서버가 한 번만 둔다(e2e: 같은 그림 두 장인 .ppt = 11 → 9).
+- **이어 하기**: 작업 폴더 `library-migrate-state.json`(파일마다 결과 · 날마다 쓴 행 · sha 캐시) + 잠금 파일. 죽었다 다시 돌려도 된다 — 끝난 항목은 건너뛰고,
+  실패한 항목만 다시 하고, 상태 파일을 잃어도 서버가 원본 sha256으로 "이미 있음"을 알려 준다(굽지 않고 행 쓰기 0). 클라우드에서 아무것도 지우지 않는다.
+- **인증**: 클라우드 설정 파일(`core/lib/cloud-config.js` — `--config` · `headers` 또는 `headersHelper`, 값은 찍지 않는다). **편집자·관리자**여야 한다 —
+  `whoami`가 그 밖이면 시작하지 않는다(종료코드 5). 주보 봇(automation) 설정은 라이브러리에 더할 수 없다. 길은 둘(오너가 고른다 — 아직 실측 안 함):
+  ① 잠깐 쓸 서비스 토큰을 Access에 만들고 `/_migrate/members`로 `bot:library-migrate` **editor**(짧은 만료)로 등록 → 끝나면 👥 멤버 관리에서 "등록 빼기" + Access 토큰 삭제
+  (스테이징 시험 토큰을 잠깐 editor로 올린 것과 같은 방식) ② 오너 계정 — `cloudflared access login <주소>` 뒤 `headersHelper`가 `{"cf-access-token": "<cloudflared access token -app=…>"}`를 찍는다.
+- 종료코드: 0 끝 또는 예산 멈춤 · 1 그 밖 오류 · 2 변환 도구·설정 파일 없음 · 3 인증 실패(토큰 만료·Access 거절 — 도중이면 거기서 멈춤) · 5 역할(편집자 아님)·읽기 전용.
+
+```sh
+# 미리 보기 — 클라우드에 아무것도 보내지 않는다(표본 몇 개만 실제로 구워 장당 크기·시간을 잰다). 파일별 계획(실제 이름)은 <작업 폴더>/dry-run.json
+bun run cloud/migrate/library-migrate.js --dry-run --db <설치판 폴더>/data/worship.db --state ~/lyra-library-migrate --sample 12 --jobs 3
+# 실제로 옮기기(오너 승인 뒤) — 편집자 설정으로
+bun run cloud/migrate/library-migrate.js --db <설치판 폴더>/data/worship.db --state ~/lyra-library-migrate --config ~/.config/lyra/library-migrate.json --jobs 3
+#   --limit N(먼저 몇 개만) · --max-rows 60000 · --dir <폴더>(설정 대신)
+bun run cloud/test/e2e-library-migrate.js   # 32개 — wrangler dev(포트 8792) + 합성 파일
+```
+
+**실제 폴더 미리 보기**(2026-12-05 — 읽기만, 표본 12개를 작업 폴더에 구워 보고 지움): 파일 1,122개 · 1.38GB(.pptx 738 · .ppt 384) → 같은 내용 3개 → **항목 1,119개** ·
+약 **9,671장**(확실 6,257 + .ppt 추정 3,414 — 377개는 찬양 가사 장 수 × 1.00, 6개는 표본 평균 8장) · 검색 글자 = PPT 안 글자 26 · 찬양 가사(OCR) 440 · 찬송가 본문 645 · PDF 글자/없음 8 ·
+장당 WebP 97KB · 표지 20KB · 파일당 19.5초 → **R2 약 956MB**(무료 10GB의 10%) · PUT 약 10,790번(무료 월 100만) · **DO 행 쓰기 약 27,175**(예산 60,000이면 **하루**) ·
+행 읽기 약 3,789 · 굽기·올리기 약 **2시간**(동시 3개). 표본: .ppt 8개 66장 139초 · .pptx 4개 29장 83초.
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
 

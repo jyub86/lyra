@@ -28,6 +28,33 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.38 (앱 안 확인창 — 브라우저 기본 confirm·alert·prompt를 없앴다)** — 구현 기준(현행). 2026-12-06 오너 보고 "웹 기본 확인이라 중간에 프레젠테이션이 꺼진다"
+> - 원인: 크로미움(크롬·엣지 — 윈도우 방송실 PC 포함)은 탭이 confirm/alert/prompt를 띄우면 **그 탭이 연 탭들**의 요소 전체 화면을 보안상 끈다
+>   (`WebContentsImpl::RunJavaScriptDialog` → `ForSecurityDropFullscreen`, crbug 728276). ▶ 발표는 편집기 링크(`target=_blank rel=noopener`)로 열려서
+>   noopener여도 편집기가 "원래 연 창"으로 남는다 → 편집기에서 장 하나만 지워도 발표 창이 F 전체 화면에서 빠졌다(헤드리스 실측 13ms, 창을 닫아도 안 돌아온다).
+>   발표 창의 JS·리모컨·타이머는 그대로 돈다(다른 프로세스) — "꺼진다" = 전체 화면이 풀려 편집기·바탕화면이 보이는 것. 브라우저 전체 화면(F11)은 안 풀린다.
+>   같은 규칙이 **파일 고르기 창**(`<input type=file>` — 올리기·가져오기)에도 걸린다(크로미움 소스) — 페이지에서는 못 막는다 → 방송실 PC는 F11 권장.
+>   아이패드 사파리는 재지 못했다(헤드리스 WebKit은 전체 화면이 안 된다) — 앱 안 창은 엔진과 상관없이 브라우저 창을 띄우지 않는다.
+> - **`client/shared/dialog.js`** (`ui.confirm · alert · prompt · form · choose · toast`, 약속(Promise) 기반 — 이벤트 루프를 막지 않는다):
+>   `<dialog>.showModal()`(뒤는 inert) · role alertdialog(입력칸이 있으면 dialog) · aria-labelledby/describedby · **위험 동작(`danger`) = 빨간 단추 + 첫 포커스 [취소]**
+>   (Enter = 취소) · Esc = 취소 · **Tab은 창 안에서 직접 돈다**(사파리는 기본 설정에서 Tab이 단추를 건너뛰어 창 밖으로 나갔다) · 닫으면 누른 단추로 포커스
+>   (사파리는 눌러도 포커스가 안 가서 마지막 pointerdown을 기억 — 메뉴 항목처럼 숨었으면 그 메뉴 단추) · 키·포인터가 편집기 단축키·메뉴 닫기로 새지 않는다
+>   (창 밖 포커스에서 친 Delete·⌘Z도) · 한 번에 하나(줄 세움) · 글자는 textContent만 · 한글 조합 중 Enter 무시 · visualViewport(화면 키보드 위로) ·
+>   손가락 기기 단추·입력칸 44px · 입력 글자 16px · 휴대폰 단추 반반 · 바깥 누르기 = 취소(입력창은 아님 — 적던 글이 날아가지 않게).
+>   토스트도 여기(`#toast` — 오류는 6초 + ✕ + assertive). 편집기 `failed(what, e)` = 오류 토스트. CSS `client/shared/styles/dialog.css`(편집기 index.html이 링크).
+> - 편집기의 기본 대화상자 **54곳** + v4.36 PPT 라이브러리 6곳(넣기·고치기·지우기 실패 = 오류 토스트, 충돌 = 알림창 뒤 최신으로, 지우기 = 위험 확인)을 모두 바꿨다. 새 예배·예배 고치기 = 입력창 하나에 칸 셋(`ui.form` — 날짜 형식 검사).
+>   .lyra 내보내기 = 셋 중 고르기(`ui.choose` — 예전 confirm은 [취소]가 "참조만"이라 그만둘 길이 없었다). 발표 바꾸기의 [이 예배로 발표]는 **진짜 링크**
+>   (새 탭이 사용자 동작으로 열리게 — 팝업 차단·사파리). 서비스 토큰 빼기(`bot:weekly-bulletin`) = 이름을 그대로 적는 입력창(틀리면 그 칸 아래 오류).
+>   발표 화면·공개 보기에는 창 모듈을 싣지 않는다(창은 동작한 그 창의 것).
+> - **다시 들이지 말 것**: `tests/dialog.test.js`가 client/ 전체에서 `confirm(` · `alert(` · `prompt(` · `beforeunload`를 찾으면 실패한다.
+>   beforeunload는 원래 없었다(로그아웃 전 저장 기다림 v4.35가 그 몫) — 새로 넣지 않는다(같은 크로미움 규칙으로 발표 창 전체 화면을 끈다).
+> - 시험 도구: `cloud/test/_dialog-hook.js` — CDP `wireDialogs(c, dialogs, dlg)`(관찰기 + 바인딩, `dlg.manual`이면 시험이 직접 누른다) ·
+>   페이지 안 `AUTO_ANSWER`(`__dlgAccept` · `__dlgValue` — null이면 입력창 취소). 예전 `Page.javascriptDialogOpening`/`window.confirm = …` 흉내는 이제 아무것도 못 잡는다.
+> - 시험: `bun run test` **294개**(`tests/dialog.test.js` 17 — 소스 가드 + 헤드리스 크롬 11), `cloud/test/e2e-dialogs.js` **34개**(wrangler dev — **대조군: 기본 confirm()
+>   → ▶ 발표 창 전체 화면 풀림** · 앱 안 창 동안 전체 화면 그대로 · 리모컨(present_goto)·→ 키로 넘어감 · 타이머 · 장/여러 장(Delete 키·Enter = 취소)/예배 지우기 ·
+>   새 예배 칸 검사 · 멤버 빼기 · 휴대폰 390·아이패드 820 화면 안·44px·16px), e2e-account 74 · e2e-mobile 146 · e2e-members 33 · e2e-bulk 27 · e2e-editor 18 ·
+>   e2e-write 29 · e2e-mcp 35 · e2e-view 97 · e2e-library 58(지우기 확인창 문장), cloud `bun test` 123. Playwright WebKit(데스크톱 1440 · 아이패드 820) 14/14.
+
 > ⚠️ **v4.37 (맥 PPT 라이브러리 → 클라우드 옮기기 도구)** — 구현 기준(현행). 설명·실제 폴더 미리 보기 숫자 = `cloud/README.md` "맥 라이브러리 옮기기"
 > - `cloud/migrate/library-migrate.js`(오너의 맥에서): 설치판 DB **사본**(library_dir · 찬양 가사 `songs` · 찬송가 본문) → 폴더 훑기(sha256 — 같은 내용 한 항목) →
 >   설치판 변환기(LibreOffice는 **원본을 작업 폴더에 복사해서** · pdftoppm 1920 · cwebp 85 · 표지 480) → 편집기와 같은 `/api/tools` 길(편집자·관리자만 — whoami로 확인, 봇은 종료코드 5).

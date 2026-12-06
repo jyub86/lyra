@@ -4422,7 +4422,7 @@ async function clibInsert() {
     if (res.slide_ids?.length) { setSingleSelection(res.slide_ids[res.slide_ids.length - 1]); render(); }
     closeCloudLibrary();
     toast(`📚 「${res.title}」 ${res.slide_ids.length}장을 넣었습니다`);
-  } catch (e) { alert("넣지 못했습니다: " + e.message); }
+  } catch (e) { failed("넣지 못했습니다", e); }
   finally { btn.disabled = false; }
 }
 async function clibSaveEdit(e) {
@@ -4443,14 +4443,16 @@ async function clibSaveEdit(e) {
     toast(r.changed ? "저장했습니다" : "바뀐 것이 없습니다");
     clibSearch();   // 목록의 이름·분류 수
   } catch (err) {
-    if (err.code === "CONFLICT") { alert("다른 사람이 먼저 고쳤습니다 — 최신 내용으로 다시 엽니다."); openClibItem(it.id); }
-    else alert("저장하지 못했습니다: " + err.message);
+    if (err.code === "CONFLICT") { await ui.alert({ title: "다른 사람이 먼저 고쳤습니다", message: "방금 고친 내용은 저장하지 않았습니다. 최신 내용으로 다시 엽니다." }); openClibItem(it.id); }
+    else failed("저장하지 못했습니다", err);
   } finally { btn.disabled = false; }
 }
 async function clibDelete() {
   const it = clib.item;
   if (!it) return;
-  if (!confirm(`「${it.title}」(${it.page_count}장)을 라이브러리에서 지울까요?\n\n이미 예배에 넣은 장은 그대로 남습니다. 지운 항목은 되살릴 수 없습니다(다시 올리면 됩니다).`)) return;
+  if (!(await ui.confirm({ title: `「${it.title}」(${it.page_count}장)을 라이브러리에서 지울까요?`,
+    message: "이미 예배에 넣은 장은 그대로 남습니다. 지운 항목은 되살릴 수 없습니다(다시 올리면 됩니다).",
+    confirmText: "라이브러리에서 지우기", danger: true }))) return;
   try {
     await callTool("delete_library_item", { item_id: it.id, base_rev: it.rev });
     clib.item = null;
@@ -4458,8 +4460,8 @@ async function clibDelete() {
     toast(`「${it.title}」을 지웠습니다`);
     await clibSearch();
   } catch (err) {
-    if (err.code === "CONFLICT") { alert("다른 사람이 먼저 고쳤습니다 — 최신 내용을 확인한 뒤 다시 지우세요."); openClibItem(it.id); }
-    else alert("지우지 못했습니다: " + err.message);
+    if (err.code === "CONFLICT") { await ui.alert({ title: "다른 사람이 먼저 고쳤습니다", message: "지우지 않았습니다. 최신 내용을 확인한 뒤 다시 지우세요." }); openClibItem(it.id); }
+    else failed("지우지 못했습니다", err);
   }
 }
 

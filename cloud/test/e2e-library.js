@@ -16,6 +16,7 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
+import { wireDialogs } from "./_dialog-hook.js";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLOUD = join(REPO, "cloud");
@@ -148,8 +149,8 @@ async function openPage(d, url, who) {
   const errors = [], dialogs = [], dlg = { accept: true };
   c.on((m) => {
     if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text);
-    if (m.method === "Page.javascriptDialogOpening") { dialogs.push(m.params.message); c.send("Page.handleJavaScriptDialog", { accept: dlg.accept }); }
   });
+  await wireDialogs(c, dialogs, dlg, { text: true });   // 앱 안 확인창(제목 + 본문)을 모으고 dlg.accept로 대답한다
   await c.send("Page.navigate", { url });
   const ev = async (expr) => { const r = await c.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "eval error"); return r.result?.result?.value; };
   const shot = async (name) => { const r = await c.send("Page.captureScreenshot", { format: "png" }); await Bun.write(join(shots, name), Buffer.from(r.result.data, "base64")); };

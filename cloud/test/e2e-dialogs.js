@@ -22,7 +22,7 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(BASE)) { console.error("�
 const SP = mkdtempSync(join(tmpdir(), "lyra-e2e-dialogs-"));
 const SHOTS = process.argv.find((a) => a.startsWith("--shots="))?.slice(8) || SP;
 mkdirSync(SHOTS, { recursive: true });
-const PORT = Number(process.env.E2E_CDP_PORT || 9339);
+const PORT = Number(process.env.E2E_CDP_PORT || 9341);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = "") => { results.push(!!ok); console.log(`${ok ? "✅" : "❌"} ${name}${detail ? ` — ${detail}` : ""}`); };

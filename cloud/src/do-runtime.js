@@ -77,21 +77,40 @@ export function createDoDb(storage) {
 // ── 발표 상태 저장소 (present.tools.js의 ctx.present) ─────────────────────────────────
 // DO는 WebSocket을 쥔 채 메모리에서 내려갈 수 있다(Hibernation). 발표 상태를 모듈 변수에만 두면 그때 epoch가
 // 바뀌어, 발표 화면이 "서버가 재시작됐다"고 보고 방금 온 휴대폰 리모컨 명령을 자기 위치로 덮어쓴다.
-// → SQLite 한 행에 둔다(넘길 때마다 행 쓰기 1개 — 일요일 수백 행, 하루 한도 10만과 무관).
+// → SQLite에 둔다. **세션마다 한 행**(v4.39 — 여러 발표 세션): 넘길 때마다 그 세션 행만 고친다(행 쓰기 1 — 일요일 수백 행).
+//   기본 세션(main)은 예전 행 'current'를 그대로 쓴다 — 배포해도 옮길 것이 없고, 되돌려도 예전 코드가 같은 행을 읽는다.
+//   다른 세션은 's:<id>'.
 export const DO_SQL = `
 CREATE TABLE IF NOT EXISTS present_state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS do_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
 
-export function createPresentStore(db) {
+const presentKey = (id) => (id === "main" ? "current" : `s:${id}`);
+const parse = (v) => { try { return JSON.parse(v); } catch { return null; } };
+
+// presenters(id) = 그 세션에 붙은 발표 화면 수(교회 DO가 WebSocket 태그로 센다).
+export function createPresentStore(db, { presenters, idleMs } = {}) {
   return {
-    load() {
-      const r = db.get("SELECT v FROM present_state WHERE k = 'current'");
-      try { return r ? JSON.parse(r.v) : null; } catch { return null; }
+    idleMs,
+    load(id = "main") {
+      const r = db.get("SELECT v FROM present_state WHERE k = ?", presentKey(id));
+      const st = r ? parse(r.v) : null;
+      return st ? { ...st, session: id } : null;
     },
     save(st) {
-      db.run("INSERT INTO present_state (k, v) VALUES ('current', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", JSON.stringify(st));
+      const id = st.session || "main";
+      db.run("INSERT INTO present_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", presentKey(id), JSON.stringify({ ...st, session: id }));
     },
+    list() {
+      return db.all("SELECT k, v FROM present_state WHERE k = 'current' OR k LIKE 's:%'")
+        .map((r) => { const st = parse(r.v); return st ? { ...st, session: r.k === "current" ? "main" : r.k.slice(2) } : null; })
+        .filter(Boolean);
+    },
+    remove(id) {
+      if (id === "main") return;   // 기본 세션은 비우기만 한다(present.tools.js)
+      db.run("DELETE FROM present_state WHERE k = ?", presentKey(id));
+    },
+    presenters: (id) => (presenters ? presenters(id) : 0),
   };
 }
 

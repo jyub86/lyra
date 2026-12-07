@@ -5,7 +5,7 @@
 import { initLocalRuntime, readonlyState } from "../core/runtime/local.js";
 import { existsSync, readSync, statSync } from "node:fs";
 import { handleApi } from "../adapters/http.js";
-import { websocket, wireWebSocketEvents } from "../adapters/ws.js";
+import { websocket, wireWebSocketEvents, socketData } from "../adapters/ws.js";
 import { closeDb } from "../core/db/index.js";
 import { ASSETS } from "../core/assets.generated.js";
 import { DATA_DIR, COMPILED } from "../core/lib/paths.js";
@@ -140,10 +140,9 @@ const server = serveOnFreePort({
     const url = new URL(req.url);
 
     if (url.pathname === "/ws") {
-      // 연결 역할을 소켓에 실어 발표 화면(presenter) 접속 수를 센다. 역할 미지정(구버전
-      // 클라이언트 등)은 "viewer"로 취급 → 발표 화면으로 오인해 "발표중"이 켜지지 않게 한다.
-      const role = url.searchParams.get("role") || "viewer";
-      return server.upgrade(req, { data: { role } }) ? undefined : new Response("expected websocket", { status: 426 });
+      // 연결 역할·발표 세션(?s=)을 소켓에 실어 세션마다 발표 화면(presenter) 접속 수를 센다. 역할 미지정(구버전
+      // 클라이언트 등)은 "viewer"로 취급 → 발표 화면으로 오인해 "발표중"이 켜지지 않게 한다. 세션이 없으면 기본 세션.
+      return server.upgrade(req, { data: socketData(url) }) ? undefined : new Response("expected websocket", { status: 426 });
     }
 
     const api = await handleApi(req, url);

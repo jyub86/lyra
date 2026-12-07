@@ -176,7 +176,55 @@ const slides = () => state.service?.slides || [];
 // 발표 화면과 같은 WebSocket present 이벤트를 따라가며, 현재 편집 중인 예배가
 // 발표 중인 예배와 같을 때만 해당 슬라이드에 .presenting 표시를 붙인다.
 // live=false(발표 화면이 모두 닫힘)이면 어떤 슬라이드도 발표 중이 아니다.
-const present = { service_id: null, index: 0, live: false, started_by: null, started_at: null };
+//
+// ★ 발표 세션이 여럿일 수 있다(v4.39 — 예: 기본·교육관). 이 기기는 그중 **하나를 따라간다**(present.session — 기기에 기억).
+//   따라가는 세션의 장에만 "발표중" 표시가 붙고, 📺 발표로 보내기·두 번 탭(휴대폰 리모컨)도 그 세션만 넘긴다.
+//   서버는 따라가는 세션의 넘기기만 이 편집기에 보내고({type:"follow"}로 바꾼다), 세션 목록은 생기고·끝나고·이름·예배가 바뀔 때 돌린다.
+const DEFAULT_SESSION = "main";
+const SESSION_KEY = "lyra.presentSession";
+const SID_RE = /^[A-Za-z0-9_-]{4,40}$/;
+function savedSession() {
+  try { const v = localStorage.getItem(SESSION_KEY); return v && SID_RE.test(v) ? v : DEFAULT_SESSION; } catch { return DEFAULT_SESSION; }
+}
+const present = { session: savedSession(), name: null, service_id: null, index: 0, live: false, started_by: null, started_at: null, driver: null };
+let presentSessions = [];       // 열린 발표 세션 목록(서버가 "sessions"로 돌린다)
+let pendingNewSession = null;   // { sid, at } 방금 연 새 세션 — 발표 창이 present_start 하기 전의 "없음"은 무시한다
+const multiSessions = () => presentSessions.length > 1 || present.session !== DEFAULT_SESSION;
+const sessionRow = (sid) => presentSessions.find((x) => x.session === sid) || null;
+// 이 기기가 따라갈 세션을 바꾼다(기기에 기억). 서버에 알려 그 세션의 넘기기만 받는다.
+function followSession(sid, { remember = true } = {}) {
+  if (!SID_RE.test(sid || "")) sid = DEFAULT_SESSION;
+  const changed = sid !== present.session;
+  present.session = sid;
+  if (remember) { try { localStorage.setItem(SESSION_KEY, sid); } catch {} }
+  const row = sessionRow(sid);
+  if (changed || row) Object.assign(present, {
+    name: row?.name ?? null, service_id: row?.service_id ?? null, index: row?.index ?? 0, live: !!row?.live,
+    started_by: row?.started_by ?? null, started_at: row?.started_at ?? null, driver: row?.driver ?? null,
+  });
+  if (presenceWs?.readyState === 1) presenceWs.send(JSON.stringify({ type: "follow", session: sid }));
+  updatePresentingMarker();
+}
+// 따라가던 세션이 끝났다 → 기본 세션으로(기본 세션은 늘 있다).
+function sessionGone(sid) {
+  if (sid !== present.session || sid === DEFAULT_SESSION) return;
+  const name = present.name || "그";
+  followSession(DEFAULT_SESSION);
+  toast(`발표 세션 “${name}”이(가) 끝났습니다 — 이제 기본 세션을 따라갑니다`);
+}
+function onSessions(list) {
+  presentSessions = Array.isArray(list) ? list : [];
+  const mine = sessionRow(present.session);
+  if (mine) {
+    // 목록은 넘기기 알림과 같은 순서로 온다(같은 DO가 차례로 보낸다) — 따라가는 세션 값도 맞춰 둔다.
+    Object.assign(present, { name: mine.name, driver: mine.driver ?? null, service_id: mine.service_id ?? null, index: mine.index ?? 0,
+      live: !!mine.live, started_by: mine.started_by ?? null, started_at: mine.started_at ?? null });
+    if (pendingNewSession?.sid === present.session) pendingNewSession = null;
+  } else if (present.session !== DEFAULT_SESSION && !(pendingNewSession?.sid === present.session && Date.now() - pendingNewSession.at < 20000)) {
+    sessionGone(present.session);
+  }
+  updatePresentingMarker();
+}
 function presentingSlideId() {
   if (!present.live || !state.service || present.service_id !== state.serviceId) return null;
   return slides()[present.index]?.id ?? null;
@@ -206,18 +254,24 @@ function updatePresentingBadgeText(btn, id) {
   btn.hidden = false;
   const otherService = present.service_id && present.service_id !== state.serviceId;
   btn.classList.toggle("other", !!otherService);
+  // 세션이 여럿이면 "발표중" 대신 따라가는 세션 이름을 단다(어느 화면 이야기인지 — 예: ● 교육관 3/40).
+  const label = multiSessions() ? (present.name || "세션") : "발표중";
+  const where = multiSessions() ? ` · 세션: ${present.name || present.session}` : "";
   if (otherService) {
     // 발표 중이지만 지금 편집 중인 예배가 아니다 → 누르면 그 예배로 전환.
-    btn.textContent = "● 발표중 · 다른 예배";
-    btn.title = "발표 중인 예배로 전환";
+    btn.textContent = `● ${label} · 다른 예배`;
+    btn.title = `발표 중인 예배로 전환${where}`;
   } else if (id != null) {
-    btn.textContent = `● 발표중 ${slides().findIndex((s) => s.id === id) + 1}/${slides().length}`;
-    btn.title = "발표 중인 슬라이드로 이동";
+    btn.textContent = `● ${label} ${slides().findIndex((s) => s.id === id) + 1}/${slides().length}`;
+    btn.title = `발표 중인 슬라이드로 이동${where}`;
   } else {
     // 같은 예배인데 그 자리가 없다(그 슬라이드를 지웠거나 순서가 줄었을 때).
-    btn.textContent = "● 발표중";
-    btn.title = "발표 중";
+    btn.textContent = `● ${label}`;
+    btn.title = `발표 중${where}`;
   }
+  // 따라가지 않는 다른 세션도 발표 중이면 알려 둔다(마우스를 올리면).
+  const others = presentSessions.filter((x) => x.live && x.session !== present.session);
+  if (others.length) btn.title += ` · 다른 세션 발표 중: ${others.map((x) => x.name).join(", ")}`;
 }
 // 상단바 표시 클릭 → 발표 중인 슬라이드(또는 예배)로 이동.
 async function goToPresenting() {
@@ -238,7 +292,8 @@ async function goToPresenting() {
   revealSlide(id);
 }
 function connectPresentWs() {
-  const ws = new WebSocket(wsUrl("/ws?role=editor"));
+  // 따라가는 세션을 주소에 싣는다(다시 붙을 때도) — 서버가 그 세션의 넘기기만 보낸다.
+  const ws = new WebSocket(wsUrl(`/ws?role=editor&s=${encodeURIComponent(present.session)}`));
   presenceWs = ws;
   ws.onopen = () => syncPresence(true);
   ws.onmessage = (ev) => {
@@ -247,12 +302,23 @@ function connectPresentWs() {
     // 내가 만든 변경(origin === 내 탭)은 이미 화면에 반영돼 있으니 무시.
     if (m.type === "changed") { if (m.origin !== CLIENT_ID) onRemoteChange(m); return; }
     if (m.type === "presence") { onPresence(m.list); return; }
+    if (m.type === "sessions") { onSessions(m.list); return; }
     if (m.type !== "present") return;
+    if ((m.session || DEFAULT_SESSION) !== present.session) return;   // 따라가기를 바꾸는 사이에 온 예전 세션 소식
+    if (m.action === "missing") {
+      // 없는 세션 — 방금 연 새 세션이면 발표 창이 만들 때까지 기다린다. 아니면 기본 세션으로.
+      if (pendingNewSession?.sid === m.session && Date.now() - pendingNewSession.at < 20000) return;
+      sessionGone(m.session);
+      return;
+    }
+    if (m.name) present.name = m.name;
+    if (m.action === "end") { present.live = false; present.service_id = m.service_id ?? null; updatePresentingMarker(); return; }
     if ("service_id" in m) present.service_id = m.service_id;
     if (typeof m.index === "number") present.index = m.index;
     if ("live" in m) present.live = !!m.live;
     if ("started_by" in m) present.started_by = m.started_by;
     if ("started_at" in m) present.started_at = m.started_at;
+    if ("driver" in m) present.driver = m.driver;
     updatePresentingMarker();
   };
   ws.onclose = () => {
@@ -651,10 +717,12 @@ async function loadServices(selectId) {
     o.textContent = `${s.date} ${s.worship_part} · ${s.title}`;
     sel.appendChild(o);
   }
-  // 초기 로드(명시적 선택 없음)에선 현재 발표 중인 예배를 우선 선택 → 진행 중 발표를 끊지 않고 동기화.
+  // 초기 로드(명시적 선택 없음)에선 이 기기가 따라가는 세션에서 발표 중인 예배를 우선 선택 → 진행 중 발표를 끊지 않고 동기화.
   let target = selectId;
   if (!target) {
-    const ps = await callTool("get_presentation_state").catch(() => ({}));
+    const ps = await callTool("get_presentation_state", { session: present.session, sessions: true })
+      .catch(() => callTool("get_presentation_state", { sessions: true })).catch(() => ({}));   // 따라가던 세션이 끝났으면 기본 세션
+    if (ps?.sessions) onSessions(ps.sessions);
     target = (ps?.service_id && state.services.some((s) => s.id === ps.service_id)) ? ps.service_id : state.services[0]?.id;
   }
   if (target) { sel.value = target; await selectService(target); }
@@ -673,22 +741,32 @@ async function selectService(id) {
   // ★ 예배를 열거나 바꾸는 것은 발표 화면에 아무 영향이 없다(설계 3.4 발표 세션 분리).
   //   예전엔 여기서 present_set_service를 불러, 여러 곳에서 편집하면 발표 화면이 엉뚱한 예배로 넘어갔다.
   //   발표할 예배는 ▶ 발표(present_start)로만 바뀐다 — 링크만 이 예배로 맞춰 둔다.
-  $("open-presenter").href = presenterUrl(id);
+  $("open-presenter").href = presenterUrl(id, present.session);
   syncPresence();
 }
 
-// ▶ 발표 = 발표 세션 시작. 발표 화면이 /presenter/?start=<예배>로 열리며 present_start를 부른다.
-const presenterUrl = (id) => (id ? `/presenter/?start=${encodeURIComponent(id)}` : "/presenter/");
+// ▶ 발표 = 발표 세션 시작. 발표 화면이 /presenter/?s=<세션>&start=<예배>로 열리며 present_start를 부른다.
+// 기본 세션이면 예전 주소 그대로(/presenter/?start=…). 새 세션은 name까지(발표 창이 그 이름으로 만든다).
+function presenterUrl(id, sid = DEFAULT_SESSION, name = null) {
+  const q = new URLSearchParams();
+  if (sid && sid !== DEFAULT_SESSION) q.set("s", sid);
+  if (id) q.set("start", id);
+  if (name) q.set("name", name);
+  const qs = q.toString();
+  return `/presenter/${qs ? `?${qs}` : ""}`;
+}
 function serviceName(id) {
   const s = state.services.find((x) => x.id === id);
   return s ? `${s.date} ${s.worship_part} · ${s.title}` : "다른 예배";
 }
-// 다른 예배가 지금 발표 화면에 나가고 있으면 먼저 묻는다(예배 중 실수로 바꾸지 않게).
-const switchingPresentation = () => !!(present.live && present.service_id && present.service_id !== state.serviceId);
-function switchQuestion(href) {
+// 다른 예배가 지금 그 세션의 발표 화면에 나가고 있으면 먼저 묻는다(예배 중 실수로 바꾸지 않게).
+const switchingPresentation = (p = present) => !!(p.live && p.service_id && p.service_id !== state.serviceId);
+function switchQuestion(href, p = present) {
+  const where = multiSessions() ? `“${p.name || "기본"}” 세션의 ` : "";
+  const by = p.driver?.who ? ` (${peerLabel(p.driver.who)} · ${agoText(p.driver.at)})` : "";
   return {
     title: "발표를 이 예배로 바꿀까요?",
-    message: `지금 발표 화면에는 다른 예배(${serviceName(present.service_id)})가 나가고 있습니다.\n` +
+    message: `지금 ${where}발표 화면에는 다른 예배(${serviceName(p.service_id)})가 나가고 있습니다${by}.\n` +
       "바꾸면 발표 화면이 바로 이 예배의 첫 장으로 넘어갑니다.",
     confirmText: "이 예배로 발표", cancelText: "그대로 두기", danger: true, href,
   };
@@ -697,15 +775,178 @@ async function confirmSwitchPresentation() {
   if (!switchingPresentation()) return true;
   return ui.confirm(switchQuestion());
 }
+function agoText(at) {
+  const t = Date.parse(at || "");
+  if (!Number.isFinite(t)) return "";
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  return m < 1 ? "방금" : m < 60 ? `${m}분 전` : m < 24 * 60 ? `${Math.floor(m / 60)}시간 전` : `${Math.floor(m / 1440)}일 전`;
+}
+// 다른 사람이 그 세션을 넘기고 있나(소프트 표시 — 잠그지 않는다). 로그인이 있는 클라우드에서만 사람을 가린다
+// (설치판은 탭마다 이름이 달라 같은 사람도 남으로 보인다). 같은 사람의 다른 기기(같은 이메일)는 남이 아니다.
+function drivenByOther(row) {
+  if (!row?.live || !row.driver?.who || !state.cloud || !account?.id) return false;
+  return row.driver.who.replace(/ \(.*\)$/, "") !== account.id;
+}
+function takeoverQuestion(row, href) {
+  const who = peerLabel(row.driver?.who) || "다른 사람";
+  return {
+    title: `${who}님이 “${row.name}” 세션을 넘기고 있습니다`,
+    message: `마지막 조작 ${agoText(row.driver?.at)} · ${row.service_id ? serviceName(row.service_id) : "예배 없음"} ${row.index + 1}번째 장.\n` +
+      "이어받으면 이 기기에서도 이 세션을 넘깁니다(두 사람이 같이 넘기면 화면이 섞입니다 — 먼저 말씀하세요).",
+    confirmText: "이어받기", cancelText: "그만두기", href,
+  };
+}
+
+// ▶ 발표 → 어느 세션으로 발표할지 고른다(이 기기가 마지막에 고른 세션이 맨 먼저 · 첫 포커스 — Enter면 바로 연다).
+// 세션마다: ▶ 발표 창 열기(진짜 링크 — 팝업 차단·사파리) · 📱 리모컨(창 없이 이 기기에서 넘기기) · ⋯(이름 바꾸기·끝내기).
+// 맨 아래 ＋ 새 세션(이름 — 예: 교육관). ⌘/Ctrl·가운데 단추로 누르면 묻지 않고 마지막 세션으로 바로 연다.
 function wirePresentButton() {
   const a = $("open-presenter");
   a.onclick = (e) => {
-    a.href = presenterUrl(state.serviceId);   // 링크를 연 직후에 쓰인다(기본 동작은 핸들러 뒤)
-    if (!switchingPresentation()) return;    // 묻을 것 없음 → 링크 그대로(새 창)
-    // 물어야 하면 링크는 멈추고, 확인 단추가 같은 주소의 링크가 된다(그 단추를 누른 동작으로 새 창이 열린다 — 팝업 차단 없음).
+    a.href = presenterUrl(state.serviceId, present.session);
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;   // 묻지 않고 마지막 세션으로(새 탭)
     e.preventDefault();
-    ui.confirm(switchQuestion(a.href));
+    openSessionPicker();
   };
+}
+
+const canDrive = () => !state.role || ["automation", "editor", "admin"].includes(state.role);
+async function openSessionPicker() {
+  try {
+    const r = await callTool("get_presentation_state", { session: DEFAULT_SESSION, sessions: true });
+    if (r?.sessions) onSessions(r.sessions);
+  } catch { /* 목록을 못 받아도 아는 것으로 */ }
+  if (!presentSessions.length) presentSessions = [{ session: DEFAULT_SESSION, name: "기본", default: true, live: false, service_id: null, index: 0 }];
+  const choice = await ui.sheet({
+    title: "어느 발표 세션으로 발표할까요?",
+    message: `발표할 예배: ${serviceName(state.serviceId)}\n세션마다 발표 화면·넘기기가 따로입니다(예: 기본 · 교육관). 이 기기는 고른 세션을 기억합니다.`,
+    wide: true,
+    build: buildSessionSheet,
+    onSubmit: () => { const a = document.activeElement?.closest?.(".ps-new")?.querySelector(".ps-new-open"); a?.click(); },
+  });
+  if (!choice) return;
+  const row = sessionRow(choice.sid) || { session: choice.sid, name: choice.name || "새 세션" };
+  if (choice.act === "opened") {
+    // 따라가기는 링크를 누른 그 순간 이미 바꿨다(openedNow) — 여기는 창이 닫힌 뒤(뒤 탭이면 늦을 수 있다)
+    toast(`“${choice.name || row.name}” 세션으로 발표 창을 열었습니다 — 이 기기도 이 세션을 따라갑니다`);
+  } else if (choice.act === "confirm") {
+    // 다른 예배가 나가는 중이거나 다른 사람이 넘기는 중 → 확인 단추가 진짜 링크(그 단추를 누른 동작으로 새 창)
+    const href = presenterUrl(state.serviceId, choice.sid);
+    const switching = switchingPresentation(row);
+    const q = switching ? switchQuestion(href, row) : takeoverQuestion(row, href);
+    if (await ui.confirm({ ...q, onOpen: () => openedNow(choice.sid) })) {
+      toast(switching ? `“${row.name}” 세션에서 이 예배를 발표합니다` : `“${row.name}” 세션을 이어받았습니다`);
+    }
+  } else if (choice.act === "follow") {
+    if (drivenByOther(row) && !(await ui.confirm({ ...takeoverQuestion(row), href: undefined }))) return;
+    followSession(choice.sid);
+    toast(`이제 이 기기는 “${row.name}” 세션을 넘깁니다(📺 발표로 보내기 · 두 번 탭)`);
+  } else if (choice.act === "more") {
+    await sessionMore(row);
+  }
+}
+
+// 발표 창 링크를 누른 그 순간 — 이 기기가 그 세션을 따라가게 한다. 창이 닫히기(done)를 기다리면 안 된다:
+// 새 발표 창이 앞으로 오면 이 탭은 뒤로 가고 크롬이 뒤 탭 타이머를 몇 초씩 늦춰(e2e 실측) 그동안 편집기·리모컨이 예전 세션을 넘긴다.
+function openedNow(sid, created = false) {
+  if (created) pendingNewSession = { sid, at: Date.now() };
+  followSession(sid);
+}
+
+function buildSessionSheet(done) {
+  const list = elx("div", "ps-list");
+  const reviewer = !canDrive();
+  for (const row of presentSessions) {
+    const item = elx("div", "ps-row" + (row.session === present.session ? " current" : "") + (row.live ? " live" : ""));
+    const main = elx("div", "ps-main");
+    const head = elx("div", "ps-head");
+    head.append(elx("span", "ps-dot", row.live ? "●" : "○"), elx("span", "ps-name", row.name || "세션"));
+    if (row.session === present.session) head.append(elx("span", "ps-tag", "이 기기"));
+    main.append(head);
+    const bits = [row.live ? `발표 화면 ${row.presenters || 1}개` : "발표 화면 없음"];
+    if (row.service_id) bits.push(`${serviceName(row.service_id)} · ${row.index + 1}번째 장${row.blackout ? " · 검은 화면" : ""}`);
+    if (row.driver?.who) bits.push(`${peerLabel(row.driver.who)} ${agoText(row.driver.at)}`);
+    main.append(elx("div", "ps-sub", bits.join(" · ")));
+    const acts = elx("div", "ps-acts");
+    const needAsk = !reviewer && (switchingPresentation(row) || drivenByOther(row));
+    let open;
+    if (needAsk) {
+      open = elx("button", "ld-btn ld-primary ps-open", "▶ 발표 창 열기");
+      open.type = "button";
+      open.onclick = () => done({ act: "confirm", sid: row.session });
+    } else {
+      open = elx("a", "ld-btn ld-primary ps-open", reviewer ? "▶ 발표 창(따라가기)" : "▶ 발표 창 열기");
+      // 검토자(방송실 PC 토큰)는 시작할 수 없다 → 그 세션을 따라가기만 하는 창
+      open.href = reviewer ? presenterUrl(null, row.session) : presenterUrl(state.serviceId, row.session);
+      open.target = "_blank"; open.rel = "noopener";
+      open.onclick = () => { openedNow(row.session); setTimeout(() => done({ act: "opened", sid: row.session, name: row.name }), 0); };
+    }
+    open.title = row.live && row.service_id === state.serviceId ? "같은 예배면 지금 위치 그대로 창을 하나 더 엽니다" : "이 세션에서 이 예배를 발표합니다";
+    if (row.session === present.session) open.dataset.autofocus = "";
+    acts.append(open);
+    const follow = elx("button", "ld-btn ps-follow", "📱 리모컨");
+    follow.type = "button";
+    follow.title = "발표 창은 열지 않고, 이 기기의 📺 발표로 보내기·두 번 탭이 이 세션을 넘깁니다";
+    follow.onclick = () => done({ act: "follow", sid: row.session });
+    acts.append(follow);
+    if (!reviewer) {
+      const more = elx("button", "ld-btn ps-more", "⋯");
+      more.type = "button"; more.title = "이름 바꾸기 · 세션 끝내기"; more.setAttribute("aria-label", `${row.name} 세션: 이름 바꾸기 · 끝내기`);
+      more.onclick = () => done({ act: "more", sid: row.session });
+      acts.append(more);
+    }
+    item.append(main, acts);
+    list.append(item);
+  }
+  if (reviewer) return [list];
+  // ＋ 새 세션 — id를 여기서 정해 링크 주소에 싣는다(발표 창이 그 id로 만든다 — 서버에 먼저 묻지 않아야 진짜 링크로 열 수 있다).
+  const box = elx("div", "ps-new");
+  if (presentSessions.length >= 8) {
+    box.append(elx("p", "ps-sub", "발표 세션은 8개까지 열 수 있습니다 — 쓰지 않는 세션을 ⋯ → 끝내기로 닫으세요."));
+    return [list, box];
+  }
+  const sid = (crypto.randomUUID?.() || `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 36);
+  const taken = new Set(presentSessions.map((x) => x.name));
+  let n = 2; while (taken.has(`세션 ${n}`)) n++;
+  const lab = elx("label", "ps-new-label", "＋ 새 세션");
+  const inp = elx("input", "ld-input ps-new-name");
+  inp.type = "text"; inp.maxLength = 30; inp.placeholder = `이름(예: 교육관) — 비우면 “세션 ${n}”`; inp.autocomplete = "off";
+  inp.setAttribute("aria-label", "새 세션 이름");
+  const go = elx("a", "ld-btn ps-new-open", "▶ 새 세션으로 발표");
+  go.target = "_blank"; go.rel = "noopener";
+  const nameOf = () => inp.value.trim().replace(/\s+/g, " ").slice(0, 30) || `세션 ${n}`;
+  const sync = () => { go.href = presenterUrl(state.serviceId, sid, nameOf()); };
+  inp.addEventListener("input", sync);
+  sync();
+  go.onclick = () => { sync(); openedNow(sid, true); setTimeout(() => done({ act: "opened", sid, name: nameOf(), created: true }), 0); };
+  lab.append(inp);
+  box.append(lab, go);
+  return [list, box];
+}
+
+async function sessionMore(row) {
+  const pick = await ui.choose({
+    title: `“${row.name}” 세션`,
+    message: row.live ? `발표 화면 ${row.presenters || 1}개가 이 세션을 따라가고 있습니다.` : "이 세션을 따라가는 발표 화면이 없습니다.",
+    choices: [{ value: "rename", text: "이름 바꾸기" }, { value: "end", text: row.default ? "비우기" : "세션 끝내기" }],
+  });
+  if (pick === "rename") {
+    const name = await ui.prompt({ title: "세션 이름 바꾸기", label: "새 이름", value: row.name, maxLength: 30, confirmText: "바꾸기",
+      hint: "발표 창의 제목과 안내 줄에 보입니다(화면 출력에는 나오지 않습니다)." });
+    if (name == null) return;
+    try { await callTool("present_session_rename", { session: row.session, name }); toast("세션 이름을 바꿨습니다"); }
+    catch (e) { failed("이름을 바꾸지 못했습니다", e); }
+  } else if (pick === "end") {
+    const ok = await ui.confirm({
+      title: row.default ? "기본 세션을 비울까요?" : `“${row.name}” 세션을 끝낼까요?`,
+      message: (row.live ? `이 세션의 발표 화면 ${row.presenters || 1}개는 지금 화면을 그대로 두고 혼자 넘깁니다(리모컨·편집기는 더 이상 닿지 않습니다).\n` : "") +
+        (row.default ? "기본 세션은 없어지지 않고 비워집니다(예전 발표 주소·즐겨찾기는 계속 이 세션을 따라갑니다)." : "다시 쓰려면 ▶ 발표에서 새 세션을 여세요."),
+      confirmText: row.default ? "비우기" : "세션 끝내기", danger: true,
+    });
+    if (!ok) return;
+    try { await callTool("present_session_end", { session: row.session }); toast(row.default ? "기본 세션을 비웠습니다" : "세션을 끝냈습니다"); }
+    catch (e) { failed("세션을 끝내지 못했습니다", e); }
+  }
 }
 
 // ===== 실행취소 / 다시실행 (⌘/Ctrl+Z · ⌘/Ctrl+Shift+Z) =====
@@ -797,7 +1038,7 @@ function initThemeSelect() {
     const r = await callTool("set_service_transition", { service_id: state.serviceId, transition: e.target.value, base_rev: state.service?.rev });
     state.service.transition = e.target.value;
     if (r?.rev != null) state.service.rev = r.rev;   // 다시 읽지 않으므로 rev를 직접 맞춘다(다음 쓰기가 자기 자신과 충돌하지 않게)
-    try { await callTool("present_reload"); } catch {}
+    try { await callTool("present_reload", { service_id: state.serviceId }); } catch {}   // 이 예배를 띄운 세션 모두
   };
 }
 
@@ -3071,14 +3312,20 @@ async function duplicateService() {
   toast("다른 이름으로 저장됨");
 }
 async function presentIndex(i) {
-  // 발표 화면이 다른 예배를 보여 주고 있으면 확인을 받은 뒤 이 예배로 새 세션(present_start).
+  // 이 기기가 따라가는 세션(휴대폰 리모컨 · 📺 발표로 보내기 · 두 번 탭)만 넘긴다.
+  // 그 세션의 발표 화면이 다른 예배를 보여 주고 있으면 확인을 받은 뒤 이 예배로 새로 시작(present_start).
+  if (present.session !== DEFAULT_SESSION && presentSessions.length && !sessionRow(present.session)) sessionGone(present.session);
   if (!(await confirmSwitchPresentation())) return;
   const switching = present.service_id !== state.serviceId;
+  const args = { session: present.session, service_id: state.serviceId, page_index: i };
   try {
-    if (switching) await callTool("present_start", { service_id: state.serviceId, page_index: i });
-    else await callTool("present_goto", { service_id: state.serviceId, page_index: i });
-    msg("add-msg", "발표 화면으로 전송");
-  } catch (e) { msg("add-msg", e.message, true); }
+    if (switching) await callTool("present_start", args);
+    else await callTool("present_goto", args);
+    msg("add-msg", multiSessions() ? `발표 화면(${present.name || "세션"})으로 전송` : "발표 화면으로 전송");
+  } catch (e) {
+    if (e.code === "NOT_FOUND") { sessionGone(present.session); msg("add-msg", "그 발표 세션은 끝났습니다 — 기본 세션을 따라갑니다. 다시 보내 주세요.", true); return; }
+    msg("add-msg", e.message, true);
+  }
 }
 function presentHere() {
   const i = slides().findIndex((s) => s.id === state.selected);

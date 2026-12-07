@@ -22,7 +22,7 @@ const CATEGORIES = [
   ["미디어 · 임포트", ["upload_media", "import_pdf", "set_video_background"]],
   ["PPT 라이브러리", ["get_library_dir", "set_library_dir", "index_library", "search_library"]],
   ["테마 · 폰트", ["list_fonts"]],
-  ["발표 제어", ["get_presentation_state", "present_goto", "present_blackout", "present_reload"]],
+  ["발표 제어", ["get_presentation_state", "present_start", "present_goto", "present_blackout", "present_reload", "present_session_rename", "present_session_end"]],
   ["시스템", ["whoami", "list_network_addresses"]],
 ];
 

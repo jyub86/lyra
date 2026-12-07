@@ -2,20 +2,31 @@
 // Bridges the present_* tools (which publish on the event bus) to presenter clients.
 // Tools stay transport-agnostic; this is the only place that knows about sockets.
 // (클라우드는 같은 일을 교회 Durable Object가 한다 — cloud/src/church.js)
+//
+// 발표 세션이 여럿일 수 있다(v4.39): 발표 화면은 주소의 ?s=<세션>(없으면 기본 세션)으로 붙고 그 세션 소식만 받는다.
+// 편집기·휴대폰 리모컨은 따라갈 세션을 {type:"follow", session}으로 바꾼다. 세션 목록은 편집기 모두에 "sessions"로.
 import { changedMessage } from "../core/lib/changes.js";
-import { loadPresentState } from "../core/tools/present.tools.js";
+import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION, memoryPresentStore } from "../core/tools/present.tools.js";
 import { readPresence, presenceList } from "../core/lib/presence.js";
 
 const TOPIC = "present";
+const LIST_ACTIONS = new Set(["start", "end", "rename"]);
 const clients = new Set();
-// live = 발표 화면(presenter)이 하나라도 연결돼 있는지. 편집기는 이 값으로 "발표중"
-// 표시를 켜고 끈다. 발표 화면을 닫으면 live=false로 브로드캐스트된다.
-// seq/epoch = 발표 상태 순서 번호(present.tools.js 참고). 새 연결은 지금 값을 받아
-// 서버가 재시작됐는지(epoch가 다른지) 알 수 있다.
-let lastState = null;   // 첫 연결 때 발표 상태 저장소에서 읽는다
-const state = () => (lastState ??= { action: "init", ...loadPresentState({}), live: false });
-let presenters = 0;
-let darkTimer = null;   // 발표 화면 새로고침(잠깐 끊김)에 깜박이지 않도록 유예 타이머
+const darkTimers = new Map();   // 세션 → 발표 화면 새로고침(잠깐 끊김)에 깜박이지 않도록 유예 타이머
+const lastRun = new Map();      // 세션 → 마지막으로 알린 회차(예배가 바뀌면 세션 목록도 돌린다)
+
+const sessionOf = (ws) => (ws.data?.role === "presenter" ? ws.data.session : ws.data?.follow) || DEFAULT_SESSION;
+const isPresenter = (ws) => ws.data?.role === "presenter";
+
+// 세션마다 붙은 발표 화면 수 — 발표 상태 저장소가 live 표시·저절로 끝내기에 쓴다.
+export function presenterCount(sid = DEFAULT_SESSION) {
+  let n = 0;
+  for (const ws of clients) if (isPresenter(ws) && sessionOf(ws) === sid) n++;
+  return n;
+}
+memoryPresentStore.setPresenterCounter(presenterCount);
+
+const ctx0 = () => ({ present: null, events: null, origin: null });
 
 export function broadcast(obj) {
   const s = JSON.stringify(obj);
@@ -24,10 +35,39 @@ export function broadcast(obj) {
   }
 }
 
-function setLive(live) {
-  if (state().live === live) return;
-  lastState = { ...state(), live };
-  broadcast({ type: "present", ...lastState });
+function sendSession(sid, obj) {
+  const s = JSON.stringify(obj);
+  for (const ws of clients) {
+    if (sessionOf(ws) !== sid) continue;
+    try { ws.send(s); } catch {}
+  }
+}
+
+function sendViewers(obj) {
+  const s = JSON.stringify(obj);
+  for (const ws of clients) {
+    if (isPresenter(ws)) continue;
+    try { ws.send(s); } catch {}
+  }
+}
+
+function sessionInit(sid) {
+  const st = loadSession(ctx0(), sid);
+  if (!st) return { type: "present", action: "missing", session: sid, live: presenterCount(sid) > 0 };
+  return { type: "present", action: "init", ...st, session: sid, live: presenterCount(sid) > 0 };
+}
+function sessionsMsg() {
+  const c = ctx0();
+  return { type: "sessions", list: listSessions(c).map((st) => sessionSummary(c, st)) };
+}
+
+function liveChanged(sid, except = null) {
+  const init = sessionInit(sid);
+  if (init.action !== "missing") {
+    const s = JSON.stringify(init);
+    for (const ws of clients) if (ws !== except && sessionOf(ws) === sid) { try { ws.send(s); } catch {} }
+  }
+  sendViewers(sessionsMsg());
 }
 
 // 접속자 표시 — 편집기 소켓마다 마지막으로 보낸 값(설치판에는 로그인이 없어 who는 없다 → 기기 이름으로 보인다).
@@ -38,36 +78,61 @@ function sendPresence() {
   broadcast({ type: "presence", list: presenceNow() });
 }
 
+function readFollow(text) {
+  if (typeof text !== "string" || text.length > 200 || !text.includes('"follow"')) return undefined;
+  let m; try { m = JSON.parse(text); } catch { return undefined; }
+  if (m?.type !== "follow") return undefined;
+  return validSessionId(m.session) ? m.session : DEFAULT_SESSION;
+}
+
+// 서버가 upgrade에서 붙일 data — 역할 + 세션(?s=). 잘못된 세션 id는 기본 세션으로.
+export function socketData(url) {
+  const role = url.searchParams.get("role") || "viewer";
+  const asked = url.searchParams.get("s");
+  const sid = validSessionId(asked) ? asked : DEFAULT_SESSION;
+  return role === "presenter" ? { role, session: sid } : { role, follow: sid };
+}
+
 // Bun.serve websocket handlers.
 export const websocket = {
   open(ws) {
+    const sid = sessionOf(ws);
+    const presenter = isPresenter(ws);
+    const wasLive = presenter && presenterCount(sid) > 0;
     clients.add(ws);
-    if (ws.data?.role === "presenter") {
-      presenters++;
-      clearTimeout(darkTimer); darkTimer = null;   // 재접속 → "발표 꺼짐" 예약 취소
-      if (!state().live) setLive(true);             // 첫 발표 화면 → live 통지
+    if (presenter) { clearTimeout(darkTimers.get(sid)); darkTimers.delete(sid); }   // 재접속 → "발표 꺼짐" 예약 취소
+    ws.send(JSON.stringify(sessionInit(sid)));   // catch new clients up
+    if (presenter && !wasLive) liveChanged(sid, ws);   // 첫 발표 화면 → live 통지
+    if (!presenter) {
+      ws.send(JSON.stringify({ type: "presence", list: presenceNow() }));
+      ws.send(JSON.stringify(sessionsMsg()));
     }
-    ws.send(JSON.stringify({ type: "present", ...state(), live: presenters > 0 })); // catch new clients up
-    if (ws.data?.role !== "presenter") ws.send(JSON.stringify({ type: "presence", list: presenceNow() }));
   },
   close(ws) {
     clients.delete(ws);
     if (ws.data?.presence) sendPresence();
-    if (ws.data?.role === "presenter") {
-      presenters = Math.max(0, presenters - 1);
-      if (presenters === 0) {
+    if (isPresenter(ws)) {
+      const sid = sessionOf(ws);
+      if (presenterCount(sid) === 0) {
         // 새로고침으로 잠깐 끊겼다가 다시 붙는 경우를 대비해 잠깐 유예 후 "발표 꺼짐" 통지.
-        clearTimeout(darkTimer);
-        darkTimer = setTimeout(() => { if (presenters === 0) setLive(false); }, 1500);
+        clearTimeout(darkTimers.get(sid));
+        darkTimers.set(sid, setTimeout(() => { darkTimers.delete(sid); if (presenterCount(sid) === 0) liveChanged(sid); }, 1500));
       }
     }
   },
   message(ws, text) {
-    // 발표 화면은 따라가기만 한다 — 조작은 present_* 도구(HTTP)로 온다. 편집기는 접속자 표시만 보낸다.
-    if (ws.data?.role === "presenter") return;
-    const p = readPresence(typeof text === "string" ? text : new TextDecoder().decode(text));
-    if (!p) return;
+    // 발표 화면은 따라가기만 한다 — 조작은 present_* 도구(HTTP)로 온다. 편집기는 접속자 표시·따라갈 세션만 보낸다.
+    if (isPresenter(ws)) return;
     if (!ws.data) return;   // 서버가 upgrade에서 항상 객체를 붙인다
+    const raw = typeof text === "string" ? text : new TextDecoder().decode(text);
+    const follow = readFollow(raw);
+    if (follow !== undefined) {
+      ws.data.follow = follow;
+      ws.send(JSON.stringify(sessionInit(follow)));
+      return;
+    }
+    const p = readPresence(raw);
+    if (!p) return;
     ws.data.presence = { ...p, who: null, at: new Date().toISOString() };
     sendPresence();
   },
@@ -75,12 +140,15 @@ export const websocket = {
 
 // 이벤트 버스 → 소켓. 서버가 시작할 때 한 번 부른다(런타임의 events를 넘긴다).
 export function wireWebSocketEvents(events) {
-  // present_* tools publish the full current state here.
+  // present_* tools publish the full current state of one session here → 그 세션의 발표 화면·따라가는 편집기에만.
   events.subscribe(TOPIC, (st) => {
-    const { origin, nonce, ...rest } = st || {};
-    lastState = { ...state(), ...rest, live: presenters > 0 };
+    const { origin, nonce, reason, ...rest } = st || {};
+    const sid = rest.session || DEFAULT_SESSION;
     // origin·nonce는 이번 명령에만 붙는다(새로 붙는 연결의 따라잡기 메시지에는 넣지 않는다).
-    broadcast({ type: "present", ...lastState, origin: origin ?? null, nonce: nonce ?? null });
+    sendSession(sid, { type: "present", ...rest, session: sid, live: presenterCount(sid) > 0, origin: origin ?? null, nonce: nonce ?? null, ...(reason ? { reason } : {}) });
+    const runChanged = (rest.session_id ?? null) !== (lastRun.get(sid) ?? null);
+    lastRun.set(sid, rest.session_id ?? null);
+    if (LIST_ACTIONS.has(rest.action) || runChanged) sendViewers(sessionsMsg());
   });
 
   // Any content mutation (edit from any client/CLI/MCP) → tell clients to refresh.

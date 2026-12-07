@@ -13,7 +13,10 @@
   <div id="screen" class="screen">
     <div id="deck" class="deck"></div>
     <div id="black" class="blackout" hidden></div>
+    <!-- 발표할 것이 없을 때만(끝난 세션 주소) 보이는 안내. 발표 중에는 뜨지 않는다 -->
+    <p id="notice" class="notice" hidden></p>
   </div>
+  <!-- 안내 줄(처음 몇 초 · 마우스를 움직일 때만). 세션 이름은 여기와 창 제목에만 — 슬라이드 위에는 그리지 않는다 -->
   <div id="hint" class="hint">← → 이동 · 숫자+Enter 로 해당 슬라이드로 · B 블랙아웃 · F 전체화면</div>
   <script type="module" src="/presenter/presenter.js"></script>
 </body>

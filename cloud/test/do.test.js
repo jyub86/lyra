@@ -99,7 +99,31 @@ describe("발표 상태 저장소(DO SQLite)", () => {
     a.save({ service_id: "S", index: 3, seq: 5, epoch: "E1" });
     a.save({ service_id: "S", index: 4, seq: 6, epoch: "E1" });
     const b = createPresentStore(createDoDb(st));
-    expect(b.load()).toEqual({ service_id: "S", index: 4, seq: 6, epoch: "E1" });
+    expect(b.load()).toEqual({ service_id: "S", index: 4, seq: 6, epoch: "E1", session: "main" });
     expect(db.get("SELECT COUNT(*) AS c FROM present_state").c).toBe(1);
+    // 기본 세션은 예전 행 'current' 그대로 — 배포·되돌리기에 옮길 것이 없다.
+    expect(db.get("SELECT k FROM present_state").k).toBe("current");
+  });
+
+  test("세션마다 한 행 · 넘길 때마다 그 세션 행 하나만 쓴다 · 끝내면 그 행만 지운다(기본 세션은 남는다)", () => {
+    const st = fakeDoStorage();
+    const db = createDoDb(st);
+    db.exec(DO_SQL);
+    const counts = { main: 1, edu: 0 };
+    const s = createPresentStore(db, { presenters: (id) => counts[id] ?? 0 });
+    s.save({ session: "main", service_id: "A", index: 0, seq: 1 });
+    s.save({ session: "edu1", service_id: "B", index: 2, seq: 1 });
+    db.stats.rowsWritten = 0;
+    s.save({ session: "edu1", service_id: "B", index: 3, seq: 2 });
+    expect(db.stats.rowsWritten).toBe(1);   // 무료 플랜 하루 행 쓰기: 넘기기 한 번 = 1
+    expect(s.load("edu1")).toMatchObject({ session: "edu1", index: 3 });
+    expect(s.load("main")).toMatchObject({ session: "main", service_id: "A" });
+    expect(s.load("none")).toBeNull();
+    expect(s.list().map((x) => x.session).sort()).toEqual(["edu1", "main"]);
+    expect(db.all("SELECT k FROM present_state ORDER BY k").map((r) => r.k)).toEqual(["current", "s:edu1"]);
+    expect(s.presenters("main")).toBe(1);
+    s.remove("edu1");
+    s.remove("main");   // 기본 세션은 지우지 않는다
+    expect(s.list().map((x) => x.session)).toEqual(["main"]);
   });
 });

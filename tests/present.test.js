@@ -6,9 +6,15 @@ import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
 import { setup } from "./_setup.js";
 import { readPresence, presenceList } from "../core/lib/presence.js";
+import { createMemoryPresentStore, MAX_SESSIONS } from "../core/tools/present.tools.js";
 
 const { reg } = await setup();
-const store = () => { let v = null; return { load: () => v, save: (s) => { v = JSON.parse(JSON.stringify(s)); }, peek: () => v }; };
+// 세션마다 따로 두는 저장소(설치판과 같은 것). presenters = 세션마다 붙은 발표 화면 수(시험이 정한다).
+const store = (presenters = {}) => {
+  const s = createMemoryPresentStore();
+  s.setPresenterCounter((id) => presenters[id] ?? 0);
+  return s;
+};
 const actor = { kind: "user", id: "kim@example.org", role: "editor", via: "http", client: null };
 const run = (st, name, args, extra = {}) => reg.execute(name, args, reg.makeCtx({ present: st, actor, origin: "tab1", ...extra }));
 
@@ -42,7 +48,7 @@ describe("발표 세션", () => {
     expect(b.seq).toBe(a.seq + 1);
     expect(b.epoch).toBe(a.epoch);
     // 새 객체(= 메모리에서 내려갔다 다시 만든 DO)가 같은 저장소를 읽는다
-    const read = await reg.execute("get_presentation_state", {}, reg.makeCtx({ present: { load: st.load, save: st.save } }));
+    const read = await reg.execute("get_presentation_state", {}, reg.makeCtx({ present: { load: st.load, save: st.save, list: st.list } }));
     expect(read).toMatchObject({ epoch: a.epoch, seq: b.seq, index: 1, service_id: "S" });
   });
 
@@ -70,11 +76,190 @@ describe("발표 세션", () => {
     expect(src).not.toMatch(/callTool\(\s*["']present_set_service/);
     const body = src.slice(src.indexOf("async function selectService"), src.indexOf("\n}\n", src.indexOf("async function selectService")));
     expect(body).not.toMatch(/callTool\(\s*["']present_/);
-    // ▶ 발표는 세션 시작 주소로 연다
-    expect(src).toMatch(/\/presenter\/\?start=/);
+    // ▶ 발표는 세션 시작 주소로 연다(presenterUrl — 기본 세션이면 예전 주소 /presenter/?start=<예배>)
+    expect(src).toMatch(/function presenterUrl\(id, sid = DEFAULT_SESSION/);
+    expect(src).toMatch(/q\.set\("start", id\)/);
     const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
     expect(pres).toMatch(/present_start/);
     expect(pres).toMatch(/history\.replaceState/);   // 새로 고쳐도 세션을 다시 시작하지 않게
+  });
+});
+
+describe("여러 발표 세션(v4.39)", () => {
+  test("세션 둘이 서로 다른 예배를 따로 넘긴다 · 알림에 세션이 실린다 · seq·epoch는 세션마다", async () => {
+    const st = store();
+    const seen = [];
+    const off = reg.makeCtx().events.subscribe("present", (p) => seen.push([p.session, p.action, p.index]));
+    const main = await run(st, "present_start", { service_id: "SVC_A" });
+    const edu = await run(st, "present_start", { service_id: "SVC_B", session: "edu-0001", name: "  교육관  " });
+    expect(edu).toMatchObject({ session: "edu-0001", name: "교육관", service_id: "SVC_B", index: 0 });
+    expect(edu.epoch).not.toBe(main.epoch);
+    await run(st, "present_goto", { page_index: 5 });                          // 세션 없음 = 기본 세션(예전 호출)
+    await run(st, "present_goto", { page_index: 2, session: "edu-0001" });
+    await run(st, "present_blackout", { on: true, session: "edu-0001" });
+    off();
+    const a = await run(st, "get_presentation_state", {});
+    const b = await run(st, "get_presentation_state", { session: "edu-0001" });
+    expect(a).toMatchObject({ session: "main", name: "기본", service_id: "SVC_A", index: 5, blackout: false });
+    expect(b).toMatchObject({ session: "edu-0001", service_id: "SVC_B", index: 2, blackout: true });
+    expect(seen).toEqual([["main", "start", 0], ["edu-0001", "start", 0], ["main", "goto", 5], ["edu-0001", "goto", 2], ["edu-0001", "blackout", 2]]);
+    expect(b.seq).toBe(3);
+    expect(a.seq).toBe(2);
+  });
+
+  test("목록(sessions: true): 기본 먼저 · 발표 화면 수(live) · 마지막으로 넘긴 사람 · 기본 세션은 늘 있다", async () => {
+    const st = store({ "edu-0002": 1 });
+    const empty = await run(st, "get_presentation_state", { sessions: true });
+    expect(empty.sessions.map((x) => x.session)).toEqual(["main"]);
+    expect(empty.sessions[0]).toMatchObject({ name: "기본", default: true, live: false, service_id: null });
+    await run(st, "present_start", { service_id: "S2", session: "edu-0002", name: "교육관" }, { actor: { ...actor, id: "lee@example.org" } });
+    await run(st, "present_start", { service_id: "S1" });
+    const r = await run(st, "get_presentation_state", { sessions: true });
+    expect(r.session).toBe("main");
+    expect(r.sessions.map((x) => [x.session, x.name, x.service_id, x.live])).toEqual([["main", "기본", "S1", false], ["edu-0002", "교육관", "S2", true]]);
+    expect(r.sessions[1].driver).toMatchObject({ who: "lee@example.org", tab: "tab1" });
+    expect(r.sessions[1].presenters).toBe(1);
+  });
+
+  test("이름 바꾸기 · 끝내기(다른 세션은 지운다 · 기본 세션은 비운다) · 끝난 세션 조작은 NOT_FOUND · 되살리기(restore)", async () => {
+    const st = store();
+    const seen = [];
+    const off = reg.makeCtx().events.subscribe("present", (p) => seen.push([p.session, p.action, p.reason ?? null]));
+    await run(st, "present_start", { service_id: "S1" });
+    await run(st, "present_start", { service_id: "S2", session: "edu-0003" });
+    expect((await run(st, "get_presentation_state", { session: "edu-0003" })).name).toBe("세션 2");   // 이름을 안 주면 "세션 N"
+    expect((await run(st, "present_session_rename", { session: "edu-0003", name: "교육관" })).name).toBe("교육관");
+    expect((await run(st, "present_session_rename", { name: "본당" })).name).toBe("본당");
+    expect((await run(st, "present_session_rename", { name: "   " }).catch((e) => e)).code).toBe("INVALID_INPUT");
+    expect(await run(st, "present_session_end", { session: "edu-0003" })).toMatchObject({ ended: true });
+    expect((await run(st, "present_session_end", { session: "edu-0003" })).already).toBe(true);   // 두 번 눌러도 괜찮다
+    expect((await run(st, "get_presentation_state", { session: "edu-0003" }).catch((e) => e)).code).toBe("NOT_FOUND");
+    expect((await run(st, "present_goto", { session: "edu-0003", page_index: 1 }).catch((e) => e)).code).toBe("NOT_FOUND");
+    expect((await run(st, "present_blackout", { session: "edu-0003", on: true }).catch((e) => e)).code).toBe("NOT_FOUND");
+    // 발표 화면이 자기 세션을 되살린다(끝난 줄 모르고 넘기던 창 · 서버 재시작)
+    const back = await run(st, "present_goto", { session: "edu-0003", page_index: 4, service_id: "S2", restore: true, name: "교육관" });
+    expect(back).toMatchObject({ session: "edu-0003", name: "교육관", service_id: "S2", index: 4 });
+    // 기본 세션 끝내기 = 비우기(이름·epoch는 남는다 — 붙어 있는 발표 화면이 "재시작"으로 읽지 않게)
+    const before = await run(st, "get_presentation_state", {});
+    await run(st, "present_session_end", {});
+    const after = await run(st, "get_presentation_state", {});
+    expect(after).toMatchObject({ session: "main", name: "본당", service_id: null, epoch: before.epoch });
+    expect(after.seq).toBeGreaterThan(before.seq);
+    off();
+    expect(seen.filter((x) => x[1] === "end")).toEqual([["edu-0003", "end", "manual"], ["main", "end", "manual"]]);
+    expect(seen.filter((x) => x[1] === "rename").map((x) => x[0])).toEqual(["edu-0003", "main"]);
+  });
+
+  test("발표 화면 없이 12시간 넘게 쉰 세션은 목록을 볼 때 저절로 끝난다(발표 화면이 붙어 있으면 그대로)", async () => {
+    const counts = {};
+    const st = store(counts);
+    await run(st, "present_start", { service_id: "S1" });
+    await run(st, "present_start", { service_id: "S2", session: "edu-0004", name: "교육관" });
+    await run(st, "present_start", { service_id: "S3", session: "yth-0004", name: "청년부" });
+    const old = new Date(Date.now() - 13 * 3600e3).toISOString();
+    for (const id of ["main", "edu-0004", "yth-0004"]) { const s = st.load(id); s.last_at = old; st.save(s); }
+    counts["yth-0004"] = 1;   // 청년부는 발표 화면이 붙어 있다
+    const seen = [];
+    const off = reg.makeCtx().events.subscribe("present", (p) => seen.push([p.session, p.action, p.reason]));
+    const r = await run(st, "get_presentation_state", { sessions: true });
+    off();
+    expect(r.sessions.map((x) => [x.session, x.service_id])).toEqual([["main", null], ["yth-0004", "S3"]]);
+    expect(seen).toEqual([["main", "end", "idle"], ["edu-0004", "end", "idle"]]);
+    // 예전 상태(last_at 없음 — 12-05부터 남아 있던 기본 세션)도 started_at으로 판단해 비운다
+    const legacy = store();
+    legacy.save({ session: "main", service_id: "OLD", index: 3, blackout: false, seq: 9, epoch: "E", session_id: "R", started_by: "bot:check", started_at: "2026-12-05T00:00:00Z" });
+    const l = await run(legacy, "get_presentation_state", { sessions: true });
+    expect(l).toMatchObject({ session: "main", service_id: null, epoch: "E", name: "기본" });
+    // 목록을 안 봐도 같다: 그 세션을 바로 읽거나 넘기면 거기서 끝난다 · 오래 쉰 기본 세션에 ▶ 발표 = 첫 장부터 새로
+    const direct = store();
+    await run(direct, "present_start", { service_id: "S1" });
+    await run(direct, "present_goto", { page_index: 7 });
+    await run(direct, "present_start", { service_id: "S2", session: "edu-0006" });
+    for (const id of ["main", "edu-0006"]) { const s = direct.load(id); s.last_at = old; direct.save(s); }
+    expect((await run(direct, "get_presentation_state", { session: "edu-0006" }).catch((e) => e)).code).toBe("NOT_FOUND");
+    const again = await run(direct, "present_start", { service_id: "S1" });
+    expect(again).toMatchObject({ service_id: "S1", index: 0 });
+    // 시험용으로 짧게(클라우드 LYRA_PRESENT_IDLE_MS)
+    const quick = store();
+    quick.idleMs = 50;
+    await run(quick, "present_start", { service_id: "S", session: "tmp-0004" });
+    await Bun.sleep(80);
+    expect((await run(quick, "get_presentation_state", { sessions: true })).sessions.map((x) => x.session)).toEqual(["main"]);
+  });
+
+  test("세션 id 모양 · 8개까지 · 같은 예배 다시 시작은 조용히 넘긴 사람만 바꾼다 · present_reload는 그 예배의 세션 모두", async () => {
+    const st = store();
+    expect((await run(st, "present_start", { service_id: "S", session: "../x" }).catch((e) => e)).code).toBe("INVALID_INPUT");
+    expect((await run(st, "get_presentation_state", { session: "a b" }).catch((e) => e)).code).toBe("INVALID_INPUT");
+    for (let i = 1; i < MAX_SESSIONS; i++) await run(st, "present_start", { service_id: "S", session: `sess-${i}` });
+    expect((await run(st, "present_start", { service_id: "S", session: "sess-over" }).catch((e) => e)).code).toBe("INVALID_INPUT");
+    // 같은 예배로 다시 시작 = 알림 없음, driver만(이어받기)
+    const seen = [];
+    const off = reg.makeCtx().events.subscribe("present", (p) => seen.push([p.session, p.action]));
+    const t = await run(st, "present_start", { service_id: "S", session: "sess-1" }, { actor: { ...actor, id: "park@example.org" }, origin: "tab9" });
+    expect(t.driver).toMatchObject({ who: "park@example.org", tab: "tab9" });
+    expect(seen).toEqual([]);
+    const rl = await run(st, "present_reload", { service_id: "S" });
+    off();
+    expect(rl.sessions.sort()).toEqual(Array.from({ length: MAX_SESSIONS - 1 }, (_, i) => `sess-${i + 1}`).sort());
+    expect(seen.every(([, a]) => a === "reload")).toBe(true);
+  });
+
+  test("검토자(방송실 PC 토큰)는 세션마다 예전처럼 발표 조작을 못 한다 · 보기는 된다", async () => {
+    const st = store();
+    await run(st, "present_start", { service_id: "S", session: "edu-0005" });
+    const rv = { actor: { ...actor, role: "reviewer" } };
+    for (const [name, args] of [["present_goto", { page_index: 1, session: "edu-0005" }], ["present_session_end", { session: "edu-0005" }],
+      ["present_session_rename", { session: "edu-0005", name: "x" }], ["present_start", { service_id: "S", session: "new-0005" }]]) {
+      expect((await run(st, name, args, rv).catch((e) => e)).code).toBe("FORBIDDEN");
+    }
+    expect((await run(st, "get_presentation_state", { session: "edu-0005", sessions: true }, rv)).sessions.length).toBe(2);
+  });
+
+  test("present.tools.js는 모듈을 읽을 때 난수를 만들지 않는다(교회 DO가 바로 불러온다 — Workers 전역 범위 금지)", () => {
+    const src = readFileSync(new URL("../core/tools/present.tools.js", import.meta.url), "utf8");
+    expect(src).not.toMatch(/^(export )?(const|let) \w+ = (ulid|crypto\.|Math\.random)/m);
+    expect(src).not.toMatch(/^export const \w+ = createMemoryPresentStore\(\{ bootEpoch: /m);
+  });
+
+  test("새 세션 도구는 원격 MCP에 없다(발표 조작은 MCP로 하지 않는다) · get_presentation_state는 있다", () => {
+    const tools = Object.fromEntries(reg.list().map((t) => [t.name, t]));
+    for (const n of ["present_session_end", "present_session_rename"]) {
+      expect(tools[n]).toMatchObject({ access: "change", live: true, remote: false });
+    }
+    expect(tools.get_presentation_state.access).toBe("read");
+    expect(tools.get_presentation_state.input_schema.properties.session).toBeTruthy();
+  });
+
+  test("발표 화면·편집기가 세션을 주소·소켓에 싣는다(소스 가드)", () => {
+    const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
+    expect(pres).toMatch(/qs\.get\("s"\)/);                 // /presenter/?s=<세션>
+    expect(pres).toMatch(/&s=\$\{encodeURIComponent\(SESSION\)\}/);   // 발표 화면 소켓은 그 세션 방
+    expect(pres).toMatch(/session: SESSION/);                // 넘기기는 그 세션으로
+    const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
+    expect(ed).toMatch(/type: "follow", session/);           // 편집기 = 따라갈 세션
+    expect(ed).toMatch(/ui\.sheet\(/);                       // ▶ 발표 = 세션 고르기(앱 안 창)
+    expect(ed).toMatch(/lyra\.presentSession/);              // 기기에 기억
+    const body = ed.slice(ed.indexOf("async function presentIndex"), ed.indexOf("\n}\n", ed.indexOf("async function presentIndex")));
+    expect(body).toMatch(/session: present\.session/);       // 📺 발표로 보내기 · 두 번 탭 = 따라가는 세션만
+  });
+
+  test("발표 창 링크를 누른 그 순간 따라갈 세션을 바꾼다 — 창 닫힘(뒤 탭 타이머)을 기다리지 않는다(소스 가드)", () => {
+    // e2e 실측: 새 발표 창이 앞으로 오면 편집기 탭의 setTimeout(…, 0)이 몇 초씩 늦어져 그동안 예전 세션을 따라갔다.
+    const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
+    const sheet = ed.slice(ed.indexOf("function buildSessionSheet"), ed.indexOf("\n}\n", ed.indexOf("function buildSessionSheet")));
+    const links = sheet.match(/\.onclick = \(\) => \{[^\n]*act: "opened"[^\n]*/g) || [];
+    expect(links.length).toBe(2);                            // 기존 세션 [▶ 발표 창 열기] · [▶ 새 세션으로 발표]
+    for (const l of links) {
+      expect(l).toContain("openedNow(");
+      expect(l.indexOf("openedNow(")).toBeLessThan(l.indexOf("setTimeout("));
+    }
+    expect(ed).toMatch(/onOpen: \(\) => openedNow\(choice\.sid\)/);   // 다른 예배·이어받기 확인의 링크 단추도
+    const picker = ed.slice(ed.indexOf("async function openSessionPicker"), ed.indexOf("\nfunction openedNow"));
+    const opened = picker.slice(picker.indexOf('choice.act === "opened"'), picker.indexOf('choice.act === "confirm"'));
+    expect(opened).not.toContain("followSession(");          // 창이 닫힌 뒤(늦게) 따라가지 않는다
+    const dlg = readFileSync(new URL("../client/shared/dialog.js", import.meta.url), "utf8");
+    expect(dlg).toMatch(/c\.onOpen\?\.\(\)[^\n]*setTimeout\(\(\) => finish\(c\.value\), 0\)/);   // 링크 단추: onOpen 먼저, 닫기는 다음 차례
   });
 });
 

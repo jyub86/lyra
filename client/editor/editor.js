@@ -827,14 +827,16 @@ async function openSessionPicker() {
   if (!choice) return;
   const row = sessionRow(choice.sid) || { session: choice.sid, name: choice.name || "새 세션" };
   if (choice.act === "opened") {
-    if (choice.created) pendingNewSession = { sid: choice.sid, at: Date.now() };
-    followSession(choice.sid);
+    // 따라가기는 링크를 누른 그 순간 이미 바꿨다(openedNow) — 여기는 창이 닫힌 뒤(뒤 탭이면 늦을 수 있다)
     toast(`“${choice.name || row.name}” 세션으로 발표 창을 열었습니다 — 이 기기도 이 세션을 따라갑니다`);
   } else if (choice.act === "confirm") {
     // 다른 예배가 나가는 중이거나 다른 사람이 넘기는 중 → 확인 단추가 진짜 링크(그 단추를 누른 동작으로 새 창)
     const href = presenterUrl(state.serviceId, choice.sid);
-    const q = switchingPresentation(row) ? switchQuestion(href, row) : takeoverQuestion(row, href);
-    if (await ui.confirm(q)) { followSession(choice.sid); toast(`“${row.name}” 세션을 이어받았습니다`); }
+    const switching = switchingPresentation(row);
+    const q = switching ? switchQuestion(href, row) : takeoverQuestion(row, href);
+    if (await ui.confirm({ ...q, onOpen: () => openedNow(choice.sid) })) {
+      toast(switching ? `“${row.name}” 세션에서 이 예배를 발표합니다` : `“${row.name}” 세션을 이어받았습니다`);
+    }
   } else if (choice.act === "follow") {
     if (drivenByOther(row) && !(await ui.confirm({ ...takeoverQuestion(row), href: undefined }))) return;
     followSession(choice.sid);
@@ -842,6 +844,13 @@ async function openSessionPicker() {
   } else if (choice.act === "more") {
     await sessionMore(row);
   }
+}
+
+// 발표 창 링크를 누른 그 순간 — 이 기기가 그 세션을 따라가게 한다. 창이 닫히기(done)를 기다리면 안 된다:
+// 새 발표 창이 앞으로 오면 이 탭은 뒤로 가고 크롬이 뒤 탭 타이머를 몇 초씩 늦춰(e2e 실측) 그동안 편집기·리모컨이 예전 세션을 넘긴다.
+function openedNow(sid, created = false) {
+  if (created) pendingNewSession = { sid, at: Date.now() };
+  followSession(sid);
 }
 
 function buildSessionSheet(done) {
@@ -870,7 +879,7 @@ function buildSessionSheet(done) {
       // 검토자(방송실 PC 토큰)는 시작할 수 없다 → 그 세션을 따라가기만 하는 창
       open.href = reviewer ? presenterUrl(null, row.session) : presenterUrl(state.serviceId, row.session);
       open.target = "_blank"; open.rel = "noopener";
-      open.onclick = () => setTimeout(() => done({ act: "opened", sid: row.session, name: row.name }), 0);
+      open.onclick = () => { openedNow(row.session); setTimeout(() => done({ act: "opened", sid: row.session, name: row.name }), 0); };
     }
     open.title = row.live && row.service_id === state.serviceId ? "같은 예배면 지금 위치 그대로 창을 하나 더 엽니다" : "이 세션에서 이 예배를 발표합니다";
     if (row.session === present.session) open.dataset.autofocus = "";
@@ -909,7 +918,7 @@ function buildSessionSheet(done) {
   const sync = () => { go.href = presenterUrl(state.serviceId, sid, nameOf()); };
   inp.addEventListener("input", sync);
   sync();
-  go.onclick = () => { sync(); setTimeout(() => done({ act: "opened", sid, name: nameOf(), created: true }), 0); };
+  go.onclick = () => { sync(); openedNow(sid, true); setTimeout(() => done({ act: "opened", sid, name: nameOf(), created: true }), 0); };
   lab.append(inp);
   box.append(lab, go);
   return [list, box];

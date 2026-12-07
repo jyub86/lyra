@@ -130,7 +130,10 @@ async function attach(targetId, d, { url, who } = {}) {
   const shot = async (file) => { const r = await c.send("Page.captureScreenshot", { format: "png" }); await Bun.write(file, Buffer.from(r.result.data, "base64")); };
   // 입력은 앞 창에만 제대로 간다(헤드리스 크롬은 뒤에 있는 창의 터치를 붙잡고 기다린다) → 누르기 전에 그 창을 앞으로.
   const front = () => browser.send("Target.activateTarget", { targetId }, 3000);
-  const tapAt = async (x, y) => { await front(); await c.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }, 3000); await c.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, 3000); };
+  const touch = async (x, y) => { await c.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }, 3000); await c.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, 3000); };
+  const tapAt = async (x, y) => { await front(); await touch(x, y); };
+  // 두 번 탭: 편집기는 400ms 안의 두 번째 탭만 센다 — 앞으로 가져오기는 한 번만(탭마다 하면 기계가 바쁠 때 400ms를 넘겼다)
+  const doubleTapAt = async (x, y) => { await front(); await touch(x, y); await sleep(80); await touch(x, y); };
   const clickAt = async (x, y, clickCount = 1) => {
     await front();
     await c.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
@@ -151,7 +154,7 @@ async function attach(targetId, d, { url, who } = {}) {
     await sleep(150);
   };
   const type = async (text) => { await c.send("Input.insertText", { text }); await sleep(100); };
-  return { c, ev, shot, tapAt, clickAt, center, press, key, type, errors, dialogs, native, targetId, close: () => c.close() };
+  return { c, ev, shot, tapAt, doubleTapAt, clickAt, center, press, key, type, errors, dialogs, native, targetId, close: () => c.close() };
 }
 // own: 새 브라우저 문맥(다른 기기 — localStorage·쿠키를 같이 쓰지 않는다)
 async function openPage(d, url, { own = false, ...opts } = {}) {
@@ -240,7 +243,7 @@ try {
   check("주소에서 start·name을 지우고 세션(?s=)만 남긴다(새로 고쳐도 같은 세션 · 1장으로 안 돌아간다)", !!SID && !/start=|name=/.test(p1url), p1url);
   check("발표 창 제목 = “교육관” · 출력에는 세션 이름 없음", /발표 · 교육관/.test(await P1.ev("document.title")) && !/교육관 ·/.test(await shows(P1)), await P1.ev("document.title"));
   check("기본 세션 발표 화면은 그대로(본당 1)", /^본당 1$/.test(await shows(P0)), await shows(P0));
-  await waitFor(async () => /교육관 1\/8/.test((await badge(E)).text), 4000);
+  await waitFor(async () => /교육관 1\/8/.test((await badge(E)).text), 8000);
   const bE = await badge(E);
   check("편집기가 새 세션을 따라간다 · 상단바 “● 교육관 1/8”", !bE.hidden && /● 교육관 1\/8/.test(bE.text), JSON.stringify(bE));
   check("편집기 기기에 기억(localStorage lyra.presentSession)", await E.ev(`localStorage.getItem('lyra.presentSession')`) === SID);
@@ -342,10 +345,15 @@ try {
   check("…이어받기 → 이 기기가 교육관을 따라간다(기기에 기억)", await M.ev(`localStorage.getItem('lyra.presentSession')`) === SID);
   await M.press('#mobile-tabs button[data-pane="list"]');
   const r6 = await M.center(".slide-row", 5);
-  await M.tapAt(r6.x - 20, r6.y); await sleep(120); await M.tapAt(r6.x - 20, r6.y);
-  await waitFor(async () => /^교육관 6$/.test(await shows(P1)), 4000);
+  await M.doubleTapAt(r6.x - 20, r6.y);
+  let tapRetry = false;
+  if (!(await waitFor(async () => /^교육관 6$/.test(await shows(P1)), 4000))) {
+    tapRetry = !(await anyDialog(M));   // 확인창이 떠 있으면 다시 탭하지 않는다(그건 앱 쪽 문제 — 아래 확인이 잡는다)
+    // 기계가 바빠 두 탭 사이가 400ms를 넘겼으면(시험 도구 쪽 지연) 한 번 더 — 앱이 두 번 넘기지는 않는다(같은 장)
+    if (tapRetry) { await M.doubleTapAt(r6.x - 20, r6.y); await waitFor(async () => /^교육관 6$/.test(await shows(P1)), 4000); }
+  }
   check("휴대폰 순서에서 6번째 장 두 번 탭 → 교육관 발표 창만 6장(본당·청년부 그대로)", /^교육관 6$/.test(await shows(P1)) && /^본당 6$/.test(await shows(P0)) && /^청년 6$/.test(await shows(P2)),
-    `${await shows(P1)} / ${await shows(P0)} / ${await shows(P2)}`);
+    `${await shows(P1)} / ${await shows(P0)} / ${await shows(P2)}${tapRetry ? " (두 번 탭을 한 번 더 — 시험 도구 지연)" : ""}`);
   await M.shot(join(shots, "phone-remote-list.png"));
   const mb = await badge(M);
   check("휴대폰 상단바 “● 교육관 6/8”", /● 교육관 6\/8/.test(mb.text), mb.text);

@@ -243,6 +243,24 @@ describe("여러 발표 세션(v4.39)", () => {
     const body = ed.slice(ed.indexOf("async function presentIndex"), ed.indexOf("\n}\n", ed.indexOf("async function presentIndex")));
     expect(body).toMatch(/session: present\.session/);       // 📺 발표로 보내기 · 두 번 탭 = 따라가는 세션만
   });
+
+  test("발표 창 링크를 누른 그 순간 따라갈 세션을 바꾼다 — 창 닫힘(뒤 탭 타이머)을 기다리지 않는다(소스 가드)", () => {
+    // e2e 실측: 새 발표 창이 앞으로 오면 편집기 탭의 setTimeout(…, 0)이 몇 초씩 늦어져 그동안 예전 세션을 따라갔다.
+    const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
+    const sheet = ed.slice(ed.indexOf("function buildSessionSheet"), ed.indexOf("\n}\n", ed.indexOf("function buildSessionSheet")));
+    const links = sheet.match(/\.onclick = \(\) => \{[^\n]*act: "opened"[^\n]*/g) || [];
+    expect(links.length).toBe(2);                            // 기존 세션 [▶ 발표 창 열기] · [▶ 새 세션으로 발표]
+    for (const l of links) {
+      expect(l).toContain("openedNow(");
+      expect(l.indexOf("openedNow(")).toBeLessThan(l.indexOf("setTimeout("));
+    }
+    expect(ed).toMatch(/onOpen: \(\) => openedNow\(choice\.sid\)/);   // 다른 예배·이어받기 확인의 링크 단추도
+    const picker = ed.slice(ed.indexOf("async function openSessionPicker"), ed.indexOf("\nfunction openedNow"));
+    const opened = picker.slice(picker.indexOf('choice.act === "opened"'), picker.indexOf('choice.act === "confirm"'));
+    expect(opened).not.toContain("followSession(");          // 창이 닫힌 뒤(늦게) 따라가지 않는다
+    const dlg = readFileSync(new URL("../client/shared/dialog.js", import.meta.url), "utf8");
+    expect(dlg).toMatch(/c\.onOpen\?\.\(\)[^\n]*setTimeout\(\(\) => finish\(c\.value\), 0\)/);   // 링크 단추: onOpen 먼저, 닫기는 다음 차례
+  });
 });
 
 describe("접속자 표시", () => {

@@ -9,6 +9,8 @@
 //
 // 쓰는 법(모두 Promise — 이벤트 루프를 막지 않는다):
 //   await ui.confirm({ title, message, confirmText, cancelText, danger })   → true / false
+//     — href를 주면 [확인]이 진짜 링크(새 창). onOpen = 그 링크를 누르는 순간 부른다(창이 닫히는 건 다음 차례 — 그때 이 탭은
+//       뒤로 가 있어 타이머가 늦어질 수 있다).
 //   await ui.alert({ title, message, confirmText })                         → undefined
 //   await ui.prompt({ title, message, label, value, validate, ... })        → 문자열 / null(취소)
 //   await ui.form({ title, fields: [{ name, label, value, type, validate }] }) → { name: 값 } / null
@@ -135,7 +137,9 @@ function open(spec) {
         // 새 창을 여는 확인(▶ 발표) — 단추가 진짜 링크라야 그 탭이 사용자 동작으로 열린다(팝업 차단·사파리).
         b = el("a", "ld-btn", c.text);
         b.href = c.href; b.target = c.target || "_blank"; b.rel = "noopener";
-        b.addEventListener("click", () => setTimeout(() => finish(c.value), 0));   // 링크 기본 동작(새 창)이 먼저
+        // 링크 기본 동작(새 창)이 먼저 — 창은 다음 차례에 닫는다. 그런데 새 창이 앞으로 오면 이 탭은 뒤로 가서 크롬이 타이머를
+        // 몇 초씩 늦춘다(뒤 탭 타이머 예산) → 꼭 지금 해야 할 일(따라갈 세션 바꾸기 등)은 onOpen으로 누르는 그 순간에 한다.
+        b.addEventListener("click", () => { try { c.onOpen?.(); } catch (e) { console.error(e); } setTimeout(() => finish(c.value), 0); });
       } else {
         b = el("button", "ld-btn", c.text);
         b.type = c.submit ? "submit" : "button";
@@ -264,7 +268,7 @@ export function confirm(o) {
   return enqueue({
     kind: "confirm", title: s.title, message: s.message, danger: !!s.danger,
     cancelText: s.cancelText || "취소", dismissValue: false, submitValue: true, backdropCancels: true,
-    choices: [{ act: "ok", text: s.confirmText || "확인", primary: true, value: true, submit: !s.href, href: s.href, target: s.target }],
+    choices: [{ act: "ok", text: s.confirmText || "확인", primary: true, value: true, submit: !s.href, href: s.href, target: s.target, onOpen: s.onOpen }],
   });
 }
 

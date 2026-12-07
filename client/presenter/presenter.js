@@ -277,7 +277,11 @@ function prepareSoon() {
   clearTimeout(prepareTimer);
   prepareTimer = setTimeout(() => prepareAround(state.index), 30);   // 방금 그린 장이 먼저 화면에 나가게 한 박자 뒤에
 }
+let prebufferGen = 0;
 function prepareAround(idx) {
+  // 부를 때마다 세대를 올린다 — 기다리던 예전 미리 받기는 받을 영상이 없는 이번 판단 뒤에도 그만둬야 한다
+  // (예전엔 받을 영상이 있을 때만 올려서, 이웃이 아닌 영상을 늦게 받기 시작할 수 있었다).
+  const gen = ++prebufferGen;
   const imgs = new Set(), vids = new Set();
   for (const { slide, next } of neighbourSlides(idx)) {
     const bg = slide.background ?? state.theme?.background ?? null;
@@ -298,15 +302,13 @@ function prepareAround(idx) {
   for (const [u, v] of [...keepVideo]) if (!vids.has(u)) { v.removeAttribute("src"); v.load?.(); v.remove(); keepVideo.delete(u); }
   if (navigator.connection?.saveData) return;   // 데이터 절약 모드 — 영상은 미리 받지 않는다
   const todo = [...vids].filter((u) => !keepVideo.has(u));
-  if (todo.length) afterCurrentVideoSettles(() => prebufferVideos(todo));
+  if (todo.length) afterCurrentVideoSettles(gen, () => prebufferVideos(todo));
 }
 // 다음 장 배경 영상을 미리 받는 것이 **지금 재생 중인 배경 영상**의 첫 버퍼링과 다투지 않게 — 그 영상이 끊김 없이 재생할 만큼
 // 받아졌다(canplaythrough · readyState 4)고 알려 주거나 PREBUFFER_WAIT_MS가 지난 뒤에 시작한다(교회 와이파이·오래된 PC·수백 MB 루프).
 // 그 사이 장을 또 넘겼으면 그만둔다(새 이웃으로 다시 판단).
 const PREBUFFER_WAIT_MS = 3000;
-let prebufferGen = 0;
-function afterCurrentVideoSettles(fn) {
-  const gen = ++prebufferGen;
+function afterCurrentVideoSettles(gen, fn) {
   const go = () => { if (gen === prebufferGen) fn(); };
   const cur = [...document.querySelectorAll("#deck video")].find((v) => !v.dataset.prebuffer);
   if (!cur || cur.readyState >= 4) return go();

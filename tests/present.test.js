@@ -323,6 +323,45 @@ describe("넘기기 빠르게(2026-12-07)", () => {
     expect((await run(st, "present_goto", { page_index: 3, nonce: 1 }, { origin: "__proto__" })).duplicate).toBe(true);
   });
 
+  test("nonce 표는 행위자 + 탭으로 센다 — 남이 내 탭 id로 큰 nonce를 보내도 내 넘기기를 막지 못한다", async () => {
+    const st = store();
+    await run(st, "present_start", { service_id: "S" });
+    const lee = { actor: { ...actor, id: "lee@example.org" } };
+    // 다른 편집자가 접속자 표시에서 본 내 탭 id로, 헛동작(블랙아웃 그대로) + 아주 큰 nonce
+    await run(st, "present_blackout", { on: false, nonce: 2 ** 31 }, lee);
+    const mine = await run(st, "present_goto", { page_index: 4, nonce: 1 });   // 같은 tab1, 나(kim)
+    expect(mine.duplicate).toBeUndefined();
+    expect(mine.index).toBe(4);
+    // 같은 사람·같은 탭이면 여전히 두 번 적용 금지
+    expect((await run(st, "present_goto", { page_index: 2, nonce: 1 })).duplicate).toBe(true);
+    // 남도 자기 것만 막힌다
+    expect((await run(st, "present_goto", { page_index: 6, nonce: 5 }, lee)).duplicate).toBe(true);
+    expect(Object.keys(st.load("main").last_nonce).sort()).toEqual(["t:kim@example.org|tab1", "t:lee@example.org|tab1"]);
+  });
+
+  test("present_start도 nonce를 보고 남긴다 — 새 시작 뒤 같은 탭의 늦은 넘기기가 예전 예배로 되돌리지 못한다", async () => {
+    const st = store();
+    await run(st, "present_start", { service_id: "OLD", nonce: 1 });
+    // nonce 2 = OLD의 넘기기(소켓 답이 늦음) → nonce 3 = 다른 예배로 새 시작 → nonce 2의 HTTP 사본이 늦게 도착
+    const started = await run(st, "present_start", { service_id: "NEW", nonce: 3 });
+    expect(started.service_id).toBe("NEW");
+    const late = await run(st, "present_goto", { page_index: 5, service_id: "OLD", nonce: 2 });
+    expect(late.duplicate).toBe(true);
+    expect(late.service_id).toBe("NEW");
+    expect(late.index).toBe(0);
+    expect(late.seq).toBe(started.seq);
+    // 늦게 온 예전 시작도 마찬가지 · 같은 시작의 사본도
+    expect((await run(st, "present_start", { service_id: "OLD", nonce: 1 })).duplicate).toBe(true);
+    expect((await run(st, "present_start", { service_id: "NEW", page_index: 3, nonce: 3 })).duplicate).toBe(true);
+    expect(st.load("main").service_id).toBe("NEW");
+    // 더 새 명령은 그대로 · nonce 없는 시작(예전 호출)도 그대로
+    expect((await run(st, "present_goto", { page_index: 2, nonce: 4 })).index).toBe(2);
+    expect((await run(st, "present_start", { service_id: "OLD" })).service_id).toBe("OLD");
+    // 새 세션을 만드는 시작도 nonce를 남긴다
+    await run(st, "present_start", { service_id: "S2", session: "edu-0003", nonce: 9 });
+    expect((await run(st, "present_goto", { page_index: 1, session: "edu-0003", nonce: 8 })).duplicate).toBe(true);
+  });
+
   test("리뷰 손보기: 거절되면 취소 알림 · 깨어나면 다시 붙기 · whoami 실패면 직통 없음 · 영상 미리 받기는 지금 영상 뒤 · 소켓 Origin·만료 · HTTP 탭 id(소스 가드)", () => {
     const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
     const body = ed.slice(ed.indexOf("async function presentIndex"), ed.indexOf("\n}\n", ed.indexOf("async function presentIndex")));
@@ -343,7 +382,8 @@ describe("넘기기 빠르게(2026-12-07)", () => {
     const cancel = pres.slice(pres.indexOf("function onEditorCancel"), pres.indexOf("\n}\n", pres.indexOf("function onEditorCancel")));
     expect(cancel).toMatch(/settle\(\);\s*resyncFromServer\(\)/);
     const prep = pres.slice(pres.indexOf("function prepareAround"), pres.indexOf("\n}\n", pres.indexOf("function prepareAround")));
-    expect(prep).toMatch(/afterCurrentVideoSettles\(\(\) => prebufferVideos/);
+    expect(prep).toMatch(/afterCurrentVideoSettles\(gen, \(\) => prebufferVideos/);
+    expect(prep).toMatch(/^function prepareAround\(idx\) \{[\s\S]{0,400}?const gen = \+\+prebufferGen;/);   // 부를 때마다 세대를 올린다(받을 영상이 없어도)
     expect(prep).toMatch(/navigator\.connection\?\.saveData/);
     expect(prep).not.toMatch(/createElement\("video"\)/);                 // 영상은 바로 만들지 않는다
     const settles = pres.slice(pres.indexOf("function afterCurrentVideoSettles"), pres.indexOf("\n}\n", pres.indexOf("function afterCurrentVideoSettles")));
@@ -351,6 +391,9 @@ describe("넘기기 빠르게(2026-12-07)", () => {
     expect(settles).toMatch(/"canplaythrough"/);
     const worker = readFileSync(new URL("../cloud/src/worker.js", import.meta.url), "utf8");
     expect(worker).toMatch(/p === "\/ws" && !wsOriginOk\(request, url\)/);
+    expect(worker).toMatch(/p\.startsWith\("\/api\/"\) && !apiSameSite\(request, url\)/);   // /api 쓰기도 같은 사이트만(헤더가 없으면 = 브라우저 아님 → 통과)
+    const sameSite = worker.slice(worker.indexOf("function apiSameSite"), worker.indexOf("\n}\n", worker.indexOf("function apiSameSite")));
+    expect(sameSite).toMatch(/!sfs \|\| sfs === "same-origin" \|\| sfs === "none"/);
     expect(worker).toMatch(/"x-lyra-auth-exp"\]/);                          // 밖에서 온 같은 이름 헤더는 지운다(INTERNAL)
     const church = readFileSync(new URL("../cloud/src/church.js", import.meta.url), "utf8");
     expect(church).toMatch(/const origin = TAB_RE\.test\(client\) \? client : null/);

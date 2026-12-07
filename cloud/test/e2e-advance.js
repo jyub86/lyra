@@ -239,6 +239,32 @@ try {
   let sameOk = false;
   try { const sO = await sock(ED, "role=editor&client=sock-origin-0001", { origin: BASE }); await sleep(200); sameOk = sO.msgs.some((m) => m.type === "hello"); sO.close(); } catch {}
   check("/ws: 다른 사이트 Origin → 403 · 같은 주소 Origin → hello", evil.status === 403 && sameOk, `${evil.status}/${sameOk}`);
+  // /api 쓰기도 같은 사이트만 — 다른 사이트 Origin·Sec-Fetch-Site cross-site/same-site → 403, 같은 주소 → 200,
+  // 헤더 없음(서비스 토큰 — MCP 도구·주보 자동화·방송실 PC 스크립트) → 200. GET은 그대로.
+  const csrf1 = await api(ED, "get_presentation_state", {}, { origin: "https://evil.example" });
+  const csrf2 = await api(ED, "get_presentation_state", {}, { "sec-fetch-site": "cross-site" });
+  const csrf3 = await api(ED, "get_presentation_state", {}, { "sec-fetch-site": "same-site" });
+  const same1 = await api(ED, "get_presentation_state", {}, { origin: BASE, "sec-fetch-site": "same-origin" });
+  const bare = await api(ED, "get_presentation_state", {});
+  const getOk = await fetch(`${BASE}/api/tools`, { headers: { ...as(ED), origin: "https://evil.example" } });
+  check("/api POST: 다른 사이트 Origin·Sec-Fetch-Site(cross-site·same-site) → 403 · 같은 주소 → 200 · 헤더 없음(서비스 토큰) → 200 · GET은 그대로",
+    csrf1.status === 403 && csrf2.status === 403 && csrf3.status === 403 && same1.status === 200 && bare.status === 200 && getOk.status !== 403,
+    JSON.stringify([csrf1.status, csrf2.status, csrf3.status, same1.status, bare.status, getOk.status]));
+  // nonce 표 = 행위자 + 탭: 남이 내 탭 id로 큰 nonce를 보내도 내 다음 넘기기는 막히지 않는다
+  const VICTIM = "victim-tab-000001";
+  await goto(AD, 3, { nonce: 2 ** 31 }, VICTIM);
+  const vic = await goto(ED, 5, { nonce: 1 }, VICTIM);
+  check("nonce 표는 행위자 + 탭: 남이 같은 탭 id로 큰 nonce를 보내도 내 넘기기는 적용", vic.status === 200 && !vic.body.duplicate && (await state()).index === 5,
+    JSON.stringify({ dup: vic.body.duplicate, idx: (await state()).index }));
+  // present_start도 nonce를 보고 남긴다 — 새 시작 뒤 같은 탭의 늦은 넘기기(예전 예배)가 되돌리지 못한다
+  const STARTER = "start-tab-0000001";
+  await api(ED, "present_start", { service_id: A, session: "nstart-0001", nonce: 1 }, { "x-lyra-client": STARTER });
+  await api(ED, "present_start", { service_id: B, session: "nstart-0001", nonce: 3 }, { "x-lyra-client": STARTER });
+  const lateGo = await api(ED, "present_goto", { page_index: 4, service_id: A, session: "nstart-0001", nonce: 2 }, { "x-lyra-client": STARTER });
+  const nst = await state("nstart-0001");
+  check("present_start nonce: 새 시작(nonce 3) 뒤 같은 탭의 늦은 넘기기(nonce 2 · 예전 예배) → duplicate · 행 쓰기 0 · 예배 그대로",
+    lateGo.body.duplicate === true && lateGo.w === 0 && nst.service_id === B && nst.index === 0, JSON.stringify({ dup: lateGo.body.duplicate, w: lateGo.w, svc: nst.service_id === B, idx: nst.index }));
+  await ok(AD, "present_session_end", { session: "nstart-0001" });
   // 소켓을 연 로그인이 만료되면 소켓 넘기기는 AUTH_EXPIRED(편집기가 HTTP로 — Access를 다시 거친다)
   const sX = await sock(ED, "role=editor&client=sock-expired-001", { "x-lyra-dev-exp": String(Math.floor(Date.now() / 1000) + 2) });
   await sleep(200);

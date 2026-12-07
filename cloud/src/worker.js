@@ -61,6 +61,17 @@ function wsOriginOk(request, url) {
   return !o || o === url.origin;
 }
 
+// /api 쓰기(POST 등)도 같은 사이트 확인 — 다른 사이트의 페이지가 로그인한 편집자의 쿠키로 /api/tools를 부르는 것(CSRF)을 막는다.
+// 브라우저는 Origin과 Sec-Fetch-Site를 붙인다: Origin이 이 앱이 아니거나 Sec-Fetch-Site가 same-origin·none이 아니면 거절
+// (same-site = 같은 도메인의 다른 호스트도 거절 — 편집기는 늘 같은 주소에서 부른다).
+// 둘 다 없는 것은 브라우저가 아니다(서비스 토큰 — 원격 MCP 도구·주보 자동화·방송실 PC 스크립트·curl): 그대로 통과(쿠키를 싣지 않는다).
+function apiSameSite(request, url) {
+  if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return true;
+  if (!wsOriginOk(request, url)) return false;
+  const sfs = request.headers.get("sec-fetch-site");
+  return !sfs || sfs === "same-origin" || sfs === "none";
+}
+
 // 상수 시간 비교(이전 도구 토큰).
 async function sameSecret(a, b) {
   if (!a || !b) return false;
@@ -311,6 +322,7 @@ export default {
     if (p === "/api/download") return download(request, env, url);
 
     if (p === "/ws" && !wsOriginOk(request, url)) return json({ error: "다른 사이트에서 연 연결은 받지 않습니다", code: "FORBIDDEN" }, 403);
+    if (p.startsWith("/api/") && !apiSameSite(request, url)) return json({ error: "다른 사이트에서 보낸 요청은 받지 않습니다", code: "FORBIDDEN" }, 403);
 
     let identity, authExp = null;
     try {

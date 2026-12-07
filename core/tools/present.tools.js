@@ -29,7 +29,7 @@
 //   자기 위치로 덮어쓴다. 저장해 두면 epoch가 이어진다(넘길 때마다 행 1개 — 일요일 수백 행).
 //   presenters(id) = 그 세션에 붙은 발표 화면 수(런타임의 WebSocket 방이 센다) — live 표시·저절로 끝내기에 쓴다.
 import { register } from "./registry.js";
-import { actorLabel } from "./access.js";
+import { actorLabel, actorKey } from "./access.js";
 import { ulid } from "../lib/ulid.js";
 
 export const DEFAULT_SESSION = "main";
@@ -189,7 +189,10 @@ export function publicState(st) {
 // 탭 id는 페이지마다 새로 만들고(api.js CLIENT_ID) nonce는 그 페이지에서 1부터 늘기만 한다. 표는 탭 LAST_NONCE_TABS개까지 — 오래 안 쓴 탭부터 뺀다.
 // origin·nonce가 없는 호출(CLI·예전 스크립트)은 늘 적용.
 const LAST_NONCE_TABS = 16;
-const tabKey = (ctx) => `t:${ctx.origin}`;   // 앞에 붙여 "__proto__" 같은 이름이 객체 속성을 건드리지 않게
+// 키 = 행위자 + 탭. 탭 id는 다른 멤버에게도 보인다(접속자 표시·origin·driver.tab) — 탭 id만으로 세면 남이 그 id에 아주 큰 nonce를
+// 한 번 보내(블랙아웃 그대로 같은 헛동작이라도) 그 탭의 다음 넘기기를 모두 조용히 duplicate로 만들 수 있었다.
+// 행위자는 서버가 확인한 신원(actorKey — 이메일·봇 이름, 클라이언트 꼬리 없이)이라 남이 흉내 낼 수 없다.
+const tabKey = (ctx) => `t:${actorKey(ctx.actor) ?? ""}|${ctx.origin}`;   // 앞에 붙여 "__proto__" 같은 이름이 객체 속성을 건드리지 않게
 const hasCmdId = (ctx, nonce) => typeof ctx?.origin === "string" && ctx.origin !== "" && Number.isInteger(nonce);
 function seenBefore(st, ctx, nonce) {
   if (!hasCmdId(ctx, nonce)) return false;
@@ -301,9 +304,13 @@ register({
     let st = loadActive(ctx, id);   // 오래 쉰 세션은 끝내고 새로(지난주 위치에서 이어 가지 않게)
     const created = !st;
     if (!st) st = createSession(ctx, id, name);
+    // 같은 탭의 더 새 명령 뒤에 늦게 온 예전 시작은 버린다(넘기기와 같은 규칙). 거꾸로 시작이 nonce를 남기므로
+    // 시작 전에 보낸 같은 탭의 present_goto가 늦게 와도 예전 예배로 되돌리지 못한다.
+    if (!created && seenBefore(st, ctx, nonce)) return { ok: true, ...publicState(st), live: presentersOf(ctx, id) > 0, duplicate: true };
     const same = !created && st.service_id === service_id && !!st.session_id;
     if (!same) startRun(st, service_id, ctx);
     touch(st, ctx);
+    noteCmd(st, ctx, nonce);
     if (page_index != null) { st.index = page_index; st.blackout = false; }
     else if (same) {
       // 같은 예배 · 위치 지정 없음 → 화면은 그대로(알림도 없다). 누가 이어받았는지만 남긴다.

@@ -54,22 +54,22 @@
 >   다른 브라우저·프로필·BroadcastChannel 없음 = 예전 길 그대로. 서버 변경 없음.
 > - **② 이웃 장 미리 준비**(`prepareAround`): 그린 뒤 다음·이전 **보이는** 장의 그림을 `Image.decode()`로, 다음 장 배경 영상이 지금과 다르면
 >   숨긴 무음 `<video preload=auto data-prebuffer>`(1px)로 미리 받는다. **이웃만**(오래된 PC 메모리) — 이웃이 바뀌면 놓는다.
->   영상은 **지금 장의 배경 영상이 canplaythrough(readyState 4)가 된 뒤 또는 3초 뒤**(`afterCurrentVideoSettles`)에 받기 시작한다(첫 버퍼링과 다투지 않게) ·
+>   영상은 **지금 장의 배경 영상이 canplaythrough(readyState 4)가 된 뒤 또는 3초 뒤**(`afterCurrentVideoSettles`)에 받기 시작한다(첫 버퍼링과 다투지 않게 — 기다리는 사이 `prepareAround`가 다시 불리면 그만둔다: 세대 `prebufferGen`은 **부를 때마다** 올린다, 받을 영상이 없어도) ·
 >   `navigator.connection.saveData`면 영상은 미리 받지 않는다.
 > - **③ 소켓 넘기기**: DO가 소켓을 받으면 `{type:"hello", ws_tools:["present_goto","present_blackout"]}` — 이걸 받은 연결에서만 편집기가
 >   `{type:"tool", id, name, args}`로 보낸다(설치판·예전 소켓은 HTTP). DO `wsTool` = 같은 `execute()`/`refusal()`, 신원 = 소켓을 받을 때 Worker가 확인한 것
 >   (attachment `ident`), **역할은 메시지마다 members 표에서 다시 읽는다**(행 읽기 1 · 쓰기 없음 — 빼거나 낮추면 다음 메시지부터 FORBIDDEN).
 >   origin = 소켓 주소의 `client=<탭 id>`. 소켓이 없거나·다시 붙는 중·1.5초(`WS_CALL_MS`) 안에 답이 없으면 **같은 인자·같은 nonce**로 HTTP.
->   **두 번 적용 금지**: present_goto/blackout은 세션 행에 **탭마다 적용한 가장 큰 nonce**(`last_nonce` = {"t:<탭>": [nonce, 시각]}, 16탭까지 — 오래 안 쓴 탭부터 뺀다)를 두고
+>   **두 번 적용 금지**: present_goto/blackout/**start**는 세션 행에 **행위자 + 탭마다 적용한 가장 큰 nonce**(`last_nonce` = {"t:<actorKey>|<탭>": [nonce, 시각]}, 16개까지 — 오래 안 쓴 것부터 뺀다. 탭 id는 남에게도 보여서(접속자·driver) 탭만으로 세면 남이 큰 nonce로 내 탭을 막을 수 있었다 · present_start도 보고 남긴다 — 새 시작 뒤 같은 탭의 늦은 넘기기가 예전 예배로 되돌리지 못한다)를 두고
 >   그 수 이하면 `duplicate: true`(행 쓰기 0) — 같은 명령의 늦은 사본도, 같은 탭의 더 새 명령보다 늦게 온 예전 명령도. 예전 "세션 전체 최근 8개"는
 >   발표 창 키 연타 8번이면 잊어서 늦은 소켓 사본이 화면을 되돌렸다(리뷰 재현). 탭 id는 페이지마다 새로(`CLIENT_ID`), nonce는 그 페이지에서 늘기만 한다.
 >   `last_nonce`(예전 `recent_cmds`)는 `publicState()`로 결과·알림·상태 읽기에서 뺀다. 탭 id는 HTTP(`x-lyra-client`)도 소켓과 같은 `TAB_RE`만 받는다(아니면 없음).
->   **소켓 지키기**: Worker가 `/ws`의 Origin이 앱 주소가 아니면 403(다른 사이트가 로그인 쿠키로 소켓 열기 — Origin 없는 것은 브라우저가 아니라 통과) ·
+>   **소켓 지키기**: Worker가 `/ws`의 Origin이 앱 주소가 아니면 403(다른 사이트가 로그인 쿠키로 소켓 열기 — Origin 없는 것은 브라우저가 아니라 통과) · **`/api/` 쓰기(GET·HEAD·OPTIONS 말고)도** 같은 확인(`apiSameSite` — Origin이 앱 주소가 아니거나 Sec-Fetch-Site가 same-origin·none이 아니면 403, 헤더가 없으면 = 서비스 토큰(MCP·주보 자동화·방송실 PC 스크립트) 통과. 서명 링크 `/api/upload-relay`·`/api/download`는 그 전에 갈린다) ·
 >   Access 토큰 만료(`x-lyra-auth-exp` — Worker만 붙인다, 밖에서 온 같은 이름은 지움)를 attachment `exp`에 두고 지나면 소켓 넘기기 = `AUTH_EXPIRED`
 >   → 편집기가 그 소켓으론 더 안 보내고 HTTP(Access를 다시 거친다). 개발 우회에서만 `x-lyra-dev-exp`로 흉내 낸다.
 >   **깨어나면 다시 붙기**: 편집기가 5초(`RESUME_RECONNECT_MS`) 넘게 숨었다 돌아오거나(visibilitychange) bfcache·online이면 소켓 넘기기를 끄고 새로 붙는다
 >   (휴대폰 잠금·잠든 노트북의 죽은 소켓이 "열림"으로 남아 첫 넘기기가 1.5초 기다리던 것) — 새 hello가 오면 다시 소켓. 원격 MCP에는 여전히 발표 조작이 없다. 발표 창 키는 HTTP 그대로(로컬 우선이라 빠르다).
-> - 시험: `tests/present.test.js` "넘기기 빠르게" 5(늦은 사본 + 그 사이 12개 · 리뷰 손보기 소스 가드), `cloud/test/e2e-advance.js` **42개**(스스로 wrangler dev 8795 — 직통·에코 규칙·검토자·다른 프로필·
+> - 시험: `tests/present.test.js` "넘기기 빠르게" 7(늦은 사본 + 그 사이 12개 · 행위자+탭 · present_start nonce · 리뷰 손보기 소스 가드), `cloud/test/e2e-advance.js` **45개**(스스로 wrangler dev 8795 — 직통·에코 규칙·검토자·다른 프로필·
 >   미리 준비·소켓 규칙·역할 빼기·HTTP 대체·두 번 적용 금지(그 사이 12개)·HTTP 탭 id·Origin 403·만료 AUTH_EXPIRED·goto-cancel·깨어나면 새 소켓·MCP). WebKit(아이패드 820 직통 · 아이폰 375 리모컨 소켓) 확인.
 
 > ⚠️ **v4.39 (발표 세션 여러 개 — 본당·교육관 등을 동시에 따로 발표)** — 구현 기준(현행). 2026-12-07 오너 요청 "한 번에 하나의 세션밖에 사용할 수 없다"

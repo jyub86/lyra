@@ -60,7 +60,21 @@ button.mini { padding: 5px 10px; font-size: 12px; }
 .seg-btn { border: 0; border-radius: 7px; background: transparent; color: var(--muted); padding: 4px 14px; font-weight: 600; }
 .seg-btn:hover { color: var(--fg); background: transparent; }
 .seg-btn.active { background: var(--panel3); color: var(--fg); }
-@media (min-width: 1201px) { .topbar .seg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); } }
+.tb-l, .tb-r { display: contents; }
+/* 자리가 모자라면 예배 제목·접속자 이름표만 줄어든다 — 단추 글자가 세로로 접히지 않게 */
+.tb-l > *, .tb-r > *, .topbar > .seg { flex-shrink: 0; white-space: nowrap; }
+.tb-l > #service-select { flex-shrink: 1; min-width: 96px; }
+.tb-l > .presence { flex-shrink: 1; min-width: 0; }
+.tb-l > .presenting-now { flex-shrink: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 767px) { .tb-l > #service-select { flex: 1 1 0; min-width: 96px; } .tb-l > .presenting-now { max-width: 34vw; } }
+/* 넓은 화면: [왼쪽 1fr | 리스트·타일 | 오른쪽 1fr] — 가운데는 늘 가운데, 양옆이 길어지면 왼쪽이 줄어든다(겹치지 않는다) */
+@media (min-width: 1201px) {
+  .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 12px; }
+  .tb-l, .tb-r { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .tb-r { justify-content: flex-end; }
+  .tb-l > #service-select { flex: 0 1 auto; min-width: 120px; field-sizing: content; }   /* 짧은 제목이면 ▾가 제목 옆에 */
+  .tb-l > .presence { flex: 0 1 auto; }
+}
 
 /* topbar dropdown menus / popovers */
 .menu { position: relative; }
@@ -707,7 +721,7 @@ button:disabled:hover { border-color: var(--line); }
        2줄: [리스트|타일] [＋ 추가 ▾] [⚙ 예배 ▾]
      속성 서랍 단추(⚙)는 아래 탭의 "속성"과 같은 일이라 휴대폰에선 접는다. */
   .topbar { flex-wrap: wrap; gap: 4px 6px; padding: 6px 8px; }
-  .topbar > * { white-space: nowrap; }
+  .topbar > *, .tb-l > *, .tb-r > * { white-space: nowrap; }
   .topbar .spacer, .topbar .brand, .topbar .tb-sep, .topbar .props-toggle { display: none; }
   body { overflow-x: hidden; }              /* 본문이 가로로 밀리지 않게 */
   #service-select { order: 1; flex: 1 1 0; min-width: 0; max-width: none; }
@@ -887,7 +901,7 @@ body.touch .slide-row .row-acts button {
 /* 아이패드·큰 화면 + 손가락: 상단바 항목이 줄어들며 글자가 두 줄로 접히지 않게("리스\n트", "▶ 발\n표") —
    줄어드는 건 예배 선택칸 하나만. 휴대폰(≤767px)은 위에서 두 줄 배치를 따로 쓴다. */
 @media (pointer: coarse) and (min-width: 768px) {
-  .topbar > * { flex-shrink: 0; white-space: nowrap; }
+  .topbar > *, .tb-l > *, .tb-r > * { flex-shrink: 0; white-space: nowrap; }
   #service-select { flex: 0 1 auto; min-width: 120px; }
   .canvas-bar { gap: 6px; }
   .canvas-bar button { min-width: 44px; min-height: 44px; white-space: nowrap; }
@@ -1047,13 +1061,30 @@ body.select-mode .slide-row.primary:not(.sel) { box-shadow: none; }   /* 고르�
 @media (pointer: coarse) {
   .menu-btn, .props-toggle { padding: 0 12px; }
   .modal-head .icon-btn { width: 44px; min-height: 44px; padding: 0; }
-  .help-btn { width: 36px; height: 36px; }
+  .help-btn { width: 44px; height: 44px; }
   .tile .cap button { min-height: 40px; min-width: 40px; }
   .canvas-bar button .ic { width: 18px; height: 18px; }
+  .topbar .account-btn { flex: 0 0 44px; min-width: 44px; max-width: 44px; padding: 0; }
+  /* 속성 칸의 고르기·체크도 손가락 크기 */
+  .col.panel .pane select { min-height: 44px; }
+  #insp-hidden { width: 24px; height: 24px; }
+  .col.panel .pane label:has(> #insp-hidden) { min-height: 44px; }
 }
 @media (pointer: coarse) and (max-width: 767px) {
   .canvas-tools button { min-width: 40px; width: 40px; }
 }
-@media (pointer: coarse) {
-  .topbar .account-btn { flex: 0 0 44px; min-width: 44px; max-width: 44px; padding: 0; }
-}
+
+/* panel2 상자 안의 단추·고르기 — 상자와 같은 색이면 안 보인다 → 한 단계 밝게 */
+.batch-el :is(button, select), .tpl-row :is(button, select), .bg-acts button { background-color: var(--panel3); }
+.batch-el :is(button, select):hover, .tpl-row button:hover, .bg-acts button:hover { background-color: #34343a; }
+.bg-acts button, .tpl-acts button, .ps-follow { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.bg-acts button .ic, .tpl-acts button .ic { width: 13px; height: 13px; }
+/* ＋추가의 템플릿 항목 — 아이콘 있는 항목과 글자 줄을 맞춘다(아이콘 16 + 사이 10) */
+#menu-add-templates .menu-item { padding-left: 36px; }
+/* 키보드로 닿으면 ✕도 보인다 */
+.slide-row .del:focus-visible, .tile .cap .del:focus-visible { opacity: 1; }
+/* 타일 머리: 마우스 데스크톱은 편집 = 아이콘만, ✕는 자리를 차지하지 않고 올렸을 때·키보드로 닿았을 때 이름 위에 뜬다 */
+body:not(.touch) .tile .cap { position: relative; }
+body:not(.touch) .tile .cap .edit-tile .lbl { display: none; }
+body:not(.touch) .tile .cap .del { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: var(--panel3); }
+

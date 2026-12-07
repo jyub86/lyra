@@ -14,6 +14,8 @@
 <body>
   <!-- 상단바 = 4그룹: [예배 선택] · [보기] · [＋추가 / ⚙예배] · [발표] -->
   <header class="topbar">
+    <!-- 넓은 화면은 [왼쪽 | 리스트·타일 | 오른쪽] 세 칸 격자 — 가운데가 양옆을 덮지 않는다. 좁은 화면에선 묶음이 사라진다(display: contents) -->
+    <div class="tb-l">
     <strong class="brand">Lyra</strong>
     <span class="crumb-sep" aria-hidden="true">/</span>
     <select id="service-select" title="예배 순서 선택"></select>
@@ -24,11 +26,13 @@
     <!-- 새 버전 알림. ⚙예배 메뉴 맨 아래(스크롤 732px 지점)에만 두었더니 아무도 못 봤다 →
          새 버전이 있을 때만 상단바에 직접 띄운다. 평소엔 숨어 있어 자리를 안 먹는다. -->
     <button id="update-btn" class="update-btn" hidden></button>
+    </div>
     <span class="tb-sep"></span>
     <span class="seg" role="group" aria-label="보기 전환">
       <button id="view-list" class="seg-btn active">리스트</button>
       <button id="view-tiles" class="seg-btn">타일</button>
     </span>
+    <div class="tb-r">
     <span class="spacer"></span>
 
     <!-- ＋ 추가: 슬라이드·콘텐츠를 넣는 모든 경로를 한곳에 -->
@@ -107,12 +111,13 @@
         <button id="logout-btn" class="menu-item acct-logout" type="button">↪ 로그아웃</button>
       </div>
     </div>
+    </div>
   </header>
 
   <!-- ===== 편집(단일) 뷰 ===== -->
   <main class="layout" id="edit-view">
     <aside class="col order">
-      <div class="col-head"><span class="col-title">순서</span><span class="col-head-r"><span id="order-count" class="muted"></span><button id="list-help" class="help-btn" type="button" aria-expanded="false" aria-controls="slide-list" title="순서 목록 사용법" aria-label="순서 목록 사용법"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-circle-help"/></svg></button><button class="select-toggle" type="button" title="여러 장을 탭으로 골라 숨기기·삭제·함께 고치기(손가락 기기)">☑ 선택</button></span></div>
+      <div class="col-head"><span class="col-title">순서</span><span class="col-head-r"><span id="order-count" class="muted"></span><button id="list-help" class="help-btn" type="button" aria-expanded="false" aria-controls="list-hint" title="순서 목록 사용법" aria-label="순서 목록 사용법"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-circle-help"/></svg></button><button class="select-toggle" type="button" title="여러 장을 탭으로 골라 숨기기·삭제·함께 고치기(손가락 기기)"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-square-check"/></svg><span>선택</span></button></span></div>
       <div id="slide-list" class="slide-list"></div>
       <!-- 손가락 기기에서 여러 장 고르기(☑ 선택) — 고른 장을 숨기기·삭제. 고른 채로 편집·속성에서 고치면 고른 장 모두에 적용된다.
            목록·타일 중 보이는 쪽 아래에 붙는다(renderSelectBar). -->
@@ -218,7 +223,7 @@
 
   <!-- ===== 타일(전체보기) 뷰 ===== -->
   <section class="tiles-view" id="tiles-view" hidden>
-    <div class="tiles-head"><p id="tiles-hint" class="tiles-hint muted">클릭·⌘/Ctrl·Shift로 선택 · 드래그로 순서 변경(여럿 함께) · 더블클릭하면 발표로 보냄</p><button class="select-toggle" type="button" title="여러 장을 탭으로 골라 숨기기·삭제·함께 고치기(손가락 기기)">☑ 선택</button></div>
+    <div class="tiles-head"><p id="tiles-hint" class="tiles-hint muted">클릭·⌘/Ctrl·Shift로 선택 · 드래그로 순서 변경(여럿 함께) · 더블클릭하면 발표로 보냄</p><button class="select-toggle" type="button" title="여러 장을 탭으로 골라 숨기기·삭제·함께 고치기(손가락 기기)"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-square-check"/></svg><span>선택</span></button></div>
     <div id="tile-grid" class="tile-grid"></div>
   </section>
 
@@ -596,7 +601,7 @@
         고른 배경이 <b id="bg-target-count">선택한 슬라이드</b>에 한 번에 적용됩니다.
         가사 슬라이드를 <b>⌘/Ctrl·Shift 클릭</b>으로 여러 장 고른 뒤 배경을 누르세요.
         연속된 슬라이드가 같은 영상이면 발표 중 <b>되감기지 않고 이어서</b> 재생됩니다.
-        반복될 때 끝에서 툭 튀는 영상은 <b>🔁 루프로</b>를 눌러 매끄럽게 이어지도록 구울 수 있습니다.
+        반복될 때 끝에서 툭 튀는 영상은 <b>루프로</b>를 눌러 매끄럽게 이어지도록 구울 수 있습니다.
       </p>
       <div class="sound-bar">
         <button id="bg-upload-btn" class="mini accent">＋ 영상·이미지 올리기</button>

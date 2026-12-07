@@ -64,15 +64,14 @@ button.mini { padding: 5px 10px; font-size: 12px; }
 /* 자리가 모자라면 예배 제목·접속자 이름표만 줄어든다 — 단추 글자가 세로로 접히지 않게 */
 .tb-l > *, .tb-r > *, .topbar > .seg { flex-shrink: 0; white-space: nowrap; }
 .tb-l > #service-select { flex-shrink: 1; min-width: 96px; }
-.tb-l > .presence { flex-shrink: 1; min-width: 0; }
-.tb-l > .presenting-now { flex-shrink: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tb-l > .presence { flex-shrink: 100; min-width: 0; }   /* 접속자 이름표가 먼저, 그다음 예배 제목 — 발표중 표시는 줄지 않는다 */
 /* 넓은 화면: [왼쪽 1fr | 리스트·타일 | 오른쪽 1fr] — 가운데는 늘 가운데, 양옆이 길어지면 왼쪽이 줄어든다(겹치지 않는다) */
 @media (min-width: 1201px) {
   .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 12px; }
   .tb-l, .tb-r { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .tb-r { justify-content: flex-end; }
   .tb-l > #service-select { flex: 0 1 auto; min-width: 120px; field-sizing: content; }   /* 짧은 제목이면 ▾가 제목 옆에 */
-  .tb-l > .presence { flex: 0 1 auto; }
+  .tb-l > .presence { flex: 0 100 auto; }
 }
 
 /* topbar dropdown menus / popovers */
@@ -683,7 +682,7 @@ button:disabled:hover { border-color: var(--line); }
 /* --- 휴대폰: 한 번에 한 화면. 아래 탭으로 순서/편집/속성 전환 --- */
 @media (max-width: 767px) {
   .tb-l > #service-select { flex: 1 1 0; min-width: 96px; }   /* 1줄(예배·발표중·▶ 발표·계정)이 넘치면 줄바꿈 전에 제목이 줄어든다 */
-  .tb-l > .presenting-now { max-width: 34vw; }
+  .tb-l > .presenting-now { flex-shrink: 2; min-width: 0; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; }
   .layout { grid-template-columns: 1fr; }
   /* 휴대폰 상단바는 좁다 — 사람 이름 대신 썸네일 이름표·캔버스 안내만 남긴다 */
   .presence { display: none !important; }

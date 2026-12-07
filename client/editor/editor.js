@@ -557,6 +557,14 @@ function elx(tag, cls, text) {
   if (text != null) n.textContent = text;
   return n;
 }
+// 선 아이콘(client/shared/icons.svg — Lucide에서 골라 묶은 것, 로컬). 색·굵기는 CSS .ic가 정한다.
+function ico(name) { return `<svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-${name}"/></svg>`; }
+// 단추를 아이콘만으로 — 글자는 aria-label·title(툴팁)로 남긴다
+function icoBtn(cls, icon, label) {
+  const b = elx("button", cls);
+  b.type = "button"; b.innerHTML = ico(icon); b.title = label; b.setAttribute("aria-label", label);
+  return b;
+}
 
 // A mini live preview of a slide (shared by list rows and tiles).
 // Video backgrounds are swapped for a placeholder to avoid many <video> elements.
@@ -652,6 +660,12 @@ function togglePropsDrawer(open) {
 function syncTopbarHeight() {
   const bar = document.querySelector(".topbar");
   if (bar) document.documentElement.style.setProperty("--topbar-h", `${Math.max(0, Math.round(bar.getBoundingClientRect().bottom))}px`);
+}
+// 순서 목록 사용법(?) — 긴 안내문을 늘 펼쳐 두지 않고 눌렀을 때만 목록 위에 보인다(글은 그대로 .list-hint)
+function wireListHelp() {
+  const b = $("list-help"), col = document.querySelector(".col.order");
+  if (!b || !col) return;
+  b.onclick = (e) => { e.stopPropagation(); const on = !col.classList.contains("help-open"); col.classList.toggle("help-open", on); b.setAttribute("aria-expanded", String(on)); };
 }
 function wireResponsive() {
   // 터치 기기면 순서 바꾸기 ▲▼를 띄운다(HTML5 드래그는 터치에서 동작하지 않음).
@@ -1086,21 +1100,18 @@ function renderList() {
     const meta = elx("div", "row-meta");
     meta.append(elx("span", "badge", slideKind(s)), elx("span", "label", slideLabel(s)));
     if (sound.has(s.id)) { const n = elx("span", "sound-mark", "♪"); n.title = "이 구간에서 사운드 트랙이 재생됩니다"; meta.appendChild(n); }
-    const hide = elx("button", "hide" + (s.hidden ? " on" : ""), s.hidden ? "⊘" : "◉");
-    hide.title = s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기";
+    const hide = icoBtn("hide" + (s.hidden ? " on" : ""), s.hidden ? "eye-off" : "eye", s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기");
     hide.onclick = (e) => { e.stopPropagation(); toggleHidden(s.id); };
-    const del = elx("button", "del danger", "✕");
-    del.title = "이 슬라이드 지우기(확인 후)";
+    const del = icoBtn("del danger", "x", "이 슬라이드 지우기(확인 후)");
     del.onclick = (e) => { e.stopPropagation(); confirmRemove(s.id); };
     // 터치 기기용 순서 이동(▲▼). CSS가 body.touch일 때만 보여준다.
     const movers = elx("div", "movers");
     const mv = (label, delta, title) => {
-      const b = elx("button", null, label);
-      b.title = title;
+      const b = icoBtn(null, label, title);
       b.onclick = (e) => { e.stopPropagation(); moveSlide(s.id, delta); };
       return b;
     };
-    movers.append(mv("▲", -1, "위로"), mv("▼", 1, "아래로"));
+    movers.append(mv("chevron-up", -1, "위로"), mv("chevron-down", 1, "아래로"));
     // 버튼 4개를 한 묶음으로. 터치에선 CSS가 이걸 2×2로 접는다 — 한 줄로 늘어놓으면
     // 좁은 화면에서 제목이 21px밖에 못 받는다(아이패드 실측).
     const acts = elx("div", "row-acts");
@@ -2690,7 +2701,7 @@ function renderTiles() {
     tile.draggable = true;
     tile.dataset.id = s.id;
     const cap = elx("div", "cap");
-    cap.innerHTML = `<span class="pick">${sel ? "☑" : "☐"}</span><span class="num">${i + 1}</span><span class="badge">${slideKind(s)}</span>${sound.has(s.id) ? '<span class="sound-mark" title="사운드 트랙 재생 구간">♪</span>' : ""}<span class="label">${slideLabel(s)}</span><button class="edit-tile" title="이 슬라이드 편집 화면으로 이동">✎ 편집</button><button class="hide${s.hidden ? " on" : ""}" title="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}">${s.hidden ? "⊘" : "◉"}</button><button class="del danger" title="이 슬라이드 지우기(확인 후)">✕</button>`;
+    cap.innerHTML = `<span class="pick">${sel ? "☑" : "☐"}</span><span class="num">${i + 1}</span><span class="badge">${slideKind(s)}</span>${sound.has(s.id) ? '<span class="sound-mark" title="사운드 트랙 재생 구간">♪</span>' : ""}<span class="label">${slideLabel(s)}</span><button class="edit-tile" title="이 슬라이드 편집 화면으로 이동">${ico("pencil")}편집</button><button class="hide${s.hidden ? " on" : ""}" title="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}" aria-label="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}">${ico(s.hidden ? "eye-off" : "eye")}</button><button class="del danger" title="이 슬라이드 지우기(확인 후)" aria-label="이 슬라이드 지우기(확인 후)">${ico("x")}</button>`;
     cap.querySelector(".edit-tile").onclick = (e) => { e.stopPropagation(); editSlideFromTile(s.id); };
     cap.querySelector(".hide").onclick = (e) => { e.stopPropagation(); toggleHidden(s.id); };
     cap.querySelector(".del").onclick = (e) => { e.stopPropagation(); confirmRemove(s.id); };
@@ -3114,7 +3125,7 @@ function renderStyleCopy() {
   const src = styleSourceId();
   const total = slides().length;
   if (!src) {
-    btn.textContent = "🎨 이 서식 복사";
+    btn.textContent = "이 서식 복사";
     btn.disabled = total <= 1 || !state.selected;
     hint.textContent = total > 1
       ? "이 슬라이드처럼 꾸민 뒤 눌러 두고, 대상 슬라이드를 골라 붙여넣으세요."
@@ -3125,10 +3136,10 @@ function renderStyleCopy() {
   const targets = [...state.selectedSet].filter((id) => id !== src);
   btn.disabled = false;
   if (targets.length) {
-    btn.textContent = `🖌 ${targets.length}장에 서식 붙이기`;
+    btn.textContent = `${targets.length}장에 서식 붙이기`;
     hint.textContent = `원본 ${srcNo}번 · 선택한 ${targets.length}장의 같은 요소에 글꼴·크기·색·정렬·위치가 복사됩니다.`;
   } else {
-    btn.textContent = "🖌 나머지 전체에 붙이기";
+    btn.textContent = "나머지 전체에 붙이기";
     hint.textContent = `원본 ${srcNo}번 · 대상을 골라두면 그 장들만. 지금 누르면 나머지 ${total - 1}장에 적용됩니다.`;
   }
   const cancel = elx("button", "mini style-src-cancel", "복사 취소");
@@ -4492,7 +4503,7 @@ function clibShow(view) {
   $("clib-back").hidden = view === "browse";
   $("clib-new").hidden = view !== "browse" || !clibCanEdit();
   $("clib-count").hidden = view !== "browse";
-  if (view === "browse") $("clib-title").textContent = "📚 PPT 라이브러리";
+  if (view === "browse") $("clib-title").textContent = "PPT 라이브러리";
   if (view === "upload") $("clib-title").textContent = "＋ 라이브러리에 새 항목";
 }
 async function openCloudLibrary() {
@@ -5356,6 +5367,7 @@ async function logout() {
 
 function init() {
   initThemeSelect();
+  wireListHelp();
   wireResponsive();      // 좁은 화면: 하단 탭 · 속성 서랍 · 터치용 ▲▼
   wireStaticGroups();   // 정적 접이식 그룹(슬라이드 배경)의 열림 상태 기억
   wireMenu("menu-add-btn", "menu-add", { closeOnItem: true });

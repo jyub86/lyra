@@ -28,6 +28,37 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.39 (발표 세션 여러 개 — 본당·교육관 등을 동시에 따로 발표)** — 구현 기준(현행). 2026-12-07 오너 요청 "한 번에 하나의 세션밖에 사용할 수 없다"
+> - **세션 = 발표 한 줄기**: 예배 · 장(`index`) · 블랙아웃 · seq/epoch · 이름 · 시작한 사람/때 · 마지막 조작(`last_at`) · 마지막으로 넘긴 사람(`driver` {who, tab, at} — **잠금이 아니다**, 이어받기 안내용).
+>   **기본 세션 id `"main"`(이름 "기본") = 예전 발표 상태 그대로**(DO `present_state`의 `'current'` 행 — 옛 코드가 그대로 읽으므로 되돌려도 안전, 스테이징에서 확인),
+>   다른 세션은 `'s:<id>'` 행. id는 편집기가 만든다(`[A-Za-z0-9_-]{4,40}`, `crypto.randomUUID()`) — 발표 창 링크를 진짜 `<a>`로 둘 수 있게(팝업 차단·사파리).
+>   최대 **8개**(기본 포함) · 이름 30자. 발표 화면이 하나도 없이 **12시간**(`IDLE_MS`; DO env `LYRA_PRESENT_IDLE_MS`는 시험용) 쉬면 끝난다 — 목록을 보거나
+>   그 세션을 읽고·넘길 때 게으르게(`listSessions` · `loadActive` — 타이머·알람 없음). 기본 세션은 끝나지 않고 **비워진다**. **넘기기 한 번 = 행 쓰기 1**(그 세션 행).
+> - 도구(`core/tools/present.tools.js`): 모든 present_*에 `session?` — **없으면 기본 세션(예전 호출 그대로)**. `present_start(…, session, name)`가 새 세션을 만든다.
+>   새 도구 `present_session_rename` · `present_session_end`(access change · live · `remote:false`). `get_presentation_state(session?, sessions?)` — `sessions:true`면
+>   열린 세션 목록(`sessionSummary`: 이름·예배·장·live·발표 화면 수·시작/마지막 조작·driver)도. 원격 MCP에는 이것만(새 조작 도구 없음). `present_reload({service_id})` = 그 예배를 발표 중인 세션 모두.
+>   ⚠️ **모듈 최상위에서 난수(`ulid()` 등) 금지**: church.js가 present.tools.js를 정적으로 싣자 `export const EPOCH = ulid()`가 Workers의 전역 범위 금지
+>   ("Disallowed operation called within global scope")로 wrangler dev를 못 켜게 했다 → 설치판 epoch는 `createMemoryPresentStore().bootEpoch` 게터(처음 쓸 때). 시험이 소스에서 지킨다.
+> - **WebSocket**(Hibernation 그대로): 발표 화면 = 태그 `["presenter", "p:<세션>"]`(attachment `session`), 편집기·리모컨 = `["viewer"]` + attachment `follow`
+>   (실행 중 `{type:"follow", session}`로 바꾼다 — 태그는 못 바꿔서). 발표 소식은 **그 세션의 발표 화면 + 그 세션을 따르는 viewer에만**, 세션 목록(`{type:"sessions"}`)은 viewer 모두에.
+>   "발표 꺼짐" 타이머도 세션마다. 설치판 `adapters/ws.js`·`server/index.js`도 같은 규칙(`socketData(url)`).
+> - **발표 화면 `/presenter/?s=<세션>`** — 예전 `/presenter/`(세션 없음) = 기본 세션 → **방송실 PC 즐겨찾기·검토자 토큰 그대로**. `?start=&name=`은 세션을 시작한 뒤 주소에서 지운다
+>   (`?s=`만 남김 — 새로 고쳐도 같은 세션·1장으로 안 돌아감). 세션 이름은 **창 제목·안내에만**(출력 화면에는 없다). 세션이 끝나면(`end`) 지금 화면을 두고 **그 창 혼자** 넘긴다
+>   (제목 "끝난 세션 — 이 창만 넘김"), 없는 세션 = missing 안내.
+> - **편집기 ▶ 발표 = 세션 고르기 창**(`ui.sheet` — dialog.js에 새로 · 목록처럼 안에 단추가 많은 창): 세션마다 한 줄(● 발표 중 · 발표 화면 수 · 예배 · 몇 번째 장 · 마지막으로 넘긴 사람 · 언제 · "이 기기")
+>   + **[▶ 발표 창 열기]**(진짜 링크 — 그 세션이 다른 예배를 발표 중이거나 남이 넘기는 중이면 먼저 묻는 단추) · **[📱 리모컨]**(이 기기가 그 세션을 따라간다) ·
+>   **[⋯]**(이름 바꾸기 · 끝내기 = 위험 확인, 기본 세션은 "비우기"). 아래 **＋ 새 세션**(이름 — 비우면 "세션 N") → [▶ 새 세션으로 발표](진짜 링크).
+>   고른 세션은 기기에 기억(`localStorage lyra.presentSession`) · ⌘/Ctrl/Shift/가운데 클릭 = 기억한 세션을 창 없이 바로. **남이 넘기는 세션**(클라우드 · driver.who ≠ 나)은
+>   "OO님이 “세션” 세션을 넘기고 있습니다" 확인 → [이어받기](잠그지 않는다 — 같이 넘기면 섞인다고 알린다). 상단바 표시 = 세션이 둘 이상이거나 기본이 아닌 세션을 따를 때 "● <이름> N/M".
+>   따르던 세션이 끝나면 기본 세션으로(토스트). 휴대폰·아이패드 = 같은 창(줄이 세로로 · 단추 44px). 검토자 = 따라 보는 링크만(start 없음 · ⋯ 없음 — 넘기기는 예전처럼 FORBIDDEN).
+> - 그 밖: `cloud-pull`의 "발표 중인 사본은 남긴다"는 모든 세션을 본다 · HTTP `NOT_FOUND` = 404(`adapters/http-tools.js` — 끝난 세션 넘기기).
+> - 측정: 로컬(wrangler dev) 세 세션 번갈아 18번 = 넘기기마다 행 쓰기 1 · 읽기 ≤2. **스테이징(무료 플랜, 2026-12-07)**: 세션 셋 · 넘기기 36번 Worker CPU 0~1ms · DO 0~1ms ·
+>   present_start 행 쓰기 2 · 세션 목록 DO 0~2ms · `/ws` Worker 1~4ms / DO 0~1ms · 배포 뒤 첫 요청 DO 10ms(한 번) — 표는 `cloud/README.md` "여러 발표 세션".
+> - 시험: `bun run test` **304개**(`tests/present.test.js` "여러 발표 세션" 16 — 따로 넘기기·목록·이름/끝내기·저절로 끝나기(옛 행 포함)·id·8개·역할·전역 난수 가드·소스 가드), cloud `bun test` **124**
+>   (`do.test.js` 세션별 행), **`cloud/test/e2e-sessions.js` 52개**(스스로 wrangler dev 8794 · `LYRA_PRESENT_IDLE_MS:15000` — 예전 주소 = 기본 · 세션 고르기 · 새 세션 링크 · 따로 넘기기(도구·키·소켓) ·
+>   세 세션 측정 · 이어받기 · 휴대폰 리모컨·두 번 탭 · 아이패드 · 이름 바꾸기·끝내기 · 원격 MCP · 검토자 · 저절로 끝나기 · 다시 켜기 · 기본 대화상자 없음). `e2e-dialogs.js`는 세션 창의 [▶ 발표 창 열기]를 누른다.
+>   헤드리스 크롬 터치 흉내는 `Emulation.setFocusEmulationEnabled` + 입력 전 `Target.activateTarget` + 기기마다 자기 브라우저 문맥(localStorage를 나누지 않게)이 있어야 탭이 걸린다.
+
 > ⚠️ **v4.38 (앱 안 확인창 — 브라우저 기본 confirm·alert·prompt를 없앴다)** — 구현 기준(현행). 2026-12-06 오너 보고 "웹 기본 확인이라 중간에 프레젠테이션이 꺼진다"
 > - 원인: 크로미움(크롬·엣지 — 윈도우 방송실 PC 포함)은 탭이 confirm/alert/prompt를 띄우면 **그 탭이 연 탭들**의 요소 전체 화면을 보안상 끈다
 >   (`WebContentsImpl::RunJavaScriptDialog` → `ForSecurityDropFullscreen`, crbug 728276). ▶ 발표는 편집기 링크(`target=_blank rel=noopener`)로 열려서

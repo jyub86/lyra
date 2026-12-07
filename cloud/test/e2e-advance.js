@@ -10,6 +10,8 @@
 //   ② 이웃 장 미리 준비: 다음·이전 장 그림을 미리 받고, 다음 장 배경 영상이 다르면 숨긴 <video>로 미리 받는다(이웃만).
 //   ③ 소켓 넘기기: hello(ws_tools) · present_goto/blackout만 · 검토자 FORBIDDEN · 역할을 빼면 다음 메시지부터 거절 ·
 //      소켓이 답하지 않으면 HTTP로(같은 nonce — 두 번 적용하지 않는다) · 소켓을 보내지 못하면 HTTP · 원격 MCP에는 발표 조작 없음.
+//   ④ 리뷰 손보기: 늦은 사본은 그 사이 다른 탭 명령이 몇 개든 거절(탭마다 가장 큰 nonce) · HTTP 탭 id 모양 검사 · /ws Origin ·
+//      소켓 로그인 만료 → AUTH_EXPIRED · 서버가 거절하면 goto-cancel → 발표 창이 곧바로 서버 상태로 · 5초 넘게 숨었다 돌아오면 새 소켓.
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -48,9 +50,9 @@ async function rpc(who, method, params = {}) {
   return text.startsWith("event:") || text.startsWith("data:") ? JSON.parse(text.split("\n").find((l) => l.startsWith("data: ")).slice(6)) : JSON.parse(text);
 }
 // Bun WebSocket(개발용 신원 머리를 실을 수 있다). call = 소켓 도구 부르기(답을 기다린다).
-function sock(who, query) {
+function sock(who, query, headers = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`${BASE.replace(/^http/, "ws")}/ws?${query}`, { headers: as(who) });
+    const ws = new WebSocket(`${BASE.replace(/^http/, "ws")}/ws?${query}`, { headers: { ...as(who), ...headers } });
     const msgs = [];
     let id = 0;
     const call = (name, args, ms = 4000) => new Promise((res) => {
@@ -121,8 +123,9 @@ async function openPage(d, url, { context, who } = {}) {
   await c.send("Runtime.enable"); await c.send("Page.enable"); await c.send("Network.enable");
   if (who) await c.send("Network.setExtraHTTPHeaders", { headers: as(who) });
   await c.send("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-  const errors = [], native = [], requests = [];
+  const errors = [], native = [], requests = [], sockets = [];
   c.on((m) => {
+    if (m.method === "Network.webSocketCreated") sockets.push(m.params.url);
     if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text);
     if (m.method === "Page.javascriptDialogOpening") native.push(m.params.message);
     if (m.method === "Network.requestWillBeSent") requests.push({ url: m.params.request.url, method: m.params.request.method, t: Date.now() });
@@ -145,7 +148,7 @@ async function openPage(d, url, { context, who } = {}) {
       await c.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button: "left", clickCount: n });
     }
   };
-  return { c, ev, dblclick, errors, native, requests, targetId, close: () => c.close() };
+  return { c, ev, dblclick, errors, native, requests, sockets, targetId, close: () => c.close() };
 }
 const shows = (P) => P.ev(`(document.getElementById('deck')?.innerText || '').trim()`, 2000);
 const paints = (P) => P.ev(`(window.__paints || []).map((p) => p.text)`);
@@ -195,8 +198,8 @@ try {
   await sleep(200);
   const echo = sE.msgs.find((m) => m.type === "present" && m.index === 4);
   check("편집자 소켓 present_goto → ok · 장 5 · seq +1", r1.ok && r1.result?.index === 4 && (await state()).seq === before.seq + 1, JSON.stringify({ ok: r1.ok, ms: Math.round(r1.ms) }));
-  check("…발표 소식의 origin = 그 소켓의 탭 id(client) · nonce 그대로 · 저장 전용 필드(recent_cmds)는 밖에 안 나간다",
-    echo?.origin === "sock-editor-0001" && echo?.nonce === 1 && !("recent_cmds" in echo) && !("recent_cmds" in r1.result), JSON.stringify(echo && { origin: echo.origin, nonce: echo.nonce }));
+  check("…발표 소식의 origin = 그 소켓의 탭 id(client) · nonce 그대로 · 저장 전용 필드(last_nonce)는 밖에 안 나간다",
+    echo?.origin === "sock-editor-0001" && echo?.nonce === 1 && !("last_nonce" in echo) && !("last_nonce" in r1.result), JSON.stringify(echo && { origin: echo.origin, nonce: echo.nonce }));
   const rb = await sE.call("present_blackout", { on: true, nonce: 2 });
   const rb2 = await sE.call("present_blackout", { on: false, nonce: 3 });
   check("present_blackout도 소켓으로", rb.ok && rb.result.blackout === true && rb2.ok && rb2.result.blackout === false);
@@ -210,6 +213,41 @@ try {
   const d3 = await goto(ED, 6, { nonce: 7 }, "another-tab-0001");
   check("같은 탭·같은 nonce가 HTTP로 다시 오면 적용하지 않는다(duplicate · seq 그대로 · 행 쓰기 0) · 다른 탭은 적용",
     d1.ok && d2.body.duplicate === true && d2.w === 0 && !d3.body.duplicate && (await state()).seq === s0 + 2, JSON.stringify({ dup: d2.body.duplicate, w: d2.w, seq: (await state()).seq - s0 }));
+  // 리뷰 재현(2026-12-07): 휴대폰의 HTTP 사본이 먼저 적용 → 다른 탭이 12번 넘김 → 같은 명령의 소켓 사본이 늦게 도착 → 되돌리지 않는다
+  const LATE = "phone-late-tab-0001";
+  await goto(ED, 2, { nonce: 7 }, LATE);
+  for (let n = 1; n <= 12; n++) await goto(ED, (n % 10) + 1, { nonce: n }, "presenter-key-0001");
+  const midSt = await state();
+  const sL = await sock(ED, `role=editor&client=${LATE}`);
+  await sleep(200);
+  const late = await sL.call("present_goto", { page_index: 2, nonce: 7 });
+  const older = await sL.call("present_goto", { page_index: 1, nonce: 6 });
+  check("늦은 사본: 그 사이 다른 탭 명령 12개가 있어도 거절(duplicate · 장·seq 그대로) · 같은 탭의 더 오래된 명령도",
+    late.ok && late.result.duplicate === true && older.result?.duplicate === true && (await state()).seq === midSt.seq && (await state()).index === midSt.index,
+    JSON.stringify({ dup: late.result?.duplicate, idx: (await state()).index, want: midSt.index }));
+  const newer = await sL.call("present_goto", { page_index: 6, nonce: 8 });
+  check("…같은 탭의 더 새 명령(nonce 8)은 적용", newer.ok && !newer.result.duplicate && (await state()).index === 6);
+  sL.close();
+  // HTTP의 탭 id도 소켓과 같은 모양만 받는다(세션 행에 남는 값)
+  const bad = await goto(ED, 6, { nonce: 1 }, "x");
+  const badLong = await goto(ED, 6, { nonce: 1 }, "a".repeat(200));
+  check("HTTP x-lyra-client가 탭 id 모양이 아니면 없는 것으로(driver.tab = null · 두 번째도 적용)",
+    bad.status === 200 && bad.body.driver?.tab === null && badLong.status === 200 && !badLong.body.duplicate && badLong.body.driver?.tab === null,
+    JSON.stringify([bad.body.driver?.tab, badLong.body.driver?.tab]));
+  // 다른 사이트에서 연 소켓은 거절(Origin) · 같은 주소는 받는다
+  const evil = await fetch(`${BASE}/ws?role=editor`, { headers: { ...as(ED), upgrade: "websocket", origin: "https://evil.example" } });
+  let sameOk = false;
+  try { const sO = await sock(ED, "role=editor&client=sock-origin-0001", { origin: BASE }); await sleep(200); sameOk = sO.msgs.some((m) => m.type === "hello"); sO.close(); } catch {}
+  check("/ws: 다른 사이트 Origin → 403 · 같은 주소 Origin → hello", evil.status === 403 && sameOk, `${evil.status}/${sameOk}`);
+  // 소켓을 연 로그인이 만료되면 소켓 넘기기는 AUTH_EXPIRED(편집기가 HTTP로 — Access를 다시 거친다)
+  const sX = await sock(ED, "role=editor&client=sock-expired-001", { "x-lyra-dev-exp": String(Math.floor(Date.now() / 1000) + 2) });
+  await sleep(200);
+  const x1 = await sX.call("present_goto", { page_index: 4, nonce: 1 });
+  await sleep(2600);
+  const x2 = await sX.call("present_goto", { page_index: 5, nonce: 2 });
+  check("로그인 만료 전 ok → 만료 뒤 같은 소켓은 AUTH_EXPIRED(적용 안 함)", x1.ok && !x2.ok && x2.code === "AUTH_EXPIRED" && (await state()).index === 4, `${x1.ok}/${x2.code}`);
+  sX.close();
+  await goto(ED, 6);
   const sR = await sock(RV, "role=editor&client=sock-reviewer-01");
   await sleep(200);
   const rr = await sR.call("present_goto", { page_index: 1, nonce: 1 });
@@ -351,6 +389,52 @@ try {
   check("소켓 메시지가 닿지 않아도 HTTP로 넘어간다(6장 · seq +1)", st1.index === 5 && st1.seq === st0.seq + 1 && E.requests.slice(n0).some((r) => /present_goto/.test(r.url)), JSON.stringify({ idx: st1.index, dseq: st1.seq - st0.seq }));
   await E.ev("window.__dropToolSend = false");
   check("…발표 창도 6장(직통)", /^장 6$/.test(await shows(P)), await shows(P));
+
+  // ══ 1c. 서버가 거절하면 편집기가 취소를 알린다 → 발표 창이 4초를 기다리지 않고 서버 상태로 ═══════════
+  console.log("\n— 거절 → 취소 알림(goto-cancel)");
+  await P.ev("window.__paints.length = 0, true");
+  await bcPost(T, { type: "goto", session: "main", service_id: A, index: 0, origin: X, nonce: 50 });
+  await waitFor(async () => /^장 1$/.test(await shows(P)), 3000);
+  const tc = Date.now();
+  await bcPost(T, { type: "goto-cancel", origin: X, nonce: 50 });
+  const backFast = await waitFor(async () => /^장 6$/.test(await shows(P)), 3500);
+  check("취소 알림 → 발표 창이 곧바로 서버 상태(6장)로(4초 기다리지 않음)", backFast && Date.now() - tc < 2000, `${Date.now() - tc}ms`);
+  await ok(AD, "add_member", { email: TMP, role: "editor" });
+  const ET = await openPage(D, `${BASE}/editor/`, { who: TMP });
+  pages.push(ET);
+  await sleep(2000);
+  await pickService(ET, A);
+  await sleep(800);
+  await ok(AD, "set_member_role", { email: TMP, role: "reviewer" });   // 편집기는 아직 편집자인 줄 안다
+  await T.ev("window.__heard.length = 0, true");
+  await P.ev("window.__paints.length = 0, true");
+  const stT = await state();
+  await ET.dblclick("#slide-list .slide-row", 0);
+  await waitFor(async () => (await T.ev("window.__heard")).some((m) => m.type === "goto-cancel"), 3000);
+  const heardT = await T.ev("window.__heard");
+  const settled = await waitFor(async () => /^장 6$/.test(await shows(P)), 3500);
+  const pc = await P.ev(`(window.__paints || []).map((p) => [p.text, Math.round(p.t)])`);
+  const away = pc.length === 2 ? pc[1][1] - pc[0][1] : -1;   // 발표 창이 1장을 그린 뒤 6장으로 돌아오기까지
+  check("역할이 낮아진 편집기: 직통(goto) 뒤 서버 FORBIDDEN → 같은 nonce로 goto-cancel → 발표 창 6장으로(1.5초 안 — 예전 4초) · 서버 그대로",
+    heardT.length === 2 && heardT[0].type === "goto" && heardT[1].type === "goto-cancel" && heardT[1].nonce === heardT[0].nonce && settled && away >= 0 && away < 1500 && (await state()).seq === stT.seq,
+    JSON.stringify({ heard: heardT.map((m) => m.type), paints: pc.map((p) => p[0]), ms: away }));
+  await ok(AD, "remove_member", { email: TMP });
+  ET.close();
+
+  // ══ 1d. 휴대폰 잠금 해제·노트북 깨어남 → 소켓 넘기기를 끄고 새로 붙는다 ═══════════════════════════
+  console.log("\n— 깨어나면 다시 붙기");
+  const sock0 = E.sockets.length;
+  const vis = (v) => E.ev(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => ${JSON.stringify(v)} }); document.dispatchEvent(new Event('visibilitychange')); return true; })()`);
+  await vis("hidden"); await sleep(1000); await vis("visible");
+  await sleep(500);
+  check("잠깐(1초) 숨었다 돌아오면 다시 붙지 않는다", E.sockets.length === sock0, `${E.sockets.length - sock0}`);
+  await vis("hidden"); await sleep(5300); await vis("visible");
+  check("5초 넘게 숨었다 돌아오면 새 소켓", await waitFor(async () => E.sockets.length === sock0 + 1, 3000), `${E.sockets.length - sock0}`);
+  await sleep(800);
+  n0 = E.requests.length;
+  await E.dblclick("#slide-list .slide-row", 7);
+  await waitFor(async () => (await state()).index === 7, 3000);
+  check("…새 소켓의 hello 뒤에는 다시 소켓으로 넘긴다(HTTP present_goto 없음 · 8장)", (await state()).index === 7 && !E.requests.slice(n0).some((r) => /present_goto/.test(r.url)));
 
   // ══ 1b. 검토자 편집기는 직통으로 보내지 않는다 ══════════════════════════════════════
   console.log("\n— 검토자 편집기(다른 브라우저 문맥)");

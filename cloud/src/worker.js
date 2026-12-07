@@ -26,9 +26,9 @@ export { Church } from "./church.js";
 
 // Worker가 DO에 붙이는 내부 헤더. 밖에서 같은 이름으로 들어온 값은 **반드시 지운다**
 // (DO는 바인딩으로만 닿으므로 Worker가 붙인 값만 믿는다).
-const INTERNAL = ["x-lyra-actor", "x-lyra-migrate", "x-lyra-request-id", "x-lyra-internal", "x-lyra-view"];
+const INTERNAL = ["x-lyra-actor", "x-lyra-migrate", "x-lyra-request-id", "x-lyra-internal", "x-lyra-view", "x-lyra-auth-exp"];
 // DO에 넘길 필요가 없는 비밀(토큰·쿠키) — 로그·DO로 새지 않게 뺀다.
-const SECRETS = ["cf-access-jwt-assertion", "cookie", "authorization", "cf-access-client-id", "cf-access-client-secret", "x-lyra-migrate-token", "x-lyra-dev-user", "x-lyra-dev-bot"];
+const SECRETS = ["cf-access-jwt-assertion", "cookie", "authorization", "cf-access-client-id", "cf-access-client-secret", "x-lyra-migrate-token", "x-lyra-dev-user", "x-lyra-dev-bot", "x-lyra-dev-exp"];
 
 const MEDIA_NAME = /^[0-9a-f]{64}\.[a-z0-9]{1,10}$/;
 const POSTER_NAME = /^posters\/[0-9a-f]{64}\.jpg$/;
@@ -38,14 +38,27 @@ function json(body, status = 200, headers = {}) {
 }
 const jsonRes = json;
 
+// 반환: { identity, exp } — exp = Access 토큰 만료(초). 소켓은 한 번 받은 뒤 오래 열려 있으므로 DO가 이걸 기억해
+// 만료 뒤에는 소켓으로 오는 발표 넘기기를 받지 않는다(편집기가 HTTP로 — Access를 다시 거친다).
 async function authenticate(request, env) {
   const dev = devIdentity(request, env);
-  if (dev) return dev;
-  const { identity } = await verifyAccessJwt(request.headers.get("cf-access-jwt-assertion"), {
+  if (dev) {
+    // 개발용 우회에서만: 시험이 만료를 흉내 낸다(x-lyra-dev-exp = 초).
+    const e = Number(request.headers.get("x-lyra-dev-exp"));
+    return { identity: dev, exp: Number.isFinite(e) && e > 0 ? e : null };
+  }
+  const { identity, claims } = await verifyAccessJwt(request.headers.get("cf-access-jwt-assertion"), {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     auds: env.ACCESS_AUD,
   });
-  return identity;
+  return { identity, exp: typeof claims?.exp === "number" ? claims.exp : null };
+}
+
+// /ws는 브라우저가 늘 Origin을 붙인다 — 이 앱의 주소가 아니면 거절한다(다른 사이트가 로그인한 편집자의 쿠키로 소켓을 열어
+// 발표 화면을 움직이는 것 — cross-site WebSocket hijacking). Origin이 없는 것은 브라우저가 아니다(시험 도구·스크립트 — 쿠키가 없다).
+function wsOriginOk(request, url) {
+  const o = request.headers.get("origin");
+  return !o || o === url.origin;
 }
 
 // 상수 시간 비교(이전 도구 토큰).
@@ -297,9 +310,11 @@ export default {
     if (p === "/api/upload-relay") return relayUpload(request, env, url);
     if (p === "/api/download") return download(request, env, url);
 
-    let identity;
+    if (p === "/ws" && !wsOriginOk(request, url)) return json({ error: "다른 사이트에서 연 연결은 받지 않습니다", code: "FORBIDDEN" }, 403);
+
+    let identity, authExp = null;
     try {
-      identity = await authenticate(request, env);
+      ({ identity, exp: authExp } = await authenticate(request, env));
     } catch (e) {
       const status = e instanceof AccessError ? e.status : 500;
       return json({ error: e.message, code: status === 401 ? "UNAUTHENTICATED" : "FORBIDDEN" }, status);
@@ -319,6 +334,6 @@ export default {
       return forward(request, env, identity, { "x-lyra-migrate": "1" });
     }
 
-    return forward(request, env, identity);
+    return forward(request, env, identity, p === "/ws" && authExp ? { "x-lyra-auth-exp": String(authExp) } : {});
   },
 };

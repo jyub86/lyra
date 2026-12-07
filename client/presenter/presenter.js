@@ -294,7 +294,27 @@ function prepareAround(idx) {
     keepDecoded.set(u, im);
   }
   for (const u of [...keepDecoded.keys()]) if (!imgs.has(u)) keepDecoded.delete(u);
-  for (const u of vids) {
+  // 이웃이 바뀌어 안 쓸 영상은 바로 놓는다. 새로 받는 것은 지금 장의 배경 영상이 충분히 받아진 뒤에(아래).
+  for (const [u, v] of [...keepVideo]) if (!vids.has(u)) { v.removeAttribute("src"); v.load?.(); v.remove(); keepVideo.delete(u); }
+  if (navigator.connection?.saveData) return;   // 데이터 절약 모드 — 영상은 미리 받지 않는다
+  const todo = [...vids].filter((u) => !keepVideo.has(u));
+  if (todo.length) afterCurrentVideoSettles(() => prebufferVideos(todo));
+}
+// 다음 장 배경 영상을 미리 받는 것이 **지금 재생 중인 배경 영상**의 첫 버퍼링과 다투지 않게 — 그 영상이 끊김 없이 재생할 만큼
+// 받아졌다(canplaythrough · readyState 4)고 알려 주거나 PREBUFFER_WAIT_MS가 지난 뒤에 시작한다(교회 와이파이·오래된 PC·수백 MB 루프).
+// 그 사이 장을 또 넘겼으면 그만둔다(새 이웃으로 다시 판단).
+const PREBUFFER_WAIT_MS = 3000;
+let prebufferGen = 0;
+function afterCurrentVideoSettles(fn) {
+  const gen = ++prebufferGen;
+  const go = () => { if (gen === prebufferGen) fn(); };
+  const cur = [...document.querySelectorAll("#deck video")].find((v) => !v.dataset.prebuffer);
+  if (!cur || cur.readyState >= 4) return go();
+  const t = setTimeout(go, PREBUFFER_WAIT_MS);
+  cur.addEventListener("canplaythrough", () => { clearTimeout(t); go(); }, { once: true });
+}
+function prebufferVideos(urls) {
+  for (const u of urls) {
     if (keepVideo.has(u)) continue;
     const v = document.createElement("video");
     v.preload = "auto"; v.muted = true; v.playsInline = true;
@@ -306,7 +326,6 @@ function prepareAround(idx) {
     document.body.appendChild(v);
     keepVideo.set(u, v);
   }
-  for (const [u, v] of [...keepVideo]) if (!vids.has(u)) { v.removeAttribute("src"); v.load?.(); v.remove(); keepVideo.delete(u); }
 }
 
 // ---- 사운드 트랙 (여러 슬라이드 구간에 걸쳐 재생) ----
@@ -496,6 +515,16 @@ function bcEcho(msg) {
   settle(fresh ? msg : null);
   return true;
 }
+// 편집기가 바로 알려 준 명령을 서버가 거절했다(역할이 낮아짐 · 세션이 끝남 · 잘못된 값) → 에코는 오지 않는다.
+// 4초(BC_WAIT_MS)를 기다리지 않고 바로 그만두고 서버 상태로 돌아간다 — 그동안 잡아 둔 남(휴대폰 리모컨)의 명령도 곧바로 따른다.
+function onEditorCancel(m) {
+  if (typeof m?.origin !== "string" || !Number.isInteger(m.nonce)) return;
+  const key = `${m.origin}:${m.nonce}`;
+  if (!bcPending.has(key)) return;
+  clearTimeout(bcPending.get(key)); bcPending.delete(key);
+  settle();
+  resyncFromServer();
+}
 function resyncFromServer() {
   if (sync.inflight || session.ended) return;
   callTool("get_presentation_state", { session: SESSION }).then((st) => {
@@ -508,7 +537,7 @@ function resyncFromServer() {
 }
 try {
   const pbc = new BroadcastChannel("lyra-present");
-  pbc.onmessage = (e) => onEditorGoto(e.data);
+  pbc.onmessage = (e) => (e.data?.type === "goto-cancel" ? onEditorCancel(e.data) : onEditorGoto(e.data));
 } catch { /* BroadcastChannel이 없는 브라우저 — 서버 소식으로만 넘긴다(예전과 같다) */ }
 function noteSeq(st) {
   if (!st || typeof st.seq !== "number") return;

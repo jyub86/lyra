@@ -3384,14 +3384,46 @@ function failWsCalls(ws) {
   for (const [id, c] of wsCalls) if (c.ws === ws) { clearTimeout(c.timer); wsCalls.delete(id); c.fallback(); }
 }
 // 소켓으로 보내고, 못 보내거나 답이 늦으면 HTTP로(같은 인자·같은 nonce). 서버가 거절한 것(FORBIDDEN·NOT_FOUND 등)은 다시 보내지 않는다.
+// AUTH_EXPIRED = 소켓을 연 로그인(Access)이 만료됐다 → 이 소켓으로는 더 보내지 않고 HTTP로(HTTP는 Access를 다시 거친다).
 async function sendPresent(name, args) {
   const viaWs = wsTool(name, args);
   if (viaWs) {
     try { return await viaWs; }
-    catch (e) { if (e.code !== "WS_FALLBACK") throw e; }
+    catch (e) {
+      if (e.code === "AUTH_EXPIRED") wsToolNames = new Set();
+      else if (e.code !== "WS_FALLBACK") throw e;
+    }
   }
   return callTool(name, args);
 }
+// 서버가 보고 거절한 오류인가(4xx · 소켓의 거절 답) — 연결 실패(fetch가 던짐 · 소켓 응답 없음)와 가른다.
+function serverRefused(e) {
+  if (typeof e?.status === "number") return e.status >= 400 && e.status < 500;
+  return typeof e?.code === "string" && !["WS_FALLBACK", "AUTH_EXPIRED", "ERROR"].includes(e.code);
+}
+// 휴대폰 잠금을 풀거나 노트북이 깨어나면, 죽은 소켓이 한동안 "열림"으로 남는다(iOS 사파리 · 잠든 노트북) —
+// 그 소켓으로 넘기면 WS_CALL_MS(1.5초)를 기다린 뒤에야 HTTP로 간다. 숨어 있던 시간이 RESUME_RECONNECT_MS를 넘었으면
+// 소켓 넘기기를 끄고(HTTP로) 새로 붙는다 — 새 연결의 "hello"가 오면 다시 소켓으로.
+const RESUME_RECONNECT_MS = 5000;
+let hiddenAt = document.visibilityState === "hidden" ? Date.now() : null;
+function reconnectPresentWs() {
+  const old = presenceWs;
+  wsToolNames = new Set();
+  if (!old) return;   // 이미 끊겨 다시 붙는 중
+  presenceWs = null; sentPresence = "";
+  old.onclose = null; old.onmessage = null;
+  failWsCalls(old);
+  try { old.close(); } catch {}
+  connectPresentWs();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+  const away = hiddenAt == null ? 0 : Date.now() - hiddenAt;
+  hiddenAt = null;
+  if (away >= RESUME_RECONNECT_MS) reconnectPresentWs();
+});
+window.addEventListener("pageshow", (e) => { if (e.persisted) reconnectPresentWs(); });   // 뒤로·앞으로 캐시에서 돌아옴
+window.addEventListener("online", () => reconnectPresentWs());
 async function presentIndex(i) {
   // 이 기기가 따라가는 세션(휴대폰 리모컨 · 📺 발표로 보내기 · 두 번 탭)만 넘긴다.
   // 그 세션의 발표 화면이 다른 예배를 보여 주고 있으면 확인을 받은 뒤 이 예배로 새로 시작(present_start).
@@ -3400,14 +3432,18 @@ async function presentIndex(i) {
   const switching = present.service_id !== state.serviceId;
   const nonce = ++presentNonce;
   const args = { session: present.session, service_id: state.serviceId, page_index: i, nonce };
+  let posted = false;
   if (presentBc && !switching && canDriveKnown()) {
-    try { presentBc.postMessage({ type: "goto", session: present.session, service_id: state.serviceId, index: i, origin: CLIENT_ID, nonce }); } catch {}
+    try { presentBc.postMessage({ type: "goto", session: present.session, service_id: state.serviceId, index: i, origin: CLIENT_ID, nonce }); posted = true; } catch {}
   }
   try {
     if (switching) await callTool("present_start", args);
     else await sendPresent("present_goto", args);
     msg("add-msg", multiSessions() ? `발표 화면(${present.name || "세션"})으로 전송` : "발표 화면으로 전송");
   } catch (e) {
+    // 서버가 거절했다 → 바로 넘긴 발표 창에 "취소"를 알린다(4초 기다리지 않고 서버 상태로 돌아간다).
+    // 연결 실패(오프라인 · 서버 꺼짐)는 취소하지 않는다 — 그때는 발표 창이 넘긴 자리에 있는 편이 맞다.
+    if (posted && serverRefused(e)) { try { presentBc.postMessage({ type: "goto-cancel", origin: CLIENT_ID, nonce }); } catch {} }
     if (e.code === "NOT_FOUND") { sessionGone(present.session); msg("add-msg", "그 발표 세션은 끝났습니다 — 기본 세션을 따라갑니다. 다시 보내 주세요.", true); return; }
     msg("add-msg", e.message, true);
   }
@@ -5697,7 +5733,7 @@ function init() {
   loadServices();
   // 읽기 전용이면(클라우드 미리보기 등) 처음에 한 번 알린다. 클라우드면 설치판 전용 기능을 감춘다.
   runtimeInfo().then((w) => {
-    whoKnown = !!w;
+    whoKnown = !!w && !w.failed;   // whoami가 실패했으면(역할 모름) 같은 브라우저 직통을 쓰지 않는다 — 서버 길만
     if (w?.readonly) readonlyNotice();
     if (w && !w.local) applyCloudUi(w);
     else { loadNetwork(); loadVersion(); wireCloudPull(w); }

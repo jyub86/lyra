@@ -247,7 +247,9 @@ export class Church extends DurableObject {
       return json({ error: "클라우드에서는 예배 파일(.lyra·예전 JSON)을 가져오지 않습니다 — 설치판에서 하세요.", code: "NOT_FOUND" }, 404);
     }
     if (p.startsWith("/api/")) {
-      const origin = request.headers.get("x-lyra-client") || null;
+      // 탭 id — 소켓 길과 같은 모양만 받는다(세션 행의 탭별 nonce 표·driver.tab에 그대로 남으므로). 아니면 없는 것으로.
+      const client = request.headers.get("x-lyra-client") || "";
+      const origin = TAB_RE.test(client) ? client : null;
       // 이 도구 호출이 읽고 쓴 SQLite 행 수(무료 플랜 하루 한도 — 읽기 500만·쓰기 10만)를 응답 머리에 싣는다.
       // 시작점은 본문을 다 읽은 뒤(ctx를 만들 때) 잡는다 — 그 뒤로는 I/O 없이 도구가 끝까지 돌아 다른 요청이 끼지 않는다.
       let mark = null;
@@ -314,7 +316,10 @@ export class Church extends DurableObject {
     // ident = Worker가 확인한 신원 — 소켓으로 넘기기를 부를 때마다 이걸로 역할을 members 표에서 다시 읽는다(빠졌거나 낮아지면 바로 거절).
     // client = 탭 id(HTTP의 x-lyra-client와 같다) — 발표 소식의 origin(보낸 탭의 에코 거르기).
     const tab = TAB_RE.test(url.searchParams.get("client") || "") ? url.searchParams.get("client") : null;
-    server.serializeAttachment({ role, id: actor.id, ident: identity, client: tab, ...(presenter ? { session: sid } : { follow: sid }) });
+    // exp = 이 소켓을 연 Access 토큰의 만료(초, Worker가 확인한 값). 지나면 소켓 넘기기는 AUTH_EXPIRED — 편집기가 HTTP로(Access를 다시 거친다).
+    const exp = Number(request.headers.get("x-lyra-auth-exp"));
+    server.serializeAttachment({ role, id: actor.id, ident: identity, client: tab, ...(Number.isFinite(exp) && exp > 0 ? { exp } : {}),
+      ...(presenter ? { session: sid } : { follow: sid }) });
     if (presenter) {
       clearTimeout(this.darkTimers.get(sid)); this.darkTimers.delete(sid);   // 재접속 → "발표 꺼짐" 예약 취소
     }
@@ -368,6 +373,7 @@ export class Church extends DurableObject {
   async wsTool(ws, att, call) {
     const reply = (o) => { try { ws.send(JSON.stringify({ type: "tool-result", id: call.id, ...o })); } catch {} };
     if (!WS_TOOLS.has(call.name)) return reply({ ok: false, code: "INVALID_INPUT", error: `소켓으로는 ${[...WS_TOOLS].join(", ")}만 부를 수 있습니다` });
+    if (att.exp && Date.now() / 1000 > att.exp) return reply({ ok: false, code: "AUTH_EXPIRED", error: "이 연결의 로그인이 만료됐습니다 — HTTP로 다시 보내세요" });
     let actor;
     try { actor = resolveActor(this.db, att.ident ?? null, { via: "ws" }); }
     catch (e) { return reply({ ok: false, code: e instanceof NotMember ? "FORBIDDEN" : (e.code || "ERROR"), error: e.message }); }

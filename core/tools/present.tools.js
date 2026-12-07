@@ -175,25 +175,38 @@ export function sessionSummary(ctx, st) {
   };
 }
 
-// 밖으로 내보내는 모양 — 저장소에만 두는 필드(recent_cmds)는 뺀다.
+// 밖으로 내보내는 모양 — 저장소에만 두는 필드(last_nonce · 예전 recent_cmds)는 뺀다.
 export function publicState(st) {
   if (!st) return st;
-  const { recent_cmds, ...rest } = st;
+  const { recent_cmds, last_nonce, ...rest } = st;
   return rest;
 }
 
 // 같은 명령을 두 번 적용하지 않는다(편집기가 소켓으로 보낸 넘기기의 답이 늦어 HTTP로 다시 보낼 때 — 같은 탭·같은 nonce).
-// 최근 RECENT_CMDS개만 세션 상태 행에 같이 둔다(행 쓰기가 늘지 않는다). origin·nonce가 없는 호출(CLI·예전 스크립트)은 늘 적용.
-const RECENT_CMDS = 8;
-const cmdKey = (ctx, nonce) => (ctx?.origin && Number.isInteger(nonce) ? `${ctx.origin}:${nonce}` : null);
+// 탭(origin)마다 "적용한 가장 큰 nonce"를 세션 행에 같이 둔다(행 쓰기가 늘지 않는다). 그 수 이하면 거절 — 같은 명령의 늦은 사본도,
+// 같은 탭의 더 새 명령보다 늦게 도착한 예전 명령도 화면을 되돌리지 못한다. 그 사이에 남의 명령이 몇 개 오든 상관없다
+// (예전: 세션 전체 최근 8개 — 발표 창 키 연타 8번이면 잊어서 늦은 사본이 다시 적용됐다).
+// 탭 id는 페이지마다 새로 만들고(api.js CLIENT_ID) nonce는 그 페이지에서 1부터 늘기만 한다. 표는 탭 LAST_NONCE_TABS개까지 — 오래 안 쓴 탭부터 뺀다.
+// origin·nonce가 없는 호출(CLI·예전 스크립트)은 늘 적용.
+const LAST_NONCE_TABS = 16;
+const tabKey = (ctx) => `t:${ctx.origin}`;   // 앞에 붙여 "__proto__" 같은 이름이 객체 속성을 건드리지 않게
+const hasCmdId = (ctx, nonce) => typeof ctx?.origin === "string" && ctx.origin !== "" && Number.isInteger(nonce);
 function seenBefore(st, ctx, nonce) {
-  const k = cmdKey(ctx, nonce);
-  return !!k && Array.isArray(st.recent_cmds) && st.recent_cmds.includes(k);
+  if (!hasCmdId(ctx, nonce)) return false;
+  const last = st.last_nonce?.[tabKey(ctx)];
+  return Array.isArray(last) && nonce <= last[0];
 }
 function noteCmd(st, ctx, nonce) {
-  const k = cmdKey(ctx, nonce);
-  if (!k) return;
-  st.recent_cmds = [...(Array.isArray(st.recent_cmds) ? st.recent_cmds : []), k].slice(-RECENT_CMDS);
+  delete st.recent_cmds;   // 예전 행
+  if (!hasCmdId(ctx, nonce)) return;
+  const map = { ...(st.last_nonce && typeof st.last_nonce === "object" ? st.last_nonce : {}) };
+  map[tabKey(ctx)] = [nonce, Date.now()];
+  const tabs = Object.keys(map);
+  if (tabs.length > LAST_NONCE_TABS) {
+    tabs.sort((a, b) => (map[a][1] ?? 0) - (map[b][1] ?? 0));
+    for (const t of tabs.slice(0, tabs.length - LAST_NONCE_TABS)) delete map[t];
+  }
+  st.last_nonce = map;
 }
 
 function emit(ctx, st, action, nonce) {

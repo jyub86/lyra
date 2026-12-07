@@ -125,7 +125,9 @@ try {
   await pickService(ed, S);
   check("편집기에 12장", await rows(ed) === 12);
   const n0 = created.length;
-  await ed.press("#open-presenter");
+  await ed.press("#open-presenter");   // v4.39: 먼저 발표 세션 고르기(앱 안 창) → 지금 세션의 [▶ 발표 창 열기](진짜 링크)
+  await waitFor(async () => !!(await ed.ev(`!!document.querySelector('dialog.lyra-dialog[open] .ps-row.current .ps-open')`)), 4000);
+  await ed.press("dialog.lyra-dialog[open] .ps-row.current .ps-open");
   await waitFor(async () => created.length > n0, 5000);
   const prInfo = created[created.length - 1];
   check("▶ 발표 → 새 창(편집기가 '원래 연 창'으로 남는다 — rel=noopener여도)", prInfo && prInfo.openerId === edId, `openerId=${prInfo?.openerId === edId ? "편집기" : prInfo?.openerId}`);

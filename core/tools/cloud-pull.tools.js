@@ -108,7 +108,7 @@ async function pullOne(ctx, client, svc, { mirrors, presenting }) {
   const prev = mirrors[svc.id]?.local_id;
   let replaced = null;
   if (prev && prev !== service_id && ctx.db.get("SELECT 1 AS x FROM services WHERE id = ?", prev)) {
-    if (prev === presenting) replaced = { kept: prev, reason: "발표 중인 사본이라 지우지 않았습니다" };
+    if (presenting.has(prev)) replaced = { kept: prev, reason: "발표 중인 사본이라 지우지 않았습니다" };
     else { await execute("delete_service", { service_id: prev }, wctx); replaced = { deleted: prev }; }
   }
   mirrors[svc.id] = { local_id: service_id, title: payload.title, date: payload.date, origin: client.origin, pulled_at: new Date().toISOString() };
@@ -150,7 +150,9 @@ register({
     const plan = targets.map((s) => ({ cloud_id: s.id, title: s.title, date: s.date, worship_part: s.worship_part }));
     if (dry_run) return { origin: client.origin, dry_run: true, services: plan };
     const mirrors = mirrorsOf(ctx.db);
-    const presenting = (await execute("get_presentation_state", {}, ctx).catch(() => null))?.service_id ?? null;
+    // 어느 발표 세션에서든 띄우고 있는 사본은 지우지 않는다(발표 세션이 여럿일 수 있다 — v4.39).
+    const ps = await execute("get_presentation_state", { sessions: true }, ctx).catch(() => null);
+    const presenting = new Set([ps?.service_id, ...(ps?.sessions || []).map((x) => x.service_id)].filter(Boolean));
     const pulled = [];
     for (const s of targets) pulled.push(await pullOne(ctx, client, s, { mirrors, presenting }));
     saveMirrors(ctx.db, mirrors);

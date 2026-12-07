@@ -25,6 +25,8 @@ html.lyra-dialog-open, html.lyra-dialog-open body { overflow: hidden; }
   box-shadow: 0 18px 50px rgba(0, 0, 0, .55);
 }
 .lyra-dialog.danger .ld-box { border-top: 3px solid var(--danger, #f7768e); }
+.lyra-dialog .ld-box.ld-wide { width: min(580px, 100%); }
+.lyra-dialog .ld-content { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .lyra-dialog .ld-title { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 700; overflow-wrap: anywhere; }
 .lyra-dialog .ld-msg { margin: 0; font-size: 14px; line-height: 1.6; color: var(--fg, #e6e9f0); opacity: .9; white-space: pre-line; overflow-wrap: anywhere; }
 .lyra-dialog .ld-title + .ld-msg { color: var(--muted, #a3abbd); opacity: 1; }
@@ -84,3 +86,32 @@ html.lyra-dialog-open, html.lyra-dialog-open body { overflow: hidden; }
 .toast.toast-error.show { pointer-events: auto; }
 .toast .toast-x { background: transparent; border: 0; color: inherit; padding: 0 2px; font-size: 14px; line-height: 1.45; cursor: pointer; min-width: 24px; }
 @media (pointer: coarse) { .toast .toast-x { min-width: 36px; min-height: 36px; margin: -8px -6px -8px 0; } }
+
+/* 발표 세션 고르기(편집기 ▶ 발표 — ui.sheet). 세션 한 줄 = 이름·상태 + 단추(▶ 열기 · 📱 리모컨 · ⋯). */
+.lyra-dialog .ps-list { display: flex; flex-direction: column; gap: 8px; }
+.lyra-dialog .ps-row {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; min-width: 0;
+  background: var(--panel2, #1f2330); border: 1px solid var(--line, #2a2f3d); border-radius: 10px;
+}
+.lyra-dialog .ps-row.current { border-color: var(--accent, #7aa2f7); }
+.lyra-dialog .ps-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.lyra-dialog .ps-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lyra-dialog .ps-dot { color: var(--muted, #a3abbd); font-size: 12px; }
+.lyra-dialog .ps-row.live .ps-dot { color: #e5484d; }
+.lyra-dialog .ps-name { font-weight: 700; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lyra-dialog .ps-tag { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 999px; color: #0b0e14; background: var(--accent, #7aa2f7); }
+.lyra-dialog .ps-sub { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted, #a3abbd); overflow-wrap: anywhere; }
+.lyra-dialog .ps-acts { flex: none; display: flex; gap: 6px; }
+.lyra-dialog .ps-acts .ld-btn { min-width: 0; padding: 8px 12px; }
+.lyra-dialog .ps-new { display: flex; align-items: flex-end; gap: 8px; padding-top: 4px; border-top: 1px dashed var(--line, #2a2f3d); }
+.lyra-dialog .ps-new-label { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 700; color: var(--muted, #a3abbd); padding-top: 8px; }
+.lyra-dialog .ps-new-open { flex: none; }
+@media (pointer: coarse) {
+  .lyra-dialog .ps-acts .ld-btn { min-width: 44px; }
+}
+/* 휴대폰·좁은 화면: 단추를 이름 아래 한 줄로(▶ 열기가 넓게) · 새 세션은 입력칸 아래에 단추 */
+@media (max-width: 560px) {
+  .lyra-dialog .ps-row { flex-direction: column; align-items: stretch; }
+  .lyra-dialog .ps-acts .ps-open { flex: 1 1 auto; }
+  .lyra-dialog .ps-new { flex-direction: column; align-items: stretch; }
+}

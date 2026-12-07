@@ -13,6 +13,8 @@
 //   await ui.prompt({ title, message, label, value, validate, ... })        → 문자열 / null(취소)
 //   await ui.form({ title, fields: [{ name, label, value, type, validate }] }) → { name: 값 } / null
 //   await ui.choose({ title, message, choices: [{ value, text, primary }] }) → 고른 value / null(취소)
+//   await ui.sheet({ title, message, build: (done) => Node | Node[], onSubmit, wide }) → done(값)의 값 / null(닫기)
+//     — 내용을 직접 만드는 창(발표 세션 고르기). 안의 링크·단추가 done(값)을 부르면 닫힌다. data-autofocus = 처음 포커스.
 //   ui.toast(text, { kind: "info" | "error", ms })                          → 막지 않는 짧은 알림
 //   문자열 하나만 주면 message로 본다: ui.confirm("지울까요?")
 //
@@ -66,9 +68,9 @@ function open(spec) {
     if ((!trigger || trigger === document.body) && lastPress?.el && Date.now() - lastPress.at < 5000 && !lastPress.el.closest("dialog.lyra-dialog")) trigger = lastPress.el;
     const dlg = el("dialog", `lyra-dialog${spec.danger ? " danger" : ""}`);
     dlg.dataset.kind = spec.kind;
-    dlg.setAttribute("role", spec.fields?.length ? "dialog" : "alertdialog");
+    dlg.setAttribute("role", spec.fields?.length || spec.build ? "dialog" : "alertdialog");
     dlg.setAttribute("aria-modal", "true");
-    const box = el("form", "ld-box");
+    const box = el("form", `ld-box${spec.wide ? " ld-wide" : ""}`);
     box.noValidate = true;
     if (spec.title) {
       const h = el("h2", "ld-title", spec.title); h.id = `${id}-t`;
@@ -79,6 +81,13 @@ function open(spec) {
       const p = el("p", "ld-msg", spec.message); p.id = `${id}-m`;
       box.append(p);
       dlg.setAttribute(spec.title ? "aria-describedby" : "aria-labelledby", p.id);
+    }
+    // 직접 만든 내용(ui.sheet) — 안에서 done(값)을 부르면 닫힌다(finish는 아래 함수 선언이라 여기서도 닿는다).
+    if (typeof spec.build === "function") {
+      const content = spec.build((v) => finish(v));
+      const wrap = el("div", "ld-content");
+      wrap.append(...[].concat(content).filter(Boolean));
+      box.append(wrap);
     }
     // 입력칸
     const inputs = [];
@@ -149,6 +158,7 @@ function open(spec) {
     box.addEventListener("submit", (e) => {
       e.preventDefault();
       if (composing) return;
+      if (spec.build) { spec.onSubmit?.(e); return; }   // 직접 만든 내용: Enter를 그 창이 정한다(닫지 않는다)
       if (!inputs.length) { finish(spec.submitValue); return; }
       const values = Object.fromEntries(inputs.map(({ f, inp }) => [f.name, inp.value]));
       let firstBad = null;
@@ -213,6 +223,7 @@ function open(spec) {
 
     function focusFirst() {
       const target = inputs[0]?.inp
+        || dlg.querySelector("[data-autofocus]")
         || (spec.danger ? dlg.querySelector('[data-act="cancel"]') : null)
         || dlg.querySelector(".ld-primary")
         || dlg.querySelector(FOCUSABLE);
@@ -298,6 +309,15 @@ export function choose(o) {
   });
 }
 
+/** 내용을 직접 만드는 창 → 안에서 done(값)으로 닫은 값 / null(닫기·Esc·바깥). build(done) → Node | Node[]. */
+export function sheet(o) {
+  const s = asOpts(o);
+  return enqueue({
+    kind: "sheet", title: s.title, message: s.message, danger: false, wide: !!s.wide,
+    build: s.build, onSubmit: s.onSubmit, cancelText: s.cancelText || "닫기", dismissValue: null, backdropCancels: true, choices: [],
+  });
+}
+
 // ---- 토스트: 막지 않는 짧은 알림. 오류는 6초 + ✕(읽을 시간) ----
 let toastT = null;
 export function toast(text, { kind = "info", ms } = {}) {
@@ -325,5 +345,5 @@ export function toast(text, { kind = "info", ms } = {}) {
   toastT = setTimeout(() => t.classList.remove("show"), ms ?? (err ? 6000 : 1400));
 }
 
-export const ui = { confirm, alert, prompt, form, choose, toast, isOpen: isDialogOpen };
+export const ui = { confirm, alert, prompt, form, choose, sheet, toast, isOpen: isDialogOpen };
 export default ui;

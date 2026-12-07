@@ -7,7 +7,7 @@
 import { schemas, get, execute } from "../core/tools/registry.js";
 
 // 도구 오류 → HTTP 상태. CONFLICT(낡은 base_rev)는 409로, 편집기가 다시 불러오고 안내한다.
-export const STATUS = { INVALID_INPUT: 400, FORBIDDEN: 403, READONLY: 403, CONFLICT: 409, LOCAL_ONLY: 501 };
+export const STATUS = { INVALID_INPUT: 400, FORBIDDEN: 403, READONLY: 403, NOT_FOUND: 404, CONFLICT: 409, LOCAL_ONLY: 501 };
 
 export function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), {

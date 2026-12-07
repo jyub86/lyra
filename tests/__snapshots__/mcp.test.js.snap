@@ -222,6 +222,8 @@ exports[`mcp-core listTools (역할별 스냅샷) snapshot: 역할별 이름 · 
     "present_blackout · 발표 화면 끄기·켜기 · 멱등",
     "present_goto · 발표 장 이동 · 멱등",
     "present_reload · 발표 화면 새로 고침 · 멱등",
+    "present_session_end · 발표 세션 끝내기 · 멱등",
+    "present_session_rename · 발표 세션 이름 바꾸기 · 멱등",
     "present_set_service · 발표할 예배 바꾸기(예전 이름) · 멱등",
     "present_start · 발표 시작 · 멱등",
     "probe_video · 영상 정보 보기 · 읽기",

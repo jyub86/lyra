@@ -22,6 +22,7 @@ import { createChurchMcp } from "./mcp.js";
 import { handleMigrate } from "./migrate-do.js";
 import { readPresence, presenceList } from "../../core/lib/presence.js";
 import { changedMessage } from "../../core/lib/changes.js";
+import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION } from "../../core/tools/present.tools.js";
 import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { scanMedia } from "./media-scan.js";
 import { migrateViewLinks, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
@@ -31,6 +32,15 @@ import { signDownload } from "./uploads.js";
 import { teamOrigin } from "./access.js";
 
 const readonlyFrom = (v) => !!v && !/^(0|false|no|off)$/i.test(String(v).trim());
+// 세션 목록을 편집기 모두에 돌릴 발표 동작(넘기기·블랙아웃은 그 세션에만 — 일요일 아침 수백 번이라 목록까지 돌리지 않는다).
+const LIST_ACTIONS = new Set(["start", "end", "rename"]);
+// 편집기 → {type:"follow", session} — 따라갈 세션. 모양이 맞지 않으면 undefined(접속자 메시지로 넘긴다).
+function readFollow(text) {
+  if (typeof text !== "string" || text.length > 200 || !text.includes('"follow"')) return undefined;
+  let m; try { m = JSON.parse(text); } catch { return undefined; }
+  if (m?.type !== "follow") return undefined;
+  return validSessionId(m.session) ? m.session : DEFAULT_SESSION;
+}
 
 export class Church extends DurableObject {
   constructor(ctx, env) {
@@ -40,10 +50,15 @@ export class Church extends DurableObject {
     this.storage = createR2Storage(env.MEDIA, { onPut: (key, info) => this.recordMedia(key, info) });
     this.events = createEventBus();
     this.readonly = readonlyFrom(env.LYRA_READONLY ?? "1");
-    this.live = false;          // 발표 화면이 하나라도 붙어 있나(편집기 "발표중" 표시)
-    this.darkTimer = null;
-    // 발표 상태 저장소(설치판은 프로세스 메모리, 여기는 SQLite) — present.tools.js가 ctx.present로 쓴다.
-    this.presentStore = createPresentStore(this.db);
+    this.darkTimers = new Map();  // 세션 → "발표 꺼짐" 예약(발표 화면 새로 고침으로 잠깐 끊길 때 깜박이지 않게)
+    this.lastRun = new Map();     // 세션 → 마지막으로 알린 회차(session_id) — 예배가 바뀌면 세션 목록도 돌린다
+    // 발표 상태 저장소(설치판은 프로세스 메모리, 여기는 SQLite — 세션마다 한 행) — present.tools.js가 ctx.present로 쓴다.
+    // presenters(세션) = 그 세션에 붙은 발표 화면 수(WebSocket 태그 "p:<세션>") — live 표시·저절로 끝내기 기준.
+    // idleMs = 발표 화면 없이 조작이 없으면 저절로 끝내는 시간(기본 12시간, present.tools.js IDLE_MS). LYRA_PRESENT_IDLE_MS는 시험용(짧게).
+    this.presentStore = createPresentStore(this.db, {
+      presenters: (sid) => this.presenterCount(sid),
+      idleMs: Number(env.LYRA_PRESENT_IDLE_MS) > 0 ? Number(env.LYRA_PRESENT_IDLE_MS) : undefined,
+    });
     // 업로드(create_upload·finish_upload) — R2 바인딩과 비밀값을 쥔다. 도구는 ctx.cloud.uploads로 쓴다.
     this.uploads = createUploads({ db: this.db, bucket: env.MEDIA, env });
     // Access 멤버 정책 맞추기(스위치 LYRA_ACCESS_SYNC — 기본 꺼짐). 멤버 관리 도구가 ctx.cloud.access로 쓴다.
@@ -74,7 +89,6 @@ export class Church extends DurableObject {
     await loadTools();
     // loadTools는 격리 공간당 한 번만 시드한다 — 이 객체의 DB에도 확실히(INSERT OR IGNORE라 이미 있으면 쓰지 않는다).
     seedBuiltins(this.db, get);
-    this.live = this.presenters() > 0;
     // 공개 보기 링크 — 내용이 바뀌면(장 숨기기·지우기 포함) 캐시를 비워 다음 요청이 새로 읽는다.
     this.viewer = createViewer({ db: this.db, env: this.env });
     this.events.subscribe("changed", (info) => {
@@ -83,9 +97,16 @@ export class Church extends DurableObject {
       this.viewer.invalidate();
       this.broadcast(changedMessage(info));   // 바뀐 예배·장 목록까지(core/lib/changes.js) — 받는 쪽이 그 장만 다시 받는다
     });
+    // 발표 상태 → **그 세션의** 발표 화면과 그 세션을 따라가는 편집기·리모컨에만(다른 세션 화면은 깨우지 않는다).
+    // 세션이 생기거나·끝나거나·이름·예배가 바뀌면 편집기 모두에 세션 목록("sessions")을 돌린다.
     this.events.subscribe("present", (state) => {
-      const { origin, nonce, ...rest } = state || {};
-      this.broadcast({ type: "present", ...rest, live: this.live, origin: origin ?? null, nonce: nonce ?? null });
+      const { origin, nonce, reason, ...rest } = state || {};
+      const sid = rest.session || DEFAULT_SESSION;
+      this.sendSession(sid, { type: "present", ...rest, session: sid, live: this.presenterCount(sid) > 0,
+        origin: origin ?? null, nonce: nonce ?? null, ...(reason ? { reason } : {}) });
+      const runChanged = (rest.session_id ?? null) !== (this.lastRun.get(sid) ?? null);
+      this.lastRun.set(sid, rest.session_id ?? null);
+      if (LIST_ACTIONS.has(rest.action) || runChanged) this.broadcastViewers(this.sessionsMsg());
     });
     // media 표가 R2와 어긋나 있으면(첫 배포·이전 직후) 알람으로 조금씩 채운다.
     if (this.mediaScanNeeded()) await this.kickMediaScan();
@@ -235,30 +256,76 @@ export class Church extends DurableObject {
     return json({ error: "not found" }, 404);
   }
 
-  // ── WebSocket(Hibernation) — 편집기·발표 화면에 "changed"·"present"를 알린다 ─────────────
-  presenters() {
-    return this.ctx.getWebSockets("presenter").filter((ws) => ws.readyState === 1).length;
+  // ── WebSocket(Hibernation) — 편집기·발표 화면에 "changed"·"present"·"sessions"를 알린다 ─────────────
+  // 태그: 발표 화면 = "presenter" + "p:<세션>"(세션은 주소 ?s=, 없으면 기본 세션 — 예전 발표 주소·방송실 PC 즐겨찾기),
+  //       편집기·휴대폰 리모컨 = "viewer"(따라가는 세션은 attachment.follow — 실행 중에 바꿀 수 있어 태그 대신).
+  presenterCount(sid = DEFAULT_SESSION) {
+    return this.ctx.getWebSockets(`p:${sid}`).filter((ws) => ws.readyState === 1).length;
   }
 
-  presentState() {
-    const st = get("get_presentation_state")?.handler({}, this.ctx_(null, null)) ?? {};
-    return { action: "init", ...st, live: this.live };
+  // 한 세션의 지금 상태(새로 붙은 소켓의 따라잡기 메시지). 없는 세션이면 "missing" — 발표 화면이 되살리거나 안내한다.
+  sessionInit(sid) {
+    const st = loadSession(this.ctx_(null, null), sid);
+    if (!st) return { type: "present", action: "missing", session: sid, live: this.presenterCount(sid) > 0 };
+    return { type: "present", action: "init", ...st, session: sid, live: this.presenterCount(sid) > 0 };
+  }
+
+  // 열린 세션 목록(오래 쉰 세션은 여기서 끝난다 — present.tools.js listSessions).
+  sessionsMsg() {
+    const c = this.ctx_(null, null);
+    return { type: "sessions", list: listSessions(c).map((st) => sessionSummary(c, st)) };
+  }
+
+  sendSession(sid, obj) {
+    const s = JSON.stringify(obj);
+    for (const ws of this.ctx.getWebSockets(`p:${sid}`)) { try { ws.send(s); } catch {} }
+    for (const ws of this.ctx.getWebSockets("viewer")) {
+      if ((ws.deserializeAttachment?.()?.follow || DEFAULT_SESSION) !== sid) continue;
+      try { ws.send(s); } catch {}
+    }
+  }
+
+  broadcastViewers(obj) {
+    const s = JSON.stringify(obj);
+    for (const ws of this.ctx.getWebSockets("viewer")) { try { ws.send(s); } catch {} }
   }
 
   acceptSocket(request, url, actor) {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected websocket", { status: 426 });
     const role = url.searchParams.get("role") === "presenter" ? "presenter" : (url.searchParams.get("role") || "viewer");
+    const asked = url.searchParams.get("s");
+    const sid = validSessionId(asked) ? asked : DEFAULT_SESSION;
+    const presenter = role === "presenter";
+    const wasLive = presenter && this.presenterCount(sid) > 0;
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    this.ctx.acceptWebSocket(server, [role === "presenter" ? "presenter" : "viewer"]);
-    server.serializeAttachment({ role, id: actor.id });
-    if (role === "presenter") {
-      clearTimeout(this.darkTimer); this.darkTimer = null;   // 재접속 → "발표 꺼짐" 예약 취소
-      if (!this.live) this.setLive(true);
+    this.ctx.acceptWebSocket(server, presenter ? ["presenter", `p:${sid}`] : ["viewer"]);
+    server.serializeAttachment({ role, id: actor.id, ...(presenter ? { session: sid } : { follow: sid }) });
+    if (presenter) {
+      clearTimeout(this.darkTimers.get(sid)); this.darkTimers.delete(sid);   // 재접속 → "발표 꺼짐" 예약 취소
     }
-    server.send(JSON.stringify({ type: "present", ...this.presentState(), live: this.presenters() > 0 || this.live }));
-    if (role !== "presenter") server.send(JSON.stringify({ type: "presence", list: this.presenceNow() }));
+    const init = this.sessionInit(sid);
+    server.send(JSON.stringify({ ...init, live: init.live || presenter }));
+    if (presenter && !wasLive) this.liveChanged(sid, server);   // 첫 발표 화면 → 그 세션을 따라가는 편집기에 live
+    if (!presenter) {
+      server.send(JSON.stringify({ type: "presence", list: this.presenceNow() }));
+      server.send(JSON.stringify(this.sessionsMsg()));
+    }
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // 그 세션의 발표 화면이 붙거나 모두 떨어졌다 → 따라가는 쪽에 live, 편집기 모두에 세션 목록.
+  liveChanged(sid, except = null) {
+    const init = this.sessionInit(sid);
+    if (init.action !== "missing") {
+      const s = JSON.stringify(init);
+      for (const ws of this.ctx.getWebSockets("viewer")) {
+        if ((ws.deserializeAttachment?.()?.follow || DEFAULT_SESSION) !== sid) continue;
+        try { ws.send(s); } catch {}
+      }
+      for (const ws of this.ctx.getWebSockets(`p:${sid}`)) { if (ws !== except) { try { ws.send(s); } catch {} } }
+    }
+    this.broadcastViewers(this.sessionsMsg());
   }
 
   // ── 접속자 표시(설계 3.3) — 소켓마다 attachment에 마지막 값을 둔다(Hibernation 뒤에도 남는다) ──────
@@ -272,12 +339,6 @@ export class Church extends DurableObject {
     return presenceList(entries);
   }
 
-  setLive(live) {
-    if (this.live === live) return;
-    this.live = live;
-    this.broadcast({ type: "present", ...this.presentState() });
-  }
-
   broadcast(obj, except = null) {
     const s = JSON.stringify(obj);
     for (const ws of this.ctx.getWebSockets()) {
@@ -287,10 +348,18 @@ export class Church extends DurableObject {
   }
 
   webSocketMessage(ws, message) {
-    // 발표 화면은 따라가기만 한다 — 조작은 present_* 도구(HTTP)로 온다. 편집기는 접속자 표시만 보낸다.
+    // 발표 화면은 따라가기만 한다 — 조작은 present_* 도구(HTTP)로 온다. 편집기는 접속자 표시·따라갈 세션만 보낸다.
     const att = ws.deserializeAttachment?.() || {};
     if (att.role === "presenter") return;
-    const p = readPresence(typeof message === "string" ? message : new TextDecoder().decode(message));
+    const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+    const follow = readFollow(text);
+    if (follow !== undefined) {
+      // 따라갈 세션 바꾸기(편집기 ▶ 발표 고르기 · 휴대폰 리모컨) → 그 세션 상태를 바로 보낸다.
+      ws.serializeAttachment({ ...att, follow });
+      try { ws.send(JSON.stringify(this.sessionInit(follow))); } catch {}
+      return;
+    }
+    const p = readPresence(text);
     if (!p) return;
     // who = Worker가 확인한 신원(이메일·봇 이름). 클라이언트가 보낸 값은 쓰지 않는다.
     ws.serializeAttachment({ ...att, presence: { ...p, who: att.id ?? null, at: new Date().toISOString() } });
@@ -301,9 +370,13 @@ export class Church extends DurableObject {
     const att = ws.deserializeAttachment?.() || {};
     if (att.presence) this.broadcast({ type: "presence", list: this.presenceNow(ws) }, ws);
     if (att.role !== "presenter") return;
-    // 새로고침으로 잠깐 끊겼다 다시 붙는 경우를 위해 잠깐 기다린 뒤 "발표 꺼짐"을 알린다.
-    clearTimeout(this.darkTimer);
-    this.darkTimer = setTimeout(() => { if (this.presenters() === 0) this.setLive(false); }, 1500);
+    // 새로고침으로 잠깐 끊겼다 다시 붙는 경우를 위해 잠깐 기다린 뒤 그 세션의 "발표 꺼짐"을 알린다.
+    const sid = att.session || DEFAULT_SESSION;
+    clearTimeout(this.darkTimers.get(sid));
+    this.darkTimers.set(sid, setTimeout(() => {
+      this.darkTimers.delete(sid);
+      if (this.presenterCount(sid) === 0) this.liveChanged(sid);
+    }, 1500));
   }
 
   webSocketError(ws) {

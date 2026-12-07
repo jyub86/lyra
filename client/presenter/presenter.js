@@ -6,6 +6,11 @@
 //   서버가 느리거나 꺼져 있어도(예배 중 와이파이 끊김·서버 종료) 넘기기는 멈추지 않는다.
 //   서버가 되돌려 보내는 에코는 seq(상태 순서 번호)·origin(보낸 탭)으로 걸러 **두 번 움직이지 않는다**.
 //   휴대폰 리모컨(같은 와이파이의 편집기)은 예전처럼 서버를 거쳐 이 화면을 움직인다.
+//
+// ★ 발표 세션(v4.39): 이 창은 주소의 ?s=<세션>을 따른다(없으면 기본 세션 — 예전 주소·방송실 PC 즐겨찾기 그대로).
+//   다른 세션의 넘기기·블랙아웃은 이 창에 오지 않는다(서버가 세션마다 나눠 보낸다). 세션 이름은 **창 제목과 안내 줄에만**
+//   보인다(운영자가 보는 곳) — 화면 출력(슬라이드)에는 나오지 않는다.
+//   누가 세션을 끝내면 이 창은 지금 화면을 그대로 두고 혼자 넘긴다(리모컨·편집기 "발표중"이 더는 닿지 않는다).
 import { callTool, loadServiceTheme, wsUrl, CLIENT_ID } from "/shared/api.js";
 import { renderSlideWithLayers, bgKey, isLiveBackground, waitVideoReady } from "/shared/layer-renderer.js";
 import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
@@ -13,6 +18,28 @@ import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
 const deck = document.getElementById("deck");
 const black = document.getElementById("black");
 const hint = document.getElementById("hint");
+const notice = document.getElementById("notice");
+
+// ---- 발표 세션 ----
+const DEFAULT_SESSION = "main";
+const SID_RE = /^[A-Za-z0-9_-]{4,40}$/;
+const qs = new URLSearchParams(location.search);
+const SESSION = SID_RE.test(qs.get("s") || "") ? qs.get("s") : DEFAULT_SESSION;
+const session = { name: null, ended: false, missing: false };
+const KEYS_HINT = "← → 이동 · 숫자+Enter 로 해당 슬라이드로 · B 블랙아웃 · F 전체화면";
+// 세션 이름은 창 제목(작업 표시줄·탭)과 안내 줄(처음 몇 초·마우스를 움직일 때)에만 — 슬라이드 위에는 그리지 않는다.
+function showSessionName() {
+  const name = session.name || (SESSION === DEFAULT_SESSION ? "기본" : "세션");
+  const tag = session.ended ? " (끝난 세션 — 이 창만 넘김)" : "";
+  document.title = `Lyra — 발표 · ${name}${tag}`;
+  hint.textContent = `${name}${tag} · ${KEYS_HINT}`;
+}
+// 발표할 것이 없을 때만 화면 가운데 안내(세션이 없을 때) — 발표 중에는 절대 띄우지 않는다.
+function showNotice(text) {
+  if (!notice) return;
+  notice.textContent = text || "";
+  notice.hidden = !text || !!state.service;
+}
 
 const state = {
   service: null, theme: null, index: 0, blackout: false, stage: null,
@@ -352,10 +379,14 @@ const sync = { epoch: null, seq: 0, inflight: 0, held: null, nonce: 0 };
 
 // 내 명령을 서버에 알린다. 화면은 이미 넘어갔으므로 실패해도(서버 꺼짐) 아무것도 되돌리지 않는다.
 function tellServer(tool, args) {
+  if (session.ended) return Promise.resolve();   // 끝난 세션 — 이 창만 넘긴다(되살리지 않는다)
   sync.inflight++;
-  return callTool(tool, { ...args, nonce: ++sync.nonce })
+  return callTool(tool, { ...args, session: SESSION, nonce: ++sync.nonce })
     .then((r) => noteSeq(r))
-    .catch(() => {})                       // 오프라인: 다시 연결되면 위치를 되돌려 준다(아래 onPresent)
+    .catch((e) => {
+      // 그 사이 세션이 끝났다(다른 기기에서 끝내기) → 이 창만 넘긴다. 오프라인이면 다시 연결될 때 위치를 되돌려 준다(아래 onPresent).
+      if (e?.code === "NOT_FOUND") endedHere();
+    })
     .finally(() => {
       sync.inflight--;
       // 내 명령이 가는 동안 남(휴대폰 리모컨 등)의 명령이 왔으면 지금 판단한다:
@@ -394,15 +425,52 @@ async function applyPresent(msg) {
   else black.hidden = !state.blackout;     // 위치는 그대로 — 다시 그리지 않는다(전환 중 깜박임 방지)
 }
 
+// 끝난 세션: 화면은 그대로, 키로 혼자 넘긴다. 같은 세션이 다시 시작되면(되살리기) 다시 따라간다.
+function endedHere() {
+  session.ended = true;
+  showSessionName();
+  hint.classList.remove("fade");
+  setTimeout(() => hint.classList.add("fade"), 6000);
+}
+
+// 서버가 이 세션을 모른다(서버 재시작 · 발표 화면 없이 오래 쉬어 닫힘). 이 화면이 원본이면 되살린다(이름·위치 그대로).
+function restoreSession() {
+  if (!state.service) { session.missing = true; showNotice("이 발표 세션은 끝났습니다 — 편집기에서 ▶ 발표로 세션을 다시 고르세요."); return; }
+  callTool("present_goto", { session: SESSION, restore: true, name: session.name || undefined, service_id: state.service.id,
+    page_index: state.index, blackout: state.blackout, nonce: ++sync.nonce })
+    .then((r) => { session.missing = false; noteSeq(r); })
+    .catch(() => {});   // 검토자(방송실 PC 토큰)는 되살릴 수 없다 — 이 화면은 그대로 혼자 넘긴다
+}
+
 function onPresent(msg) {
+  if ((msg.session || DEFAULT_SESSION) !== SESSION) return;   // 다른 세션 소식(서버가 나눠 보내지만 한 번 더 거른다)
+  if (msg.name && msg.name !== session.name) { session.name = msg.name; showSessionName(); }
+  if (msg.action === "end") {
+    // 기본 세션은 비워지기만 한다(같은 id로 다시 시작될 수 있다) — 둘 다 이 화면은 그대로 둔다.
+    if (typeof msg.seq === "number") sync.seq = Math.max(sync.seq, msg.seq);
+    endedHere();
+    return;
+  }
+  if (msg.action === "missing") { if (!session.ended) restoreSession(); return; }
+  if (msg.action === "rename") { if (typeof msg.seq === "number" && msg.seq > sync.seq) sync.seq = msg.seq; return; }
+  if (session.ended || session.missing) {
+    // 끝났던 세션이 다시 살아났다(다른 발표 창이 되살렸거나 같은 세션을 다시 시작) → 다시 따라간다.
+    session.ended = false; session.missing = false;
+    showSessionName(); showNotice("");
+    sync.epoch = msg.epoch ?? sync.epoch;
+    sync.seq = typeof msg.seq === "number" ? msg.seq : sync.seq;
+    sync.held = null;
+    if (msg.service_id) applyPresent(msg);
+    return;
+  }
   if (msg.epoch && msg.epoch !== sync.epoch) {
     const restarted = sync.epoch != null;
     sync.epoch = msg.epoch;
     sync.seq = typeof msg.seq === "number" ? msg.seq : 0;
     sync.held = null;
     if (restarted && state.service) {
-      // 서버가 다시 켜졌다 → 서버는 위치를 잊었다. 이 화면이 원본이므로 위치를 되돌려 준다.
-      tellServer("present_goto", { service_id: state.service.id, page_index: state.index, blackout: state.blackout });
+      // 서버가 다시 켜졌다 → 서버는 위치를 잊었다. 이 화면이 원본이므로 위치를 되돌려 준다(세션이 없으면 되살린다).
+      tellServer("present_goto", { service_id: state.service.id, page_index: state.index, blackout: state.blackout, restore: true, name: session.name || undefined });
       return;
     }
     if (!restarted) return;                // 첫 연결의 따라잡기 메시지 — init에서 이미 맞췄다
@@ -425,7 +493,7 @@ try {
 } catch { /* BroadcastChannel이 없는 브라우저 — 편집기는 0으로 본다 */ }
 
 function connectWs() {
-  const ws = new WebSocket(wsUrl("/ws?role=presenter"));
+  const ws = new WebSocket(wsUrl(`/ws?role=presenter${SESSION === DEFAULT_SESSION ? "" : `&s=${encodeURIComponent(SESSION)}`}`));
   ws.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "changed") { onContentChanged(msg); return; } // live edit reflection
@@ -522,21 +590,35 @@ for (const ev of ["keydown", "pointerdown"]) {
 }
 
 async function init() {
-  // ▶ 발표(편집기)는 /presenter/?start=<예배 id>로 연다 = 발표 세션 시작(설계 3.4). 편집기에서 예배를 열거나
-  // 바꾸는 것만으로는 발표가 바뀌지 않는다 — 바뀌는 곳은 여기(present_start)뿐이다.
-  // 주소에서 start를 바로 지운다: 예배 중 이 창을 새로 고쳐도 세션을 다시 시작하지(1장으로 돌아가지) 않게.
-  const start = new URLSearchParams(location.search).get("start");
+  // ▶ 발표(편집기)는 /presenter/?s=<세션>&start=<예배 id>(&name=<새 세션 이름>)로 연다 = 그 세션에서 발표 시작(설계 3.4).
+  // 편집기에서 예배를 열거나 바꾸는 것만으로는 발표가 바뀌지 않는다 — 바뀌는 곳은 여기(present_start)뿐이다.
+  // 주소에서 start·name을 바로 지운다: 예배 중 이 창을 새로 고쳐도 다시 시작하지(1장으로 돌아가지) 않게. 세션(?s=)은 남긴다 —
+  // 새로 고쳐도 같은 세션을 따라가야 한다(기본 세션이면 주소가 예전과 같은 /presenter/).
+  const start = qs.get("start");
+  const newName = qs.get("name");
   let started = false;
+  showSessionName();
   if (start) {
-    history.replaceState(null, "", location.pathname);
-    started = !!(await callTool("present_start", { service_id: start }).catch(() => null));
+    history.replaceState(null, "", location.pathname + (SESSION === DEFAULT_SESSION ? "" : `?s=${encodeURIComponent(SESSION)}`));
+    started = !!(await callTool("present_start", { session: SESSION, service_id: start, ...(newName ? { name: newName } : {}) }).catch(() => null));
   }
-  const ps = await callTool("get_presentation_state").catch(() => ({}));
-  noteSeq(ps);                             // 서버 epoch·seq — 이후 따라잡기·에코를 거르는 기준
+  let ps = await callTool("get_presentation_state", { session: SESSION }).catch((e) => (e?.code === "NOT_FOUND" ? { missing: true } : {}));
+  if (ps.missing) session.missing = true;
+  else noteSeq(ps);                        // 서버 epoch·seq — 이후 따라잡기·에코를 거르는 기준
+  if (ps.name) session.name = ps.name;
+  else if (newName) session.name = newName;
+  showSessionName();
   // 시작을 서버에 알리지 못했어도(오프라인·권한) 고른 예배는 띄운다.
   const own = start && !started;
   state.index = own ? 0 : ps.index || 0;
   state.blackout = own ? false : !!ps.blackout;
+  if (session.missing && !start) {
+    // 없는 세션 주소(끝났거나 12시간 넘게 쉬어 닫힘) — 아무 예배나 띄우지 않는다. 같은 세션이 되살아나면 따라간다.
+    showNotice("이 발표 세션은 끝났습니다 — 편집기에서 ▶ 발표로 세션을 다시 고르세요.");
+    connectWs();
+    keepAwake();
+    return;
+  }
   await loadService(own ? start : ps.service_id);
   renderNow();
   connectWs();

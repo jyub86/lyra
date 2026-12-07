@@ -6,7 +6,7 @@
 // 발표 세션이 여럿일 수 있다(v4.39): 발표 화면은 주소의 ?s=<세션>(없으면 기본 세션)으로 붙고 그 세션 소식만 받는다.
 // 편집기·휴대폰 리모컨은 따라갈 세션을 {type:"follow", session}으로 바꾼다. 세션 목록은 편집기 모두에 "sessions"로.
 import { changedMessage } from "../core/lib/changes.js";
-import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION, memoryPresentStore } from "../core/tools/present.tools.js";
+import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION, memoryPresentStore, publicState } from "../core/tools/present.tools.js";
 import { readPresence, presenceList } from "../core/lib/presence.js";
 
 const TOPIC = "present";
@@ -54,7 +54,7 @@ function sendViewers(obj) {
 function sessionInit(sid) {
   const st = loadSession(ctx0(), sid);
   if (!st) return { type: "present", action: "missing", session: sid, live: presenterCount(sid) > 0 };
-  return { type: "present", action: "init", ...st, session: sid, live: presenterCount(sid) > 0 };
+  return { type: "present", action: "init", ...publicState(st), session: sid, live: presenterCount(sid) > 0 };
 }
 function sessionsMsg() {
   const c = ctx0();

@@ -29,7 +29,7 @@
 //   자기 위치로 덮어쓴다. 저장해 두면 epoch가 이어진다(넘길 때마다 행 1개 — 일요일 수백 행).
 //   presenters(id) = 그 세션에 붙은 발표 화면 수(런타임의 WebSocket 방이 센다) — live 표시·저절로 끝내기에 쓴다.
 import { register } from "./registry.js";
-import { actorLabel } from "./access.js";
+import { actorLabel, actorKey } from "./access.js";
 import { ulid } from "../lib/ulid.js";
 
 export const DEFAULT_SESSION = "main";
@@ -131,7 +131,7 @@ function endSession(ctx, st, reason) {
     const idle = { ...st, service_id: null, index: 0, blackout: false, session_id: null, started_by: null, started_at: null, driver: null, last_at: now() };
     idle.seq += 1;
     store.save(idle);
-    ctx.events?.publish("present", { action: "end", reason, ...idle, origin: ctx?.origin ?? null, nonce: null });
+    ctx.events?.publish("present", { action: "end", reason, ...publicState(idle), origin: ctx?.origin ?? null, nonce: null });
     return idle;
   }
   store.remove(st.session);
@@ -175,11 +175,49 @@ export function sessionSummary(ctx, st) {
   };
 }
 
+// 밖으로 내보내는 모양 — 저장소에만 두는 필드(last_nonce · 예전 recent_cmds)는 뺀다.
+export function publicState(st) {
+  if (!st) return st;
+  const { recent_cmds, last_nonce, ...rest } = st;
+  return rest;
+}
+
+// 같은 명령을 두 번 적용하지 않는다(편집기가 소켓으로 보낸 넘기기의 답이 늦어 HTTP로 다시 보낼 때 — 같은 탭·같은 nonce).
+// 탭(origin)마다 "적용한 가장 큰 nonce"를 세션 행에 같이 둔다(행 쓰기가 늘지 않는다). 그 수 이하면 거절 — 같은 명령의 늦은 사본도,
+// 같은 탭의 더 새 명령보다 늦게 도착한 예전 명령도 화면을 되돌리지 못한다. 그 사이에 남의 명령이 몇 개 오든 상관없다
+// (예전: 세션 전체 최근 8개 — 발표 창 키 연타 8번이면 잊어서 늦은 사본이 다시 적용됐다).
+// 탭 id는 페이지마다 새로 만들고(api.js CLIENT_ID) nonce는 그 페이지에서 1부터 늘기만 한다. 표는 탭 LAST_NONCE_TABS개까지 — 오래 안 쓴 탭부터 뺀다.
+// origin·nonce가 없는 호출(CLI·예전 스크립트)은 늘 적용.
+const LAST_NONCE_TABS = 16;
+// 키 = 행위자 + 탭. 탭 id는 다른 멤버에게도 보인다(접속자 표시·origin·driver.tab) — 탭 id만으로 세면 남이 그 id에 아주 큰 nonce를
+// 한 번 보내(블랙아웃 그대로 같은 헛동작이라도) 그 탭의 다음 넘기기를 모두 조용히 duplicate로 만들 수 있었다.
+// 행위자는 서버가 확인한 신원(actorKey — 이메일·봇 이름, 클라이언트 꼬리 없이)이라 남이 흉내 낼 수 없다.
+const tabKey = (ctx) => `t:${actorKey(ctx.actor) ?? ""}|${ctx.origin}`;   // 앞에 붙여 "__proto__" 같은 이름이 객체 속성을 건드리지 않게
+const hasCmdId = (ctx, nonce) => typeof ctx?.origin === "string" && ctx.origin !== "" && Number.isInteger(nonce);
+function seenBefore(st, ctx, nonce) {
+  if (!hasCmdId(ctx, nonce)) return false;
+  const last = st.last_nonce?.[tabKey(ctx)];
+  return Array.isArray(last) && nonce <= last[0];
+}
+function noteCmd(st, ctx, nonce) {
+  delete st.recent_cmds;   // 예전 행
+  if (!hasCmdId(ctx, nonce)) return;
+  const map = { ...(st.last_nonce && typeof st.last_nonce === "object" ? st.last_nonce : {}) };
+  map[tabKey(ctx)] = [nonce, Date.now()];
+  const tabs = Object.keys(map);
+  if (tabs.length > LAST_NONCE_TABS) {
+    tabs.sort((a, b) => (map[a][1] ?? 0) - (map[b][1] ?? 0));
+    for (const t of tabs.slice(0, tabs.length - LAST_NONCE_TABS)) delete map[t];
+  }
+  st.last_nonce = map;
+}
+
 function emit(ctx, st, action, nonce) {
   st.seq += 1;
   storeOf(ctx).save(st);
-  ctx.events.publish("present", { action, ...st, origin: ctx?.origin ?? null, nonce: nonce ?? null });
-  return { ok: true, ...st, live: presentersOf(ctx, st.session) > 0 };
+  const pub = publicState(st);
+  ctx.events.publish("present", { action, ...pub, origin: ctx?.origin ?? null, nonce: nonce ?? null });
+  return { ok: true, ...pub, live: presentersOf(ctx, st.session) > 0 };
 }
 
 // 새 회차: 다른 예배로 바꾸거나(첫 장부터), 처음 시작할 때.
@@ -236,7 +274,7 @@ register({
     const list = sessions ? listSessions(ctx) : null;   // 먼저 — 오래 쉰 세션을 끝낸 뒤에 읽는다
     const st = loadActive(ctx, id);
     if (!st) throw fail("NOT_FOUND", `그 발표 세션은 없습니다(끝났거나 12시간 넘게 쉬어 닫혔습니다): ${id}`);
-    return { ...st, live: presentersOf(ctx, id) > 0, ...(list ? { sessions: list.map((s) => sessionSummary(ctx, s)) } : {}) };
+    return { ...publicState(st), live: presentersOf(ctx, id) > 0, ...(list ? { sessions: list.map((s) => sessionSummary(ctx, s)) } : {}) };
   },
 });
 
@@ -266,14 +304,18 @@ register({
     let st = loadActive(ctx, id);   // 오래 쉰 세션은 끝내고 새로(지난주 위치에서 이어 가지 않게)
     const created = !st;
     if (!st) st = createSession(ctx, id, name);
+    // 같은 탭의 더 새 명령 뒤에 늦게 온 예전 시작은 버린다(넘기기와 같은 규칙). 거꾸로 시작이 nonce를 남기므로
+    // 시작 전에 보낸 같은 탭의 present_goto가 늦게 와도 예전 예배로 되돌리지 못한다.
+    if (!created && seenBefore(st, ctx, nonce)) return { ok: true, ...publicState(st), live: presentersOf(ctx, id) > 0, duplicate: true };
     const same = !created && st.service_id === service_id && !!st.session_id;
     if (!same) startRun(st, service_id, ctx);
     touch(st, ctx);
+    noteCmd(st, ctx, nonce);
     if (page_index != null) { st.index = page_index; st.blackout = false; }
     else if (same) {
       // 같은 예배 · 위치 지정 없음 → 화면은 그대로(알림도 없다). 누가 이어받았는지만 남긴다.
       storeOf(ctx).save(st);
-      return { ok: true, ...st, live: presentersOf(ctx, id) > 0 };
+      return { ok: true, ...publicState(st), live: presentersOf(ctx, id) > 0 };
     }
     return emit(ctx, st, same ? "goto" : "start", nonce);
   },
@@ -309,10 +351,12 @@ register({
       if (!restore) throw fail("NOT_FOUND", `그 발표 세션은 끝났습니다: ${id} — ▶ 발표에서 세션을 다시 고르세요`);
       st = createSession(ctx, id, name);
     }
+    if (seenBefore(st, ctx, nonce)) return { ok: true, ...publicState(st), live: presentersOf(ctx, id) > 0, duplicate: true };
     if (service_id && (service_id !== st.service_id || !st.session_id)) startRun(st, service_id, ctx);
     st.index = page_index;
     st.blackout = blackout === true;
     touch(st, ctx);
+    noteCmd(st, ctx, nonce);
     return emit(ctx, st, "goto", nonce);
   },
 });
@@ -334,7 +378,7 @@ register({
     const id = sessionArg(session);
     let st = loadSession(ctx, id);
     if (!st) throw fail("NOT_FOUND", `그 발표 세션은 없습니다: ${id}`);
-    if (service_id === st.service_id && st.session_id) return { ok: true, ...st };
+    if (service_id === st.service_id && st.session_id) return { ok: true, ...publicState(st) };
     startRun(st, service_id, ctx);
     touch(st, ctx);
     return emit(ctx, st, "start");
@@ -357,8 +401,10 @@ register({
     const id = sessionArg(session);
     const st = loadActive(ctx, id);
     if (!st) throw fail("NOT_FOUND", `그 발표 세션은 끝났습니다: ${id}`);
+    if (seenBefore(st, ctx, nonce)) return { ok: true, ...publicState(st), live: presentersOf(ctx, id) > 0, duplicate: true };
     st.blackout = !!on;
     touch(st, ctx);
+    noteCmd(st, ctx, nonce);
     return emit(ctx, st, "blackout", nonce);
   },
 });

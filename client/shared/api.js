@@ -43,7 +43,8 @@ export function wsUrl(path) {
 // 클라우드는 브라우저가 R2로 바로 올리고 PDF도 브라우저가 처리한다(설계 3.5). 한 번만 묻는다.
 let runtimeP = null;
 export function runtimeInfo() {
-  runtimeP ??= callTool("whoami").catch(() => ({ local: true }));
+  // 실패하면 설치판으로 본다(예전 동작) — failed 표시는 "역할을 모른다"(편집기가 같은 브라우저 직통을 안 쓴다).
+  runtimeP ??= callTool("whoami").catch(() => ({ local: true, failed: true }));
   return runtimeP;
 }
 export const isCloud = async () => !(await runtimeInfo()).local;

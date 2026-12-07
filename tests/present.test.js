@@ -263,6 +263,171 @@ describe("여러 발표 세션(v4.39)", () => {
   });
 });
 
+describe("넘기기 빠르게(2026-12-07)", () => {
+  test("같은 탭·같은 nonce의 넘기기는 한 번만 적용한다(소켓 답이 늦어 HTTP로 다시 보낸 경우) · 다른 탭·nonce 없음은 늘 적용", async () => {
+    const st = store();
+    await run(st, "present_start", { service_id: "S" });
+    const seen = [];
+    const off = reg.makeCtx().events.subscribe("present", (p) => seen.push(p));
+    const a = await run(st, "present_goto", { page_index: 3, nonce: 5 });
+    const b = await run(st, "present_goto", { page_index: 3, nonce: 5 });
+    expect(b.duplicate).toBe(true);
+    expect(b.seq).toBe(a.seq);
+    await run(st, "present_goto", { page_index: 4 });                        // 남(휴대폰)이 넘김
+    const late = await run(st, "present_goto", { page_index: 3, nonce: 5 });  // 늦게 온 같은 명령 → 되돌리지 않는다
+    expect(late.duplicate).toBe(true);
+    expect(late.index).toBe(4);
+    const other = await run(st, "present_goto", { page_index: 3, nonce: 5 }, { origin: "tab2" });
+    expect(other.duplicate).toBeUndefined();
+    const bl1 = await run(st, "present_blackout", { on: true, nonce: 6 });
+    const bl2 = await run(st, "present_blackout", { on: true, nonce: 6 });
+    expect([bl1.blackout, bl2.duplicate]).toEqual([true, true]);
+    const n1 = await run(st, "present_goto", { page_index: 1 });
+    const n2 = await run(st, "present_goto", { page_index: 1 });
+    expect(n2.seq).toBe(n1.seq + 1);                                          // nonce가 없으면(CLI·예전 스크립트) 늘 적용
+    off();
+    expect(seen.filter((p) => p.nonce === 5 && p.origin === "tab1").length).toBe(1);
+    // 저장 전용 필드는 결과·알림·상태 읽기에 나가지 않는다
+    expect(seen.some((p) => "recent_cmds" in p)).toBe(false);
+    expect("recent_cmds" in a).toBe(false);
+    expect("recent_cmds" in (await run(st, "get_presentation_state", {}))).toBe(false);
+    expect(seen.some((p) => "last_nonce" in p)).toBe(false);
+    expect("last_nonce" in a).toBe(false);
+    expect("last_nonce" in (await run(st, "get_presentation_state", {}))).toBe(false);
+  });
+
+  test("늦은 사본은 그 사이 남의 명령이 몇 개 와도 거절한다(탭마다 가장 큰 nonce) · 같은 탭의 예전 명령도 · 탭 표는 16개까지", async () => {
+    const st = store();
+    await run(st, "present_start", { service_id: "S" });
+    // 리뷰 재현: 휴대폰의 HTTP 사본이 2장으로 → 발표 창이 키로 8번(10장까지) → 휴대폰 소켓 사본이 늦게 도착
+    const phone = await run(st, "present_goto", { page_index: 2, nonce: 7 }, { origin: "phone-tab-00000001" });
+    expect(phone.index).toBe(2);
+    let last;
+    for (let n = 1; n <= 12; n++) last = await run(st, "present_goto", { page_index: 2 + n, nonce: n }, { origin: "presenter-tab-0001" });
+    expect(last.index).toBe(14);
+    const late = await run(st, "present_goto", { page_index: 2, nonce: 7 }, { origin: "phone-tab-00000001" });
+    expect(late.duplicate).toBe(true);
+    expect(late.index).toBe(14);
+    expect(late.seq).toBe(last.seq);
+    // 같은 탭의 더 오래된 명령(nonce 6)이 새 것(7) 뒤에 와도 되돌리지 않는다 · 더 새 것(8)은 적용
+    expect((await run(st, "present_goto", { page_index: 1, nonce: 6 }, { origin: "phone-tab-00000001" })).duplicate).toBe(true);
+    expect((await run(st, "present_goto", { page_index: 5, nonce: 8 }, { origin: "phone-tab-00000001" })).index).toBe(5);
+    // 블랙아웃도 같은 표(같은 탭의 nonce는 넘기기·블랙아웃이 함께 는다)
+    expect((await run(st, "present_blackout", { on: true, nonce: 8 }, { origin: "phone-tab-00000001" })).duplicate).toBe(true);
+    // 탭이 많아도 행이 커지지 않는다 — 오래 안 쓴 탭부터 뺀다
+    for (let t = 0; t < 30; t++) await run(st, "present_goto", { page_index: 1, nonce: 1 }, { origin: `tab-many-${String(t).padStart(4, "0")}` });
+    expect(Object.keys(st.load("main").last_nonce).length).toBeLessThanOrEqual(16);
+    expect("recent_cmds" in st.load("main")).toBe(false);
+    // 이상한 탭 이름도 객체 속성을 건드리지 않는다
+    await run(st, "present_goto", { page_index: 2, nonce: 1 }, { origin: "__proto__" });
+    expect((await run(st, "present_goto", { page_index: 3, nonce: 1 }, { origin: "__proto__" })).duplicate).toBe(true);
+  });
+
+  test("nonce 표는 행위자 + 탭으로 센다 — 남이 내 탭 id로 큰 nonce를 보내도 내 넘기기를 막지 못한다", async () => {
+    const st = store();
+    await run(st, "present_start", { service_id: "S" });
+    const lee = { actor: { ...actor, id: "lee@example.org" } };
+    // 다른 편집자가 접속자 표시에서 본 내 탭 id로, 헛동작(블랙아웃 그대로) + 아주 큰 nonce
+    await run(st, "present_blackout", { on: false, nonce: 2 ** 31 }, lee);
+    const mine = await run(st, "present_goto", { page_index: 4, nonce: 1 });   // 같은 tab1, 나(kim)
+    expect(mine.duplicate).toBeUndefined();
+    expect(mine.index).toBe(4);
+    // 같은 사람·같은 탭이면 여전히 두 번 적용 금지
+    expect((await run(st, "present_goto", { page_index: 2, nonce: 1 })).duplicate).toBe(true);
+    // 남도 자기 것만 막힌다
+    expect((await run(st, "present_goto", { page_index: 6, nonce: 5 }, lee)).duplicate).toBe(true);
+    expect(Object.keys(st.load("main").last_nonce).sort()).toEqual(["t:kim@example.org|tab1", "t:lee@example.org|tab1"]);
+  });
+
+  test("present_start도 nonce를 보고 남긴다 — 새 시작 뒤 같은 탭의 늦은 넘기기가 예전 예배로 되돌리지 못한다", async () => {
+    const st = store();
+    await run(st, "present_start", { service_id: "OLD", nonce: 1 });
+    // nonce 2 = OLD의 넘기기(소켓 답이 늦음) → nonce 3 = 다른 예배로 새 시작 → nonce 2의 HTTP 사본이 늦게 도착
+    const started = await run(st, "present_start", { service_id: "NEW", nonce: 3 });
+    expect(started.service_id).toBe("NEW");
+    const late = await run(st, "present_goto", { page_index: 5, service_id: "OLD", nonce: 2 });
+    expect(late.duplicate).toBe(true);
+    expect(late.service_id).toBe("NEW");
+    expect(late.index).toBe(0);
+    expect(late.seq).toBe(started.seq);
+    // 늦게 온 예전 시작도 마찬가지 · 같은 시작의 사본도
+    expect((await run(st, "present_start", { service_id: "OLD", nonce: 1 })).duplicate).toBe(true);
+    expect((await run(st, "present_start", { service_id: "NEW", page_index: 3, nonce: 3 })).duplicate).toBe(true);
+    expect(st.load("main").service_id).toBe("NEW");
+    // 더 새 명령은 그대로 · nonce 없는 시작(예전 호출)도 그대로
+    expect((await run(st, "present_goto", { page_index: 2, nonce: 4 })).index).toBe(2);
+    expect((await run(st, "present_start", { service_id: "OLD" })).service_id).toBe("OLD");
+    // 새 세션을 만드는 시작도 nonce를 남긴다
+    await run(st, "present_start", { service_id: "S2", session: "edu-0003", nonce: 9 });
+    expect((await run(st, "present_goto", { page_index: 1, session: "edu-0003", nonce: 8 })).duplicate).toBe(true);
+  });
+
+  test("리뷰 손보기: 거절되면 취소 알림 · 깨어나면 다시 붙기 · whoami 실패면 직통 없음 · 영상 미리 받기는 지금 영상 뒤 · 소켓 Origin·만료 · HTTP 탭 id(소스 가드)", () => {
+    const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
+    const body = ed.slice(ed.indexOf("async function presentIndex"), ed.indexOf("\n}\n", ed.indexOf("async function presentIndex")));
+    expect(body).toMatch(/posted && serverRefused\(e\)\) \{ try \{ presentBc\.postMessage\(\{ type: "goto-cancel", origin: CLIENT_ID, nonce \}\)/);
+    const refused = ed.slice(ed.indexOf("function serverRefused"), ed.indexOf("\n}\n", ed.indexOf("function serverRefused")));
+    expect(refused).toMatch(/e\.status >= 400 && e\.status < 500/);        // 연결 실패(status 없음)는 취소하지 않는다
+    expect(refused).toMatch(/"WS_FALLBACK"/);
+    expect(ed).toMatch(/document\.addEventListener\("visibilitychange"/);
+    expect(ed).toMatch(/away >= RESUME_RECONNECT_MS\) reconnectPresentWs\(\)/);
+    const rec = ed.slice(ed.indexOf("function reconnectPresentWs"), ed.indexOf("\n}\n", ed.indexOf("function reconnectPresentWs")));
+    expect(rec).toMatch(/wsToolNames = new Set\(\)/);
+    expect(ed).toMatch(/whoKnown = !!w && !w\.failed/);
+    expect(ed).toMatch(/e\.code === "AUTH_EXPIRED"\) wsToolNames = new Set\(\)/);
+    const api = readFileSync(new URL("../client/shared/api.js", import.meta.url), "utf8");
+    expect(api).toMatch(/catch\(\(\) => \(\{ local: true, failed: true \}\)\)/);
+    const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
+    expect(pres).toMatch(/"goto-cancel" \? onEditorCancel/);
+    const cancel = pres.slice(pres.indexOf("function onEditorCancel"), pres.indexOf("\n}\n", pres.indexOf("function onEditorCancel")));
+    expect(cancel).toMatch(/settle\(\);\s*resyncFromServer\(\)/);
+    const prep = pres.slice(pres.indexOf("function prepareAround"), pres.indexOf("\n}\n", pres.indexOf("function prepareAround")));
+    expect(prep).toMatch(/afterCurrentVideoSettles\(gen, \(\) => prebufferVideos/);
+    expect(prep).toMatch(/^function prepareAround\(idx\) \{[\s\S]{0,400}?const gen = \+\+prebufferGen;/);   // 부를 때마다 세대를 올린다(받을 영상이 없어도)
+    expect(prep).toMatch(/navigator\.connection\?\.saveData/);
+    expect(prep).not.toMatch(/createElement\("video"\)/);                 // 영상은 바로 만들지 않는다
+    const settles = pres.slice(pres.indexOf("function afterCurrentVideoSettles"), pres.indexOf("\n}\n", pres.indexOf("function afterCurrentVideoSettles")));
+    expect(settles).toMatch(/readyState >= 4/);
+    expect(settles).toMatch(/"canplaythrough"/);
+    const worker = readFileSync(new URL("../cloud/src/worker.js", import.meta.url), "utf8");
+    expect(worker).toMatch(/p === "\/ws" && !wsOriginOk\(request, url\)/);
+    expect(worker).toMatch(/p\.startsWith\("\/api\/"\) && !apiSameSite\(request, url\)/);   // /api 쓰기도 같은 사이트만(헤더가 없으면 = 브라우저 아님 → 통과)
+    const sameSite = worker.slice(worker.indexOf("function apiSameSite"), worker.indexOf("\n}\n", worker.indexOf("function apiSameSite")));
+    expect(sameSite).toMatch(/!sfs \|\| sfs === "same-origin" \|\| sfs === "none"/);
+    expect(worker).toMatch(/"x-lyra-auth-exp"\]/);                          // 밖에서 온 같은 이름 헤더는 지운다(INTERNAL)
+    const church = readFileSync(new URL("../cloud/src/church.js", import.meta.url), "utf8");
+    expect(church).toMatch(/const origin = TAB_RE\.test\(client\) \? client : null/);
+    expect(church).toMatch(/att\.exp && Date\.now\(\) \/ 1000 > att\.exp\) return reply\(\{ ok: false, code: "AUTH_EXPIRED"/);
+  });
+
+  test("편집기: 같은 브라우저 직통은 역할을 안 뒤 · 넘길 수 있는 사람만 · 예배를 바꾸지 않을 때만 · 소켓 → HTTP 대체(소스 가드)", () => {
+    const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
+    const body = ed.slice(ed.indexOf("async function presentIndex"), ed.indexOf("\n}\n", ed.indexOf("async function presentIndex")));
+    expect(body).toMatch(/presentBc && !switching && canDriveKnown\(\)/);
+    expect(body).toMatch(/sendPresent\("present_goto"/);
+    expect(body).toMatch(/callTool\("present_start"/);           // 예배를 바꾸는 시작은 HTTP 그대로
+    expect(ed).toMatch(/const canDriveKnown = \(\) => whoKnown && \(state\.cloud \? \["automation", "editor", "admin"\]\.includes\(state\.role\)/);
+    const send = ed.slice(ed.indexOf("async function sendPresent"), ed.indexOf("\n}\n", ed.indexOf("async function sendPresent")));
+    expect(send).toMatch(/e\.code !== "WS_FALLBACK"\) throw e/);   // 거절(FORBIDDEN 등)은 HTTP로 다시 보내지 않는다
+    expect(send).toMatch(/return callTool\(name, args\)/);         // 같은 인자(같은 nonce)로
+    expect(ed).toMatch(/wsToolNames\.has\(name\)/);               // 서버가 hello로 알려 준 연결에서만
+  });
+
+  test("발표 창: 직통은 같은 세션·같은 예배·범위 안·nonce가 있을 때만 · 에코는 다시 그리지 않는다(소스 가드)", () => {
+    const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
+    const on = pres.slice(pres.indexOf("function onEditorGoto"), pres.indexOf("\n}\n", pres.indexOf("function onEditorGoto")));
+    expect(on).toMatch(/!== SESSION/);
+    expect(on).toMatch(/m\.service_id !== state\.service\.id/);
+    expect(on).toMatch(/m\.index >= flatSlides\(\)\.length/);
+    expect(on).toMatch(/Number\.isInteger\(m\.nonce\)/);
+    const onPresent = pres.slice(pres.indexOf("function onPresent"), pres.indexOf("\n}\n", pres.indexOf("function onPresent")));
+    expect(onPresent.indexOf("bcEcho(msg)")).toBeLessThan(onPresent.indexOf("msg.seq <= sync.seq"));
+    expect(pres).toMatch(/new BroadcastChannel\("lyra-present"\)/);
+    // 미리 준비는 이웃 둘만(다음·이전 보이는 장)
+    expect(pres).toMatch(/for \(const d of \[1, -1\]\)/);
+  });
+});
+
 describe("접속자 표시", () => {
   test("readPresence: 모양이 맞는 것만 받는다", () => {
     const ok = readPresence(JSON.stringify({ type: "presence", tab: "t-1", service_id: "01ABC", slide_id: "01DEF", editing: true, device: "iPad<script>" }));

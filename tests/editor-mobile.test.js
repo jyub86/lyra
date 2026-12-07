@@ -135,3 +135,28 @@ describe("아이패드 속성 서랍(v4.34)", () => {
     expect(panelRule(mediaBody("@media (max-width: 767px)"))).toMatch(/top:\s*0/);
   });
 });
+
+describe("v4.41 휴대폰 손보기(2026-12-07)", () => {
+  test("타일 보기에선 휴대폰 아래 탭을 감춘다(눌러도 아무 일이 없었다) — 나가는 길은 상단바 리스트|타일", () => {
+    expect(js).toMatch(/classList\.toggle\("mode-tiles", state\.mode === "tiles"\)/);
+    const phone = noComments.slice(noComments.lastIndexOf("@media (max-width: 767px)"));
+    expect(phone).toMatch(/body\.mode-tiles \.mobile-tabs\s*\{\s*display:\s*none/);
+    // 속성(화면 전체 서랍)을 연 채 타일로 가면 닫을 탭이 없다 → 순서 화면으로
+    expect(js).toMatch(/dataset\.pane === "props"\) setPane\("list"\)/);
+  });
+
+  test("(?) 사용법은 목록 안이 아니라 순서 머리 아래 풍선 — 목록을 내려 둔 채 누르면 화면 밖에 열렸다", () => {
+    const html = readFileSync(new URL("../client/editor/index.html", import.meta.url), "utf8");
+    const head = html.slice(html.indexOf('<div class="col-head">'), html.indexOf('<div id="slide-list"'));
+    expect(head).toMatch(/id="list-hint"/);
+    expect(js).not.toMatch(/root\.appendChild\(hint\)/);
+    expect(noComments).toMatch(/\.list-hint\s*\{[^}]*position:\s*absolute/);
+    expect(js).toMatch(/e\.key === "Escape" && !\$\("list-hint"\)\.hidden/);
+  });
+
+  test("타일 머리: 종류 글자는 접지 않고, 손가락 기기에선 단추를 둘째 줄로(제목이 두 글자로 잘리고 ✕가 칸 밖으로 밀렸다)", () => {
+    expect(noComments).toMatch(/\.tile \.cap \.badge, \.slide-row \.badge\s*\{\s*white-space:\s*nowrap/);
+    expect(noComments).toMatch(/body\.touch \.tile \.cap \.cap-acts\s*\{[^}]*flex:\s*0 0 100%/);
+    expect(js).toMatch(/<span class="cap-acts"><button class="edit-tile"/);
+  });
+});

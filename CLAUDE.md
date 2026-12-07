@@ -42,6 +42,25 @@
 > - 시험: `tests/presence-view.test.js` · `tests/editor-mobile.test.js`(v4.41 가드), `cloud/test/e2e-mobile.js`((?) 풍선 · 썸네일 45%↑ · 타일 머리 한 줄 · 타일 단추 44px ·
 >   휴대폰 타일 보기 아래 탭 없음/리스트로 돌아오면 다시 · 같은 사람 창 셋 → 이름표 하나 "창 3개").
 
+> ⚠️ **v4.40 (발표 넘기기를 빠르게 — 같은 브라우저 직통 · 이웃 장 미리 준비 · 소켓 넘기기)** — 구현 기준(현행). 2026-12-07 오너 결정 "1·2·3 모두(휴대폰 리모컨도)"
+> - 왜: 클라우드에서 편집기 → 같은 컴퓨터 발표 창이 149ms(설치판 46ms) — 옆 창인데도 엣지 → Worker → DO → 엣지 왕복. 휴대폰 리모컨 154 · 다른 기기 편집기 147.
+> - **① 같은 브라우저 직통**: 편집기 `presentIndex`가 서버에 보내면서 BroadcastChannel **"lyra-present"**(로그아웃 확인용 "lyra-presenter"와 다른 채널)로
+>   `{type:"goto", session, service_id, index, origin, nonce}`도 보낸다 — **역할을 안 뒤**(`canDriveKnown` — whoami 전·검토자는 절대 안 보냄) ·
+>   예배를 바꾸지 않을 때만(present_start는 서버를 거친다). 발표 창(`onEditorGoto`)은 같은 세션·같은 예배·범위 안·nonce가 있을 때만 바로 넘기고
+>   "가는 중"으로 센다(내 키 넘기기와 같은 `sync.inflight`/`held`) → 서버의 같은 명령(origin·nonce) = 에코(`bcEcho` — seq만, 다시 그리지 않음) ·
+>   마지막 에코가 화면과 다르면 서버를 따른다 · 4초(`BC_WAIT_MS`) 안에 에코가 없으면 그만두고 `get_presentation_state`로 맞춘다. 원본은 서버.
+>   다른 브라우저·프로필·BroadcastChannel 없음 = 예전 길 그대로. 서버 변경 없음.
+> - **② 이웃 장 미리 준비**(`prepareAround`): 그린 뒤 다음·이전 **보이는** 장의 그림을 `Image.decode()`로, 다음 장 배경 영상이 지금과 다르면
+>   숨긴 무음 `<video preload=auto data-prebuffer>`(1px)로 미리 받는다. **이웃만**(오래된 PC 메모리) — 이웃이 바뀌면 놓는다.
+> - **③ 소켓 넘기기**: DO가 소켓을 받으면 `{type:"hello", ws_tools:["present_goto","present_blackout"]}` — 이걸 받은 연결에서만 편집기가
+>   `{type:"tool", id, name, args}`로 보낸다(설치판·예전 소켓은 HTTP). DO `wsTool` = 같은 `execute()`/`refusal()`, 신원 = 소켓을 받을 때 Worker가 확인한 것
+>   (attachment `ident`), **역할은 메시지마다 members 표에서 다시 읽는다**(행 읽기 1 · 쓰기 없음 — 빼거나 낮추면 다음 메시지부터 FORBIDDEN).
+>   origin = 소켓 주소의 `client=<탭 id>`. 소켓이 없거나·다시 붙는 중·1.5초(`WS_CALL_MS`) 안에 답이 없으면 **같은 인자·같은 nonce**로 HTTP.
+>   **두 번 적용 금지**: present_goto/blackout은 세션 행에 최근 명령 8개(`recent_cmds` = "origin:nonce")를 두고 같은 것이 다시 오면 `duplicate: true`
+>   (행 쓰기 0). `recent_cmds`는 `publicState()`로 결과·알림·상태 읽기에서 뺀다. 원격 MCP에는 여전히 발표 조작이 없다. 발표 창 키는 HTTP 그대로(로컬 우선이라 빠르다).
+> - 시험: `tests/present.test.js` "넘기기 빠르게" 3, `cloud/test/e2e-advance.js` **32개**(스스로 wrangler dev 8795 — 직통·에코 규칙·검토자·다른 프로필·
+>   미리 준비·소켓 규칙·역할 빼기·HTTP 대체·두 번 적용 금지·MCP). WebKit(아이패드 820 직통 · 아이폰 375 리모컨 소켓) 확인.
+
 > ⚠️ **v4.39 (발표 세션 여러 개 — 본당·교육관 등을 동시에 따로 발표)** — 구현 기준(현행). 2026-12-07 오너 요청 "한 번에 하나의 세션밖에 사용할 수 없다"
 > - **세션 = 발표 한 줄기**: 예배 · 장(`index`) · 블랙아웃 · seq/epoch · 이름 · 시작한 사람/때 · 마지막 조작(`last_at`) · 마지막으로 넘긴 사람(`driver` {who, tab, at} — **잠금이 아니다**, 이어받기 안내용).
 >   **기본 세션 id `"main"`(이름 "기본") = 예전 발표 상태 그대로**(DO `present_state`의 `'current'` 행 — 옛 코드가 그대로 읽으므로 되돌려도 안전, 스테이징에서 확인),

@@ -263,6 +263,65 @@ describe("여러 발표 세션(v4.39)", () => {
   });
 });
 
+describe("넘기기 빠르게(2026-12-07)", () => {
+  test("같은 탭·같은 nonce의 넘기기는 한 번만 적용한다(소켓 답이 늦어 HTTP로 다시 보낸 경우) · 다른 탭·nonce 없음은 늘 적용", async () => {
+    const st = store();
+    await run(st, "present_start", { service_id: "S" });
+    const seen = [];
+    const off = reg.makeCtx().events.subscribe("present", (p) => seen.push(p));
+    const a = await run(st, "present_goto", { page_index: 3, nonce: 5 });
+    const b = await run(st, "present_goto", { page_index: 3, nonce: 5 });
+    expect(b.duplicate).toBe(true);
+    expect(b.seq).toBe(a.seq);
+    await run(st, "present_goto", { page_index: 4 });                        // 남(휴대폰)이 넘김
+    const late = await run(st, "present_goto", { page_index: 3, nonce: 5 });  // 늦게 온 같은 명령 → 되돌리지 않는다
+    expect(late.duplicate).toBe(true);
+    expect(late.index).toBe(4);
+    const other = await run(st, "present_goto", { page_index: 3, nonce: 5 }, { origin: "tab2" });
+    expect(other.duplicate).toBeUndefined();
+    const bl1 = await run(st, "present_blackout", { on: true, nonce: 6 });
+    const bl2 = await run(st, "present_blackout", { on: true, nonce: 6 });
+    expect([bl1.blackout, bl2.duplicate]).toEqual([true, true]);
+    const n1 = await run(st, "present_goto", { page_index: 1 });
+    const n2 = await run(st, "present_goto", { page_index: 1 });
+    expect(n2.seq).toBe(n1.seq + 1);                                          // nonce가 없으면(CLI·예전 스크립트) 늘 적용
+    off();
+    expect(seen.filter((p) => p.nonce === 5 && p.origin === "tab1").length).toBe(1);
+    // 저장 전용 필드는 결과·알림·상태 읽기에 나가지 않는다
+    expect(seen.some((p) => "recent_cmds" in p)).toBe(false);
+    expect("recent_cmds" in a).toBe(false);
+    expect("recent_cmds" in (await run(st, "get_presentation_state", {}))).toBe(false);
+    expect(st.load("main").recent_cmds.length).toBeLessThanOrEqual(8);
+  });
+
+  test("편집기: 같은 브라우저 직통은 역할을 안 뒤 · 넘길 수 있는 사람만 · 예배를 바꾸지 않을 때만 · 소켓 → HTTP 대체(소스 가드)", () => {
+    const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
+    const body = ed.slice(ed.indexOf("async function presentIndex"), ed.indexOf("\n}\n", ed.indexOf("async function presentIndex")));
+    expect(body).toMatch(/presentBc && !switching && canDriveKnown\(\)/);
+    expect(body).toMatch(/sendPresent\("present_goto"/);
+    expect(body).toMatch(/callTool\("present_start"/);           // 예배를 바꾸는 시작은 HTTP 그대로
+    expect(ed).toMatch(/const canDriveKnown = \(\) => whoKnown && \(state\.cloud \? \["automation", "editor", "admin"\]\.includes\(state\.role\)/);
+    const send = ed.slice(ed.indexOf("async function sendPresent"), ed.indexOf("\n}\n", ed.indexOf("async function sendPresent")));
+    expect(send).toMatch(/e\.code !== "WS_FALLBACK"\) throw e/);   // 거절(FORBIDDEN 등)은 HTTP로 다시 보내지 않는다
+    expect(send).toMatch(/return callTool\(name, args\)/);         // 같은 인자(같은 nonce)로
+    expect(ed).toMatch(/wsToolNames\.has\(name\)/);               // 서버가 hello로 알려 준 연결에서만
+  });
+
+  test("발표 창: 직통은 같은 세션·같은 예배·범위 안·nonce가 있을 때만 · 에코는 다시 그리지 않는다(소스 가드)", () => {
+    const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
+    const on = pres.slice(pres.indexOf("function onEditorGoto"), pres.indexOf("\n}\n", pres.indexOf("function onEditorGoto")));
+    expect(on).toMatch(/!== SESSION/);
+    expect(on).toMatch(/m\.service_id !== state\.service\.id/);
+    expect(on).toMatch(/m\.index >= flatSlides\(\)\.length/);
+    expect(on).toMatch(/Number\.isInteger\(m\.nonce\)/);
+    const onPresent = pres.slice(pres.indexOf("function onPresent"), pres.indexOf("\n}\n", pres.indexOf("function onPresent")));
+    expect(onPresent.indexOf("bcEcho(msg)")).toBeLessThan(onPresent.indexOf("msg.seq <= sync.seq"));
+    expect(pres).toMatch(/new BroadcastChannel\("lyra-present"\)/);
+    // 미리 준비는 이웃 둘만(다음·이전 보이는 장)
+    expect(pres).toMatch(/for \(const d of \[1, -1\]\)/);
+  });
+});
+
 describe("접속자 표시", () => {
   test("readPresence: 모양이 맞는 것만 받는다", () => {
     const ok = readPresence(JSON.stringify({ type: "presence", tab: "t-1", service_id: "01ABC", slide_id: "01DEF", editing: true, device: "iPad<script>" }));

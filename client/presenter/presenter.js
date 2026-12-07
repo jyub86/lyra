@@ -176,6 +176,7 @@ async function renderNow() {
   deck.appendChild(stage);
   state.stage = stage;
   if (!reuse && key) hoistLiveBg(stage, key);
+  prepareSoon();
 }
 
 // Crossfade / slide from the current stage to `newIndex` per service.transition.
@@ -251,7 +252,61 @@ async function transitionTo(newIndex) {
       dropLiveBg();                          // 옛 배경 영상 정리(새 배경이 이미 위를 덮고 있다)
       if (key) hoistLiveBg(incoming, key);   // 새 배경이 영상/GIF면 다음 슬라이드를 위해 살려둔다
     }
+    prepareSoon();
   }, DUR + 40);
+}
+
+// ---- 이웃 장 미리 준비(2026-12-07) ----
+// 넘길 때마다 새 장의 그림을 디코드하느라 20~30ms가 들고(makeStageDecoded), 새 배경 영상의 첫 장은 R2에서 첫 조각을 받느라
+// 400ms 한도까지 기다렸다(waitVideoReady). 그래서 그린 뒤에 **다음·이전 보이는 장**의 그림을 미리 디코드해 두고,
+// 다음 장의 배경 영상이 지금과 다르면 숨긴 무음 <video preload=auto>로 미리 받아 둔다. 이웃 둘만 — 오래된 PC의 메모리를 생각해서.
+// (이웃이 바뀌면 지난 것은 놓는다. 디코드한 Image는 Map에서 빠지면 브라우저가 정리한다.)
+const keepDecoded = new Map();   // url → Image(디코드 해 둔 것)
+const keepVideo = new Map();     // url → 숨긴 <video>(다음 장 배경 영상 미리 받기)
+function neighbourSlides(idx) {
+  const out = [], sl = flatSlides();
+  for (const d of [1, -1]) {
+    let j = idx + d;
+    while (j >= 0 && j < sl.length && sl[j]?.hidden) j += d;   // 숨긴 장은 발표에서 건너뛴다
+    if (sl[j]) out.push({ slide: sl[j], next: d === 1 });
+  }
+  return out;
+}
+let prepareTimer = null;
+function prepareSoon() {
+  clearTimeout(prepareTimer);
+  prepareTimer = setTimeout(() => prepareAround(state.index), 30);   // 방금 그린 장이 먼저 화면에 나가게 한 박자 뒤에
+}
+function prepareAround(idx) {
+  const imgs = new Set(), vids = new Set();
+  for (const { slide, next } of neighbourSlides(idx)) {
+    const bg = slide.background ?? state.theme?.background ?? null;
+    if (bg?.type === "image" && bg.url) imgs.add(bg.url);
+    if (next && bg?.type === "video" && bg.url && liveKey(slide) !== state.bgKey) vids.add(bg.url);
+    for (const e of slide.elements || []) if (e.type === "image" && e.url) imgs.add(e.url);
+  }
+  for (const u of imgs) {
+    if (keepDecoded.has(u)) continue;
+    const im = new Image();
+    im.decoding = "async";
+    im.src = u;
+    im.decode?.().catch(() => {});
+    keepDecoded.set(u, im);
+  }
+  for (const u of [...keepDecoded.keys()]) if (!imgs.has(u)) keepDecoded.delete(u);
+  for (const u of vids) {
+    if (keepVideo.has(u)) continue;
+    const v = document.createElement("video");
+    v.preload = "auto"; v.muted = true; v.playsInline = true;
+    v.setAttribute("aria-hidden", "true");
+    v.dataset.prebuffer = "1";
+    // display:none이면 받지 않는 브라우저가 있다 — 1px·투명으로 둔다(nosleep 영상과 같은 방법).
+    v.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none";
+    v.src = u;
+    document.body.appendChild(v);
+    keepVideo.set(u, v);
+  }
+  for (const [u, v] of [...keepVideo]) if (!vids.has(u)) { v.removeAttribute("src"); v.load?.(); v.remove(); keepVideo.delete(u); }
 }
 
 // ---- 사운드 트랙 (여러 슬라이드 구간에 걸쳐 재생) ----
@@ -387,16 +442,74 @@ function tellServer(tool, args) {
       // 그 사이 세션이 끝났다(다른 기기에서 끝내기) → 이 창만 넘긴다. 오프라인이면 다시 연결될 때 위치를 되돌려 준다(아래 onPresent).
       if (e?.code === "NOT_FOUND") endedHere();
     })
-    .finally(() => {
-      sync.inflight--;
-      // 내 명령이 가는 동안 남(휴대폰 리모컨 등)의 명령이 왔으면 지금 판단한다:
-      // 내 명령보다 나중에 처리된 것(seq가 더 큼)만 따른다.
-      if (!sync.inflight && sync.held) {
-        const h = sync.held; sync.held = null;
-        if (h.epoch === sync.epoch && h.seq > sync.seq) { sync.seq = h.seq; applyPresent(h); }
-      }
-    });
+    .finally(settle);
 }
+// 내 명령(키 · 같은 브라우저 편집기가 바로 알려 준 명령) 하나가 끝났다. 그동안 남(휴대폰 리모컨 등)의 명령이 왔으면 지금 판단한다:
+// 내 명령보다 나중에 처리된 것(seq가 더 큼)만 따른다. 따를 것이 없고 서버가 마지막으로 알려 준 상태가 이 화면과 다르면 서버를 따른다.
+function settle(serverSays = null) {
+  sync.inflight = Math.max(0, sync.inflight - 1);
+  if (sync.inflight) return;
+  if (sync.held) {
+    const h = sync.held; sync.held = null;
+    if (h.epoch === sync.epoch && h.seq > sync.seq) { sync.seq = h.seq; applyPresent(h); return; }
+  }
+  if (serverSays && disagrees(serverSays)) applyPresent(serverSays);
+}
+function disagrees(st) {
+  if (st.service_id && st.service_id !== state.service?.id) return true;
+  if (typeof st.index === "number" && st.index !== state.index) return true;
+  return typeof st.blackout === "boolean" && st.blackout !== state.blackout;
+}
+
+// ---- 같은 브라우저의 편집기가 넘길 때(2026-12-07) ----
+// 편집기(같은 컴퓨터·같은 브라우저 프로필)가 발표 넘기기를 서버에 보내면서 BroadcastChannel "lyra-present"로도 알린다.
+// 이 창이 **같은 세션·같은 예배**를 보여 주고 있으면 서버를 기다리지 않고 바로 넘긴다(클라우드 왕복 약 110ms를 건너뛴다).
+// 그 명령은 내 키 넘기기처럼 "가는 중"으로 센다: 서버가 돌려보낸 같은 명령(origin·nonce)은 에코 — seq만 맞추고 다시 그리지 않는다.
+// 그 사이 온 남의 명령은 잡아 두었다가(sync.held) 더 나중 것만 따른다. 마지막 에코가 이 화면과 다르면(서버가 다르게 처리) 서버를 따른다.
+// BC_WAIT_MS 안에 에코가 없으면(편집기의 요청이 실패) 기다리기를 그만두고 서버 상태를 한 번 읽어 맞춘다.
+// 다른 세션·다른 예배·끝난 세션이면 무시한다. 다른 브라우저·프로필이거나 BroadcastChannel이 없으면 이 길은 없다 — 예전처럼 서버 소식으로만.
+const BC_WAIT_MS = 4000;
+const bcPending = new Map();   // "origin:nonce" → 타이머
+const echoSeen = [];           // 최근 서버 소식의 "origin:nonce" — 알림보다 에코가 먼저 왔으면(거의 없다) 알림을 무시한다
+function onEditorGoto(m) {
+  if (m?.type !== "goto" || (m.session || DEFAULT_SESSION) !== SESSION || session.ended || session.missing) return;
+  if (!state.service || m.service_id !== state.service.id) return;
+  if (!Number.isInteger(m.index) || m.index < 0 || m.index >= flatSlides().length) return;
+  if (typeof m.origin !== "string" || !Number.isInteger(m.nonce)) return;
+  const key = `${m.origin}:${m.nonce}`;
+  if (bcPending.has(key) || echoSeen.includes(key)) return;
+  sync.inflight++;
+  bcPending.set(key, setTimeout(() => { if (bcPending.delete(key)) { settle(); resyncFromServer(); } }, BC_WAIT_MS));
+  if (m.index !== state.index || state.blackout) {
+    state.blackout = false;                // present_goto는 블랙아웃을 푼다(서버와 같은 규칙)
+    if (m.index !== state.index) transitionTo(m.index); else black.hidden = true;
+  }
+}
+// 서버가 돌려보낸 명령이 편집기가 바로 알려 준 그 명령인가 — 맞으면 처리하고 true.
+function bcEcho(msg) {
+  if (msg.origin == null || msg.nonce == null) return false;
+  const key = `${msg.origin}:${msg.nonce}`;
+  if (!bcPending.has(key)) { echoSeen.push(key); if (echoSeen.length > 16) echoSeen.shift(); return false; }
+  clearTimeout(bcPending.get(key)); bcPending.delete(key);
+  const fresh = typeof msg.seq === "number" && msg.seq > sync.seq && (!msg.epoch || msg.epoch === sync.epoch);
+  if (fresh) sync.seq = msg.seq;
+  settle(fresh ? msg : null);
+  return true;
+}
+function resyncFromServer() {
+  if (sync.inflight || session.ended) return;
+  callTool("get_presentation_state", { session: SESSION }).then((st) => {
+    if (sync.inflight || !st || typeof st.seq !== "number") return;
+    if (st.epoch && st.epoch !== sync.epoch) return;   // 재시작은 WebSocket 쪽 규칙(onPresent)이 맡는다
+    if (st.seq <= sync.seq) { if (disagrees(st)) applyPresent(st); return; }
+    sync.seq = st.seq;
+    applyPresent(st);
+  }).catch(() => {});
+}
+try {
+  const pbc = new BroadcastChannel("lyra-present");
+  pbc.onmessage = (e) => onEditorGoto(e.data);
+} catch { /* BroadcastChannel이 없는 브라우저 — 서버 소식으로만 넘긴다(예전과 같다) */ }
 function noteSeq(st) {
   if (!st || typeof st.seq !== "number") return;
   if (st.epoch && st.epoch !== sync.epoch) { sync.epoch = st.epoch; sync.seq = 0; }
@@ -476,6 +589,7 @@ function onPresent(msg) {
     if (!restarted) return;                // 첫 연결의 따라잡기 메시지 — init에서 이미 맞췄다
   }
   if (typeof msg.seq === "number") {
+    if (bcEcho(msg)) return;               // 같은 브라우저 편집기가 바로 알려 준 명령의 에코 — 이미 넘겼다
     if (msg.seq <= sync.seq) return;       // 이미 반영한 상태(또는 늦게 온 에코) → 두 번 움직이지 않는다
     if (msg.origin === CLIENT_ID) { sync.seq = msg.seq; return; }   // 내 명령의 에코 — 화면은 이미 넘어갔다
     if (sync.inflight) { sync.held = msg; return; }                 // 내 명령이 가는 중 — 끝나고 판단

@@ -10,7 +10,7 @@ import { DurableObject } from "cloudflare:workers";
 import { setRuntime } from "../../core/runtime/index.js";
 import { createEventBus } from "../../core/runtime/events.js";
 import { migrate } from "../../core/db/migrate.js";
-import { loadTools, makeCtx, get } from "../../core/tools/registry.js";
+import { loadTools, makeCtx, get, execute } from "../../core/tools/registry.js";
 import { seedBuiltins } from "../../core/templates/builtins.js";
 import { mcpActor } from "../../core/mcp-core.js";
 import { handleToolRoute, json } from "../../adapters/http-tools.js";
@@ -22,7 +22,7 @@ import { createChurchMcp } from "./mcp.js";
 import { handleMigrate } from "./migrate-do.js";
 import { readPresence, presenceList } from "../../core/lib/presence.js";
 import { changedMessage } from "../../core/lib/changes.js";
-import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION } from "../../core/tools/present.tools.js";
+import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION, publicState } from "../../core/tools/present.tools.js";
 import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { scanMedia } from "./media-scan.js";
 import { migrateViewLinks, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
@@ -34,6 +34,17 @@ import { teamOrigin } from "./access.js";
 const readonlyFrom = (v) => !!v && !/^(0|false|no|off)$/i.test(String(v).trim());
 // 세션 목록을 편집기 모두에 돌릴 발표 동작(넘기기·블랙아웃은 그 세션에만 — 일요일 아침 수백 번이라 목록까지 돌리지 않는다).
 const LIST_ACTIONS = new Set(["start", "end", "rename"]);
+// 이미 열린 WebSocket으로 부를 수 있는 도구 — 발표 넘기기·블랙아웃뿐(HTTP 요청 한 번 = 엣지 → Worker → DO 왕복을 아낀다, 25~40ms).
+// 같은 execute()·refusal()을 지난다(검토자는 FORBIDDEN). 원격 MCP에는 여전히 발표 조작이 없다(오너 규칙).
+export const WS_TOOLS = new Set(["present_goto", "present_blackout"]);
+const TAB_RE = /^[A-Za-z0-9-]{8,64}$/;   // 탭 id(api.js CLIENT_ID) — 에코 거르기·같은 명령 두 번 막기에 쓴다
+// {type:"tool", id, name, args} — 모양이 맞지 않으면 null(접속자 메시지로 넘긴다).
+function readToolCall(text) {
+  if (typeof text !== "string" || text.length > 2000 || !text.includes('"tool"')) return null;
+  let m; try { m = JSON.parse(text); } catch { return null; }
+  if (m?.type !== "tool" || !Number.isInteger(m.id) || typeof m.name !== "string") return null;
+  return { id: m.id, name: m.name, args: m.args && typeof m.args === "object" && !Array.isArray(m.args) ? m.args : {} };
+}
 // 편집기 → {type:"follow", session} — 따라갈 세션. 모양이 맞지 않으면 undefined(접속자 메시지로 넘긴다).
 function readFollow(text) {
   if (typeof text !== "string" || text.length > 200 || !text.includes('"follow"')) return undefined;
@@ -222,7 +233,7 @@ export class Church extends DurableObject {
       throw e;
     }
 
-    if (p === "/ws") return this.acceptSocket(request, url, actor);
+    if (p === "/ws") return this.acceptSocket(request, url, actor, identity);
 
     if (p === "/mcp") {
       // 역할 상한(기본 편집자) — 관리자라도 MCP로는 관리 도구를 못 부른다(설계 3.7.3).
@@ -267,7 +278,7 @@ export class Church extends DurableObject {
   sessionInit(sid) {
     const st = loadSession(this.ctx_(null, null), sid);
     if (!st) return { type: "present", action: "missing", session: sid, live: this.presenterCount(sid) > 0 };
-    return { type: "present", action: "init", ...st, session: sid, live: this.presenterCount(sid) > 0 };
+    return { type: "present", action: "init", ...publicState(st), session: sid, live: this.presenterCount(sid) > 0 };
   }
 
   // 열린 세션 목록(오래 쉰 세션은 여기서 끝난다 — present.tools.js listSessions).
@@ -290,7 +301,7 @@ export class Church extends DurableObject {
     for (const ws of this.ctx.getWebSockets("viewer")) { try { ws.send(s); } catch {} }
   }
 
-  acceptSocket(request, url, actor) {
+  acceptSocket(request, url, actor, identity = null) {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected websocket", { status: 426 });
     const role = url.searchParams.get("role") === "presenter" ? "presenter" : (url.searchParams.get("role") || "viewer");
     const asked = url.searchParams.get("s");
@@ -300,10 +311,15 @@ export class Church extends DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, presenter ? ["presenter", `p:${sid}`] : ["viewer"]);
-    server.serializeAttachment({ role, id: actor.id, ...(presenter ? { session: sid } : { follow: sid }) });
+    // ident = Worker가 확인한 신원 — 소켓으로 넘기기를 부를 때마다 이걸로 역할을 members 표에서 다시 읽는다(빠졌거나 낮아지면 바로 거절).
+    // client = 탭 id(HTTP의 x-lyra-client와 같다) — 발표 소식의 origin(보낸 탭의 에코 거르기).
+    const tab = TAB_RE.test(url.searchParams.get("client") || "") ? url.searchParams.get("client") : null;
+    server.serializeAttachment({ role, id: actor.id, ident: identity, client: tab, ...(presenter ? { session: sid } : { follow: sid }) });
     if (presenter) {
       clearTimeout(this.darkTimers.get(sid)); this.darkTimers.delete(sid);   // 재접속 → "발표 꺼짐" 예약 취소
     }
+    // 이 소켓으로 부를 수 있는 도구를 알린다 — 이 알림을 받은 소켓만 소켓 넘기기를 쓴다(설치판·예전 소켓은 HTTP 그대로).
+    server.send(JSON.stringify({ type: "hello", ws_tools: [...WS_TOOLS] }));
     const init = this.sessionInit(sid);
     server.send(JSON.stringify({ ...init, live: init.live || presenter }));
     if (presenter && !wasLive) this.liveChanged(sid, server);   // 첫 발표 화면 → 그 세션을 따라가는 편집기에 live
@@ -347,11 +363,28 @@ export class Church extends DurableObject {
     }
   }
 
+  // 소켓으로 온 발표 넘기기·블랙아웃. HTTP와 같은 execute()(역할·읽기 전용 검사 그대로) — 신원은 소켓을 받을 때 Worker가 확인한 것,
+  // 역할은 **메시지마다** members 표에서 다시 읽는다(행 읽기 1 · 쓰기 없음 — 하루 한 번 last_seen만). 답 = {type:"tool-result", id, ok, …}.
+  async wsTool(ws, att, call) {
+    const reply = (o) => { try { ws.send(JSON.stringify({ type: "tool-result", id: call.id, ...o })); } catch {} };
+    if (!WS_TOOLS.has(call.name)) return reply({ ok: false, code: "INVALID_INPUT", error: `소켓으로는 ${[...WS_TOOLS].join(", ")}만 부를 수 있습니다` });
+    let actor;
+    try { actor = resolveActor(this.db, att.ident ?? null, { via: "ws" }); }
+    catch (e) { return reply({ ok: false, code: e instanceof NotMember ? "FORBIDDEN" : (e.code || "ERROR"), error: e.message }); }
+    try {
+      reply({ ok: true, result: await execute(call.name, call.args, this.ctx_(actor, att.client || null)) });
+    } catch (e) {
+      reply({ ok: false, code: e.code || "ERROR", error: e.message });
+    }
+  }
+
   webSocketMessage(ws, message) {
-    // 발표 화면은 따라가기만 한다 — 조작은 present_* 도구(HTTP)로 온다. 편집기는 접속자 표시·따라갈 세션만 보낸다.
+    // 발표 화면은 따라가기만 한다. 편집기는 접속자 표시·따라갈 세션, 그리고 발표 넘기기(소켓 도구)를 보낸다.
     const att = ws.deserializeAttachment?.() || {};
-    if (att.role === "presenter") return;
     const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+    const call = readToolCall(text);
+    if (call) return this.wsTool(ws, att, call);
+    if (att.role === "presenter") return;
     const follow = readFollow(text);
     if (follow !== undefined) {
       // 따라갈 세션 바꾸기(편집기 ▶ 발표 고르기 · 휴대폰 리모컨) → 그 세션 상태를 바로 보낸다.

@@ -294,14 +294,18 @@ async function goToPresenting() {
 }
 function connectPresentWs() {
   // 따라가는 세션을 주소에 싣는다(다시 붙을 때도) — 서버가 그 세션의 넘기기만 보낸다.
-  const ws = new WebSocket(wsUrl(`/ws?role=editor&s=${encodeURIComponent(present.session)}`));
+  // client = 이 탭 id — 소켓으로 넘긴 명령의 에코를 이 탭 것으로 알아보게(HTTP의 x-lyra-client와 같다).
+  const ws = new WebSocket(wsUrl(`/ws?role=editor&s=${encodeURIComponent(present.session)}&client=${encodeURIComponent(CLIENT_ID)}`));
   presenceWs = ws;
+  wsToolNames = new Set();   // 이 연결이 "hello"로 알려 줄 때까지는 HTTP로 넘긴다
   ws.onopen = () => syncPresence(true);
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     // 다른 사람/다른 기기(또는 CLI·MCP)가 내용을 바꿈 → 새로고침 없이 반영.
     // 내가 만든 변경(origin === 내 탭)은 이미 화면에 반영돼 있으니 무시.
     if (m.type === "changed") { if (m.origin !== CLIENT_ID) onRemoteChange(m); return; }
+    if (m.type === "hello") { if (presenceWs === ws) wsToolNames = new Set(Array.isArray(m.ws_tools) ? m.ws_tools : []); return; }
+    if (m.type === "tool-result") { settleWsCall(m); return; }
     if (m.type === "presence") { onPresence(m.list); return; }
     if (m.type === "sessions") { onSessions(m.list); return; }
     if (m.type !== "present") return;
@@ -323,7 +327,8 @@ function connectPresentWs() {
     updatePresentingMarker();
   };
   ws.onclose = () => {
-    if (presenceWs === ws) { presenceWs = null; sentPresence = ""; onPresence([]); }
+    if (presenceWs === ws) { presenceWs = null; sentPresence = ""; wsToolNames = new Set(); onPresence([]); }
+    failWsCalls(ws);   // 답을 기다리던 소켓 넘기기 → 곧바로 HTTP로
     setTimeout(connectPresentWs, 1000);   // 자동 재연결
   };
 }
@@ -842,6 +847,9 @@ function wirePresentButton() {
 }
 
 const canDrive = () => !state.role || ["automation", "editor", "admin"].includes(state.role);
+// 같은 브라우저 발표 창에 바로 알려도 되나 — 역할을 **안 뒤에만**(whoami 전에는 검토자인지 모른다). 검토자는 절대 보내지 않는다.
+let whoKnown = false;
+const canDriveKnown = () => whoKnown && (state.cloud ? ["automation", "editor", "admin"].includes(state.role) : canDrive());
 async function openSessionPicker() {
   try {
     const r = await callTool("get_presentation_state", { session: DEFAULT_SESSION, sessions: true });
@@ -3344,16 +3352,60 @@ async function duplicateService() {
   await loadServices(service_id);
   toast("다른 이름으로 저장됨");
 }
+// ---- 발표 넘기기를 빠르게(2026-12-07) ----
+// ① 같은 브라우저(같은 컴퓨터·같은 프로필)의 발표 창에는 BroadcastChannel로 **바로** 알린다 — 발표 창이 서버를 기다리지 않고 넘기고,
+//    서버가 돌려보내는 같은 명령(origin·nonce)은 이미 넘긴 것으로 본다(presenter.js). 서버에도 그대로 보낸다(원본은 서버).
+//    넘길 수 있는 사람(canDrive)만 · 같은 예배를 이어 넘길 때만(예배를 바꾸는 present_start는 서버를 거친다).
+// ② 서버에는 HTTP 요청 대신 **이미 열린 WebSocket**으로 보낸다(서버가 "hello"로 알려 준 연결에서만 — 설치판·예전 서버는 HTTP).
+//    소켓이 없거나·다시 붙는 중이거나·답이 늦으면(WS_CALL_MS) HTTP로 다시 보낸다 — 같은 nonce라 서버가 두 번 적용하지 않는다.
+const presentBc = (() => { try { return new BroadcastChannel("lyra-present"); } catch { return null; } })();
+const WS_CALL_MS = 1500;
+let presentNonce = 0, wsCallSeq = 0, wsToolNames = new Set();
+const wsCalls = new Map();   // id → { ws, done(m), timer }
+function wsTool(name, args) {
+  const ws = presenceWs;
+  if (!ws || ws.readyState !== 1 || !wsToolNames.has(name)) return null;
+  return new Promise((resolve, reject) => {
+    const id = ++wsCallSeq;
+    const fallback = () => reject(Object.assign(new Error("소켓 응답 없음"), { code: "WS_FALLBACK" }));
+    const timer = setTimeout(() => { wsCalls.delete(id); fallback(); }, WS_CALL_MS);
+    wsCalls.set(id, { ws, timer, fallback, done: (m) => m.ok ? resolve(m.result) : reject(Object.assign(new Error(m.error || `${name} 실패`), { code: m.code })) });
+    try { ws.send(JSON.stringify({ type: "tool", id, name, args })); }
+    catch { clearTimeout(timer); wsCalls.delete(id); fallback(); }
+  });
+}
+function settleWsCall(m) {
+  const c = wsCalls.get(m.id);
+  if (!c) return;
+  clearTimeout(c.timer); wsCalls.delete(m.id);
+  c.done(m);
+}
+function failWsCalls(ws) {
+  for (const [id, c] of wsCalls) if (c.ws === ws) { clearTimeout(c.timer); wsCalls.delete(id); c.fallback(); }
+}
+// 소켓으로 보내고, 못 보내거나 답이 늦으면 HTTP로(같은 인자·같은 nonce). 서버가 거절한 것(FORBIDDEN·NOT_FOUND 등)은 다시 보내지 않는다.
+async function sendPresent(name, args) {
+  const viaWs = wsTool(name, args);
+  if (viaWs) {
+    try { return await viaWs; }
+    catch (e) { if (e.code !== "WS_FALLBACK") throw e; }
+  }
+  return callTool(name, args);
+}
 async function presentIndex(i) {
   // 이 기기가 따라가는 세션(휴대폰 리모컨 · 📺 발표로 보내기 · 두 번 탭)만 넘긴다.
   // 그 세션의 발표 화면이 다른 예배를 보여 주고 있으면 확인을 받은 뒤 이 예배로 새로 시작(present_start).
   if (present.session !== DEFAULT_SESSION && presentSessions.length && !sessionRow(present.session)) sessionGone(present.session);
   if (!(await confirmSwitchPresentation())) return;
   const switching = present.service_id !== state.serviceId;
-  const args = { session: present.session, service_id: state.serviceId, page_index: i };
+  const nonce = ++presentNonce;
+  const args = { session: present.session, service_id: state.serviceId, page_index: i, nonce };
+  if (presentBc && !switching && canDriveKnown()) {
+    try { presentBc.postMessage({ type: "goto", session: present.session, service_id: state.serviceId, index: i, origin: CLIENT_ID, nonce }); } catch {}
+  }
   try {
     if (switching) await callTool("present_start", args);
-    else await callTool("present_goto", args);
+    else await sendPresent("present_goto", args);
     msg("add-msg", multiSessions() ? `발표 화면(${present.name || "세션"})으로 전송` : "발표 화면으로 전송");
   } catch (e) {
     if (e.code === "NOT_FOUND") { sessionGone(present.session); msg("add-msg", "그 발표 세션은 끝났습니다 — 기본 세션을 따라갑니다. 다시 보내 주세요.", true); return; }
@@ -5645,6 +5697,7 @@ function init() {
   loadServices();
   // 읽기 전용이면(클라우드 미리보기 등) 처음에 한 번 알린다. 클라우드면 설치판 전용 기능을 감춘다.
   runtimeInfo().then((w) => {
+    whoKnown = !!w;
     if (w?.readonly) readonlyNotice();
     if (w && !w.local) applyCloudUi(w);
     else { loadNetwork(); loadVersion(); wireCloudPull(w); }

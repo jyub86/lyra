@@ -13,7 +13,7 @@ dialog.lyra-dialog {
 }
 dialog.lyra-dialog[open] { display: flex; align-items: center; justify-content: center; }
 dialog.lyra-dialog:not([open]) { display: none; }
-dialog.lyra-dialog::backdrop { background: rgba(8, 10, 15, .62); }
+dialog.lyra-dialog::backdrop { background: rgba(0, 0, 0, .6); backdrop-filter: blur(4px); }
 dialog.lyra-dialog.ld-fallback { z-index: 100000; background: rgba(8, 10, 15, .62); }
 html.lyra-dialog-open, html.lyra-dialog-open body { overflow: hidden; }
 
@@ -21,24 +21,24 @@ html.lyra-dialog-open, html.lyra-dialog-open body { overflow: hidden; }
   width: min(440px, 100%); max-height: 100%; overflow: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 12px;
   padding: 20px 20px 16px; margin: 0;
-  background: var(--panel, #171a23); border: 1px solid var(--line, #2a2f3d); border-radius: 14px;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, .55);
+  background: var(--panel, #171a23); border: 1px solid var(--line, #2a2f3d); border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .6);
 }
 .lyra-dialog.danger .ld-box { border-top: 3px solid var(--danger, #f7768e); }
 .lyra-dialog .ld-box.ld-wide { width: min(580px, 100%); }
 .lyra-dialog .ld-content { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.lyra-dialog .ld-title { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 700; overflow-wrap: anywhere; }
+.lyra-dialog .ld-title { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; overflow-wrap: anywhere; }
 .lyra-dialog .ld-msg { margin: 0; font-size: 14px; line-height: 1.6; color: var(--fg, #e6e9f0); opacity: .9; white-space: pre-line; overflow-wrap: anywhere; }
 .lyra-dialog .ld-title + .ld-msg { color: var(--muted, #a3abbd); opacity: 1; }
 
 .lyra-dialog .ld-fields { display: flex; flex-direction: column; gap: 12px; }
 .lyra-dialog .ld-field { display: flex; flex-direction: column; gap: 5px; }
-.lyra-dialog .ld-label { font-size: 12px; font-weight: 700; color: var(--muted, #a3abbd); }
+.lyra-dialog .ld-label { font-size: 12px; font-weight: 600; color: var(--muted, #a3abbd); }
 .lyra-dialog .ld-input {
   width: 100%; min-height: 40px; padding: 8px 10px; font: inherit; font-size: 15px;
   color: var(--fg, #e6e9f0); background: var(--panel2, #1f2330); border: 1px solid var(--line, #2a2f3d); border-radius: 8px;
 }
-.lyra-dialog .ld-input:focus { outline: 2px solid var(--accent, #7aa2f7); outline-offset: 1px; border-color: var(--accent, #7aa2f7); }
+.lyra-dialog .ld-input:focus { outline: 2px solid var(--accent-text, #7aa2f7); outline-offset: 1px; border-color: var(--accent, #7aa2f7); }
 .lyra-dialog .ld-input[aria-invalid="true"] { border-color: var(--danger, #f7768e); }
 .lyra-dialog .ld-hint { font-size: 12px; color: var(--muted, #a3abbd); }
 .lyra-dialog .ld-err { font-size: 12px; color: var(--danger, #f7768e); min-height: 0; }
@@ -49,11 +49,12 @@ html.lyra-dialog-open, html.lyra-dialog-open body { overflow: hidden; }
   display: inline-flex; align-items: center; justify-content: center; text-align: center;
   min-width: 92px; min-height: 40px; padding: 8px 16px; border-radius: 8px;
   font: inherit; font-size: 14px; font-weight: 600; line-height: 1.3; cursor: pointer; text-decoration: none;
-  color: var(--fg, #e6e9f0); background: var(--panel2, #1f2330); border: 1px solid var(--line, #2a2f3d);
+  color: var(--fg, #e6e9f0); background: var(--panel2, #1f2330); border: 1px solid transparent;
 }
-.lyra-dialog .ld-btn:hover { border-color: var(--accent, #7aa2f7); }
-.lyra-dialog .ld-btn:focus-visible { outline: 2px solid var(--accent, #7aa2f7); outline-offset: 2px; }
-.lyra-dialog .ld-btn.ld-primary { background: var(--accent, #7aa2f7); border-color: var(--accent, #7aa2f7); color: #0b0e14; font-weight: 700; }
+.lyra-dialog .ld-btn:hover { background: var(--panel3, #2a2f3d); }
+.lyra-dialog .ld-btn:focus-visible { outline: 2px solid var(--accent-text, #7aa2f7); outline-offset: 2px; }
+.lyra-dialog .ld-btn.ld-primary { background: var(--accent, #7aa2f7); border-color: var(--accent, #7aa2f7); color: var(--on-accent, #0b0e14); font-weight: 700; }
+.lyra-dialog .ld-btn.ld-primary:hover { filter: brightness(1.12); }
 .lyra-dialog .ld-btn.ld-danger { background: #e5484d; border-color: #e5484d; color: #fff; }
 .lyra-dialog .ld-btn.ld-danger:hover { background: #f2555a; border-color: #ffb3b6; }
 .lyra-dialog .ld-btn.ld-danger:focus-visible { outline-color: #ffb3b6; }
@@ -76,7 +77,7 @@ html.lyra-dialog-open, html.lyra-dialog-open body { overflow: hidden; }
   position: fixed; left: 50%; bottom: 28px; bottom: max(28px, calc(env(safe-area-inset-bottom) + 16px));
   transform: translateX(-50%) translateY(8px); max-width: min(560px, calc(100vw - 32px));
   display: flex; align-items: flex-start; gap: 10px;
-  background: rgba(20,22,30,.95); color: #e8e8ea; padding: 8px 16px; border-radius: 8px;
+  background: rgba(30,30,34,.96); color: #ececef; padding: 8px 16px; border-radius: 10px;
   font-size: 13px; line-height: 1.45; box-shadow: 0 6px 20px rgba(0,0,0,.4); border: 1px solid rgba(255,255,255,.08);
   opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s; z-index: 9999;
   white-space: pre-line; overflow-wrap: anywhere;
@@ -91,19 +92,20 @@ html.lyra-dialog-open, html.lyra-dialog-open body { overflow: hidden; }
 .lyra-dialog .ps-list { display: flex; flex-direction: column; gap: 8px; }
 .lyra-dialog .ps-row {
   display: flex; align-items: center; gap: 10px; padding: 10px 12px; min-width: 0;
-  background: var(--panel2, #1f2330); border: 1px solid var(--line, #2a2f3d); border-radius: 10px;
+  background: var(--panel2, #1f2330); border: 1px solid transparent; border-radius: 12px;
 }
 .lyra-dialog .ps-row.current { border-color: var(--accent, #7aa2f7); }
+.lyra-dialog .ps-row .ld-btn:not(.ld-primary) { background: var(--panel3, #2a2f3d); }
 .lyra-dialog .ps-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .lyra-dialog .ps-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .lyra-dialog .ps-dot { color: var(--muted, #a3abbd); font-size: 12px; }
 .lyra-dialog .ps-row.live .ps-dot { color: #e5484d; }
 .lyra-dialog .ps-name { font-weight: 700; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lyra-dialog .ps-tag { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 999px; color: #0b0e14; background: var(--accent, #7aa2f7); }
+.lyra-dialog .ps-tag { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 999px; color: var(--on-accent, #0b0e14); background: var(--accent, #7aa2f7); }
 .lyra-dialog .ps-sub { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted, #a3abbd); overflow-wrap: anywhere; }
 .lyra-dialog .ps-acts { flex: none; display: flex; gap: 6px; }
 .lyra-dialog .ps-acts .ld-btn { min-width: 0; padding: 8px 12px; }
-.lyra-dialog .ps-new { display: flex; align-items: flex-end; gap: 8px; padding-top: 4px; border-top: 1px dashed var(--line, #2a2f3d); }
+.lyra-dialog .ps-new { display: flex; align-items: flex-end; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line-soft, #2a2f3d); }
 .lyra-dialog .ps-new-label { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 700; color: var(--muted, #a3abbd); padding-top: 8px; }
 .lyra-dialog .ps-new-open { flex: none; }
 @media (pointer: coarse) {

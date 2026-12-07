@@ -557,6 +557,14 @@ function elx(tag, cls, text) {
   if (text != null) n.textContent = text;
   return n;
 }
+// 선 아이콘(client/shared/icons.svg — Lucide에서 골라 묶은 것, 로컬). 색·굵기는 CSS .ic가 정한다.
+function ico(name) { return `<svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-${name}"/></svg>`; }
+// 단추를 아이콘만으로 — 글자는 aria-label·title(툴팁)로 남긴다
+function icoBtn(cls, icon, label) {
+  const b = elx("button", cls);
+  b.type = "button"; b.innerHTML = ico(icon); b.title = label; b.setAttribute("aria-label", label);
+  return b;
+}
 
 // A mini live preview of a slide (shared by list rows and tiles).
 // Video backgrounds are swapped for a placeholder to avoid many <video> elements.
@@ -652,6 +660,12 @@ function togglePropsDrawer(open) {
 function syncTopbarHeight() {
   const bar = document.querySelector(".topbar");
   if (bar) document.documentElement.style.setProperty("--topbar-h", `${Math.max(0, Math.round(bar.getBoundingClientRect().bottom))}px`);
+}
+// 순서 목록 사용법(?) — 긴 안내문을 늘 펼쳐 두지 않고 눌렀을 때만 목록 위에 보인다(글은 그대로 .list-hint)
+function wireListHelp() {
+  const b = $("list-help"), col = document.querySelector(".col.order");
+  if (!b || !col) return;
+  b.onclick = (e) => { e.stopPropagation(); const on = !col.classList.contains("help-open"); col.classList.toggle("help-open", on); b.setAttribute("aria-expanded", String(on)); };
 }
 function wireResponsive() {
   // 터치 기기면 순서 바꾸기 ▲▼를 띄운다(HTML5 드래그는 터치에서 동작하지 않음).
@@ -884,7 +898,8 @@ function buildSessionSheet(done) {
     open.title = row.live && row.service_id === state.serviceId ? "같은 예배면 지금 위치 그대로 창을 하나 더 엽니다" : "이 세션에서 이 예배를 발표합니다";
     if (row.session === present.session) open.dataset.autofocus = "";
     acts.append(open);
-    const follow = elx("button", "ld-btn ps-follow", "📱 리모컨");
+    const follow = elx("button", "ld-btn ps-follow");
+    follow.innerHTML = `${ico("smartphone")}<span>리모컨</span>`;
     follow.type = "button";
     follow.title = "발표 창은 열지 않고, 이 기기의 📺 발표로 보내기·두 번 탭이 이 세션을 넘깁니다";
     follow.onclick = () => done({ act: "follow", sid: row.session });
@@ -1075,7 +1090,7 @@ function renderList() {
   const root = $("slide-list");
   root.innerHTML = "";
   if (!state.service) { root.innerHTML = '<p class="muted" style="padding:12px">예배 순서가 없습니다. “+ 새 예배”로 시작하세요.</p>'; return; }
-  root.appendChild(elx("p", "list-hint muted", listHint()));
+  { const hint = elx("p", "list-hint muted", listHint()); hint.id = "list-hint"; root.appendChild(hint); }
   const pid = presentingSlideId();
   const sound = slidesWithSound();
   slides().forEach((s, i) => {
@@ -1086,21 +1101,18 @@ function renderList() {
     const meta = elx("div", "row-meta");
     meta.append(elx("span", "badge", slideKind(s)), elx("span", "label", slideLabel(s)));
     if (sound.has(s.id)) { const n = elx("span", "sound-mark", "♪"); n.title = "이 구간에서 사운드 트랙이 재생됩니다"; meta.appendChild(n); }
-    const hide = elx("button", "hide" + (s.hidden ? " on" : ""), s.hidden ? "⊘" : "◉");
-    hide.title = s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기";
+    const hide = icoBtn("hide" + (s.hidden ? " on" : ""), s.hidden ? "eye-off" : "eye", s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기");
     hide.onclick = (e) => { e.stopPropagation(); toggleHidden(s.id); };
-    const del = elx("button", "del danger", "✕");
-    del.title = "이 슬라이드 지우기(확인 후)";
+    const del = icoBtn("del danger", "x", "이 슬라이드 지우기(확인 후)");
     del.onclick = (e) => { e.stopPropagation(); confirmRemove(s.id); };
     // 터치 기기용 순서 이동(▲▼). CSS가 body.touch일 때만 보여준다.
     const movers = elx("div", "movers");
     const mv = (label, delta, title) => {
-      const b = elx("button", null, label);
-      b.title = title;
+      const b = icoBtn(null, label, title);
       b.onclick = (e) => { e.stopPropagation(); moveSlide(s.id, delta); };
       return b;
     };
-    movers.append(mv("▲", -1, "위로"), mv("▼", 1, "아래로"));
+    movers.append(mv("chevron-up", -1, "위로"), mv("chevron-down", 1, "아래로"));
     // 버튼 4개를 한 묶음으로. 터치에선 CSS가 이걸 2×2로 접는다 — 한 줄로 늘어놓으면
     // 좁은 화면에서 제목이 21px밖에 못 받는다(아이패드 실측).
     const acts = elx("div", "row-acts");
@@ -1167,7 +1179,7 @@ function listHint() {
 }
 const TILES_HINT_DESKTOP = "클릭·⌘/Ctrl·Shift로 선택 · 드래그로 순서 변경(여럿 함께) · 더블클릭하면 발표로 보냄";
 function renderSelectBar() {
-  for (const b of document.querySelectorAll(".select-toggle")) { b.classList.toggle("on", selectMode); b.textContent = selectMode ? "☑ 고르는 중" : "☑ 선택"; }
+  for (const b of document.querySelectorAll(".select-toggle")) { b.classList.toggle("on", selectMode); b.innerHTML = `${ico("square-check")}<span>${selectMode ? "고르는 중" : "선택"}</span>`; }
   const th = $("tiles-hint");
   if (th) th.textContent = !isTouchUi() ? TILES_HINT_DESKTOP
     : selectMode ? "탭해서 고르기·빼기 · 아래 단추로 숨기기·삭제" : "탭으로 고르기 · ☑ 선택으로 여러 장 · 두 번 탭하면 발표로 · 순서 바꾸기는 리스트의 ▲▼";
@@ -2521,7 +2533,7 @@ function renderTemplatePanel() {
     name.title = "클릭하면 디자인 편집";
     name.onclick = () => editTemplate(t.id);
     const acts = elx("div", "tpl-acts");
-    const edit = elx("button", "mini accent", "✎ 편집"); edit.title = "디자인 불러와서 편집"; edit.onclick = () => editTemplate(t.id);
+    const edit = elx("button", "mini"); edit.innerHTML = `${ico("pencil")}<span>편집</span>`; edit.title = "디자인 불러와서 편집"; edit.onclick = () => editTemplate(t.id);
     const stamp = elx("button", "mini", "이 디자인"); stamp.title = "현재 선택 슬라이드의 디자인을 이 템플릿에 저장"; stamp.onclick = () => updateTemplate(t.id);
     const ren = elx("button", "mini", "이름"); ren.onclick = () => renameTemplate(t.id, t.name);
     const last = elx("button", "mini" + (t.kind === "builtin" ? "" : " danger"), t.kind === "builtin" ? "초기화" : "삭제");
@@ -2690,7 +2702,7 @@ function renderTiles() {
     tile.draggable = true;
     tile.dataset.id = s.id;
     const cap = elx("div", "cap");
-    cap.innerHTML = `<span class="pick">${sel ? "☑" : "☐"}</span><span class="num">${i + 1}</span><span class="badge">${slideKind(s)}</span>${sound.has(s.id) ? '<span class="sound-mark" title="사운드 트랙 재생 구간">♪</span>' : ""}<span class="label">${slideLabel(s)}</span><button class="edit-tile" title="이 슬라이드 편집 화면으로 이동">✎ 편집</button><button class="hide${s.hidden ? " on" : ""}" title="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}">${s.hidden ? "⊘" : "◉"}</button><button class="del danger" title="이 슬라이드 지우기(확인 후)">✕</button>`;
+    cap.innerHTML = `<span class="pick">${sel ? "☑" : "☐"}</span><span class="num">${i + 1}</span><span class="badge">${slideKind(s)}</span>${sound.has(s.id) ? '<span class="sound-mark" title="사운드 트랙 재생 구간">♪</span>' : ""}<span class="label">${slideLabel(s)}</span><button class="edit-tile" title="이 슬라이드 편집 화면으로 이동" aria-label="편집">${ico("pencil")}<span class="lbl">편집</span></button><button class="hide${s.hidden ? " on" : ""}" title="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}" aria-label="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}">${ico(s.hidden ? "eye-off" : "eye")}</button><button class="del danger" title="이 슬라이드 지우기(확인 후)" aria-label="이 슬라이드 지우기(확인 후)">${ico("x")}</button>`;
     cap.querySelector(".edit-tile").onclick = (e) => { e.stopPropagation(); editSlideFromTile(s.id); };
     cap.querySelector(".hide").onclick = (e) => { e.stopPropagation(); toggleHidden(s.id); };
     cap.querySelector(".del").onclick = (e) => { e.stopPropagation(); confirmRemove(s.id); };
@@ -3114,7 +3126,7 @@ function renderStyleCopy() {
   const src = styleSourceId();
   const total = slides().length;
   if (!src) {
-    btn.textContent = "🎨 이 서식 복사";
+    btn.textContent = "이 서식 복사";
     btn.disabled = total <= 1 || !state.selected;
     hint.textContent = total > 1
       ? "이 슬라이드처럼 꾸민 뒤 눌러 두고, 대상 슬라이드를 골라 붙여넣으세요."
@@ -3125,10 +3137,10 @@ function renderStyleCopy() {
   const targets = [...state.selectedSet].filter((id) => id !== src);
   btn.disabled = false;
   if (targets.length) {
-    btn.textContent = `🖌 ${targets.length}장에 서식 붙이기`;
+    btn.textContent = `${targets.length}장에 서식 붙이기`;
     hint.textContent = `원본 ${srcNo}번 · 선택한 ${targets.length}장의 같은 요소에 글꼴·크기·색·정렬·위치가 복사됩니다.`;
   } else {
-    btn.textContent = "🖌 나머지 전체에 붙이기";
+    btn.textContent = "나머지 전체에 붙이기";
     hint.textContent = `원본 ${srcNo}번 · 대상을 골라두면 그 장들만. 지금 누르면 나머지 ${total - 1}장에 적용됩니다.`;
   }
   const cancel = elx("button", "mini style-src-cancel", "복사 취소");
@@ -3967,11 +3979,12 @@ function bgCard(bg, label, actions) {
   };
   const acts = [...(actions || [])];
   // 영상 배경은 "루프로 만들기"를 붙인다 — 이음새가 안 맞아 반복할 때 툭 튀는 영상을 고친다.
-  if (bg?.type === "video" && bg.url) acts.unshift(["🔁 루프로", "", () => (state.cloud ? makeLoopBackground(bg) : askLoopMode(bg, card))]);
+  if (bg?.type === "video" && bg.url) acts.unshift([[ico("repeat"), "루프로"], "", () => (state.cloud ? makeLoopBackground(bg) : askLoopMode(bg, card))]);
   if (acts.length) {
     const row = elx("div", "bg-acts");
     for (const [text, cls, fn] of acts) {
-      const b = elx("button", "mini " + (cls || ""), text);
+      const b = elx("button", "mini " + (cls || ""));
+      if (Array.isArray(text)) { b.innerHTML = text[0]; b.append(elx("span", null, text[1])); } else b.textContent = text;
       b.onclick = (e) => { e.stopPropagation(); fn(); };
       row.appendChild(b);
     }
@@ -4006,7 +4019,7 @@ async function makeLoopBackground(bg, mode) {
   if (state.cloud) {
     // 루프 굽기는 ffmpeg이 필요하다 — 클라우드 서버에는 없다(설계 3.5 "나. 설치판에서 굽기").
     await ui.alert({ title: "루프 영상 굽기는 설치판에서만 됩니다",
-      message: "영상 변환 프로그램(ffmpeg)이 필요합니다. 설치판에서 🔁 루프로 구운 영상을 여기에 올리면 됩니다.\n" +
+      message: "영상 변환 프로그램(ffmpeg)이 필요합니다. 설치판에서 ‘루프로’로 구운 영상을 여기에 올리면 됩니다.\n" +
         "구운 결과는 H.264 MP4라 클라우드에서 그대로 받습니다." });
     return;
   }
@@ -4034,7 +4047,7 @@ function renderBgPicker() {
   const saved = $("bg-saved");
   saved.replaceChildren();
   if (!state.backgrounds.length) {
-    saved.appendChild(elx("p", "muted", "아직 저장한 배경이 없습니다. 아래 “이 예배에서 쓰는 배경”에서 ⭐로 저장하거나, ＋로 영상을 올리세요."));
+    saved.appendChild(elx("p", "muted", "아직 저장한 배경이 없습니다. 아래 “이 예배에서 쓰는 배경”에서 ‘저장’을 누르거나, ＋로 영상을 올리세요."));
   }
   for (const item of state.backgrounds) {
     saved.appendChild(bgCard(item.background, item.name, [
@@ -4053,7 +4066,7 @@ function renderBgPicker() {
   inuse.appendChild(bgCard(null, "테마 기본 (배경 없음)"));
   for (const { background, count } of backgroundsInUse()) {
     inuse.appendChild(bgCard(background, `${bgLabel(background)} · ${count}장`, [
-      ["⭐ 저장", "", async () => {
+      [[ico("star"), "저장"], "", async () => {
         const name = (await ui.prompt({ title: "배경 저장", label: "배경 이름", hint: "예: 잔잔한 물결 루프", value: bgLabel(background), confirmText: "저장", maxLength: 80 }))?.trim();
         if (!name) return;
         await callTool("save_background", { name, background });
@@ -4492,7 +4505,7 @@ function clibShow(view) {
   $("clib-back").hidden = view === "browse";
   $("clib-new").hidden = view !== "browse" || !clibCanEdit();
   $("clib-count").hidden = view !== "browse";
-  if (view === "browse") $("clib-title").textContent = "📚 PPT 라이브러리";
+  if (view === "browse") $("clib-title").textContent = "PPT 라이브러리";
   if (view === "upload") $("clib-title").textContent = "＋ 라이브러리에 새 항목";
 }
 async function openCloudLibrary() {
@@ -5356,6 +5369,7 @@ async function logout() {
 
 function init() {
   initThemeSelect();
+  wireListHelp();
   wireResponsive();      // 좁은 화면: 하단 탭 · 속성 서랍 · 터치용 ▲▼
   wireStaticGroups();   // 정적 접이식 그룹(슬라이드 배경)의 열림 상태 기억
   wireMenu("menu-add-btn", "menu-add", { closeOnItem: true });

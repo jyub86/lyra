@@ -153,8 +153,13 @@ button.mini { padding: 5px 10px; font-size: 12px; }
 
 .slide-list { padding: 0 6px 24px; }
 /* 사용법 글은 늘 펼쳐 두지 않는다 — 머리의 ? 를 누르면 목록 위에 작은 상자로 */
-.list-hint { display: none; margin: 0 4px 8px; padding: 10px 12px; font-size: 12px; line-height: 1.5; background: var(--panel2); border-radius: 10px; }
-.col.order.help-open .list-hint { display: block; }
+/* (?) 풍선 — 순서 머리(sticky) 바로 아래에 뜬다. 목록을 내려 둔 채 눌러도 보인다(예전엔 목록 맨 위에 열려 화면 밖이었다) */
+.list-hint {
+  position: absolute; top: calc(100% - 2px); left: 8px; right: 8px; z-index: 6; margin: 0;
+  padding: 10px 12px; font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--fg);
+  background: var(--panel3); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 28px rgba(0,0,0,.45);
+}
+.list-hint[hidden] { display: none; }
 .slide-row { display: flex; gap: 10px; align-items: center; padding: 6px 8px; margin: 2px 0; border: 1px solid transparent; border-radius: 10px; background: transparent; cursor: grab; user-select: none; }
 .slide-row:hover { background: var(--panel2); }
 .slide-row.sel { background: var(--accent-tint); }
@@ -1089,3 +1094,50 @@ body:not(.touch) .tile .cap .edit-tile .lbl { display: none; }
 body:not(.touch) .tile .cap .del { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: var(--panel3); }
 
 .col-head .select-toggle, .tiles-head .select-toggle { align-items: center; gap: 5px; }
+
+/* =====================================================================
+   v4.41 휴대폰 손보기(2026-12-07 오너 보고) — 리스트 썸네일 크게 · 타일 머리 한 줄 · 타일 보기에선 아래 탭 감춤
+   ===================================================================== */
+.peer-mark { pointer-events: auto; }   /* 목록 썸네일은 pointer-events: none — 이름표의 풍선 도움말(창 수)이 뜨게 */
+/* 종류 글자(이미지·텍스트·찬송…)는 접지 않는다 — 좁은 타일에서 세 줄로 접혔다 */
+.tile .cap .badge, .slide-row .badge { white-space: nowrap; flex: 0 0 auto; }
+@media (max-width: 767px) {
+  /* 리스트: 썸네일이 52px(한 줄의 15%)라 무슨 장인지 안 보였다 → 썸네일이 줄의 대부분을 쓰고, 종류·제목은 그 아래 한 줄.
+       [번호] [썸네일 ……………] [▲ ◉]
+              [종류 · 제목 ……………] [▼ ✕]  ← 단추 2×2(44px)는 오른쪽 그대로 */
+  .slide-row {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "num thumb acts" "num meta acts";
+    column-gap: 10px; row-gap: 6px; align-items: center; padding: 8px;
+  }
+  .slide-row .num { grid-area: num; align-self: start; padding-top: 2px; font-size: 12px; }
+  .slide-row .thumb { grid-area: thumb; flex: none; width: 100%; max-width: 280px; border-radius: 8px; }
+  .slide-row .row-meta { grid-area: meta; flex-direction: row; align-items: baseline; gap: 6px; min-width: 0; }
+  .slide-row .label { flex: 1 1 auto; min-width: 0; white-space: nowrap; display: block; overflow: hidden; text-overflow: ellipsis; }
+  .slide-row .row-acts, .slide-row .pick { grid-area: acts; justify-self: end; }
+  body.touch .slide-row .row-acts { gap: 4px; column-gap: 8px; }
+  body.touch .slide-row .row-acts button { width: 44px; height: 44px; }
+  .slide-row.presenting .thumb::after { font-size: 10px; }
+  .slide-row .peer-mark { font-size: 11px; right: 5px; bottom: 5px; padding: 1px 7px; }
+
+  /* 타일: 종류 글자는 뺀다(두 칸 타일에선 제목 자리가 없다). 머리 배치는 아래 손가락 기기 규칙 */
+  .tiles-view { padding: 4px 8px 16px; }
+  .tile-grid { gap: 8px; }
+  .tile .cap .badge { display: none; }
+
+  /* 타일 보기에서는 아래 탭이 할 일이 없다(순서·편집·속성은 리스트 보기의 화면) → 감추고 그 자리를 타일에 준다.
+     나가는 길 = 상단바 [리스트|타일]. 고르기 단추줄은 화면 맨 아래에 붙는다. */
+  body.mode-tiles .mobile-tabs { display: none; }
+  body.mode-tiles .tiles-view { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .tiles-view .select-bar { margin: 0 -8px calc(-16px - env(safe-area-inset-bottom, 0px)); padding: 10px 8px calc(10px + env(safe-area-inset-bottom, 0px)); }
+}
+/* 손가락 기기(휴대폰·아이패드)의 타일 머리: 1줄 [번호 종류 제목……] / 2줄 [편집 · 숨기기 · 지우기](아이콘만, 44px).
+   한 줄에 다 넣으면 단추 셋(+ "편집" 글자)이 자리를 먹어 제목이 두 글자로 잘리고(아이패드), 종류가 세 줄로 접히고(휴대폰),
+   ✕는 칸 밖으로 밀려 안 보였다. 마우스 데스크톱은 위의 한 줄 배치(✕는 올렸을 때) 그대로. */
+.tile .cap .cap-acts { display: contents; }   /* 마우스 데스크톱: 껍데기 없이 예전 한 줄 그대로 */
+body.touch .tile .cap { flex-wrap: wrap; row-gap: 2px; padding: 6px 4px 4px 10px; }
+body.touch .tile .cap .cap-acts { display: flex; flex: 0 0 100%; justify-content: flex-end; gap: 6px; }
+body.select-mode .tile .cap .cap-acts { display: none; }
+body.touch .tile .cap .edit-tile .lbl { display: none; }
+body.touch .tile .cap button { min-width: 44px; min-height: 44px; padding: 0; }
+body.touch .tile .cap .del { opacity: 1; }

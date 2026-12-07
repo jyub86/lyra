@@ -12,6 +12,7 @@ import { ROLE_KO, logoutUrl, accountBadge, logoutQuestion } from "/shared/accoun
 // 앱 안 확인창·알림·입력창·토스트 — 브라우저 기본 confirm/alert/prompt는 쓰지 않는다(tests/dialog.test.js가 지킨다).
 // 크롬·엣지는 기본 대화상자를 띄우면 ▶ 발표로 연 발표 창의 전체 화면을 꺼 버린다(예배 중 프로젝터에 창틀이 나온다).
 import { ui, isDialogOpen } from "/shared/dialog.js";
+import { peerLabel, groupByPerson, personTitle, peopleBySlide } from "/shared/presence-view.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -360,50 +361,50 @@ function syncPresence(force = false) {
   sentPresence = m;
   try { presenceWs.send(m); } catch {}
 }
-// 이메일은 @ 앞만, 봇은 🤖, 설치판(로그인 없음)은 기기 이름.
-function peerLabel(who, device) {
-  if (who && typeof who === "string") {
-    if (/^tab:|^cli$|^mcp$|^http$/.test(who)) return device || "";
-    return who.replace(/^bot:/, "🤖 ").replace(/ \(.*\)$/, "").split("@")[0];
-  }
-  return device || "다른 화면";
-}
+// 이름 글자(peerLabel)와 사람마다 묶기(groupByPerson)는 client/shared/presence-view.js — 서버는 창마다 한 줄을 보낸다.
 function onPresence(list) {
   peers = (Array.isArray(list) ? list : []).filter((p) => p.tab !== CLIENT_ID);
   updatePeerMarkers();
 }
 // 리스트·타일 썸네일에 이름표, 상단바에 같은 예배를 보는 사람, 캔버스 위에 "편집 중" 안내.
+// **사람마다 한 번** — 서버 목록은 창(탭)마다 한 줄이라, 한 사람이 기기·탭 셋을 열면 같은 이름이 세 번 나왔다.
+// 창 수는 풍선 도움말·읽기 이름에만("jyub86 · 창 3개").
 function updatePeerMarkers() {
   const here = peers.filter((p) => p.service_id && p.service_id === state.serviceId);
+  const people = groupByPerson(here);
   const box = $("presence");
   if (box) {
     box.replaceChildren();
-    box.hidden = !here.length;
-    for (const p of here.slice(0, 4)) {
-      const chip = elx("span", "peer-chip" + (p.editing ? " editing" : ""), peerLabel(p.who, p.device));
-      const i = slides().findIndex((s) => s.id === p.slide_id);
-      chip.title = `${peerLabel(p.who, p.device)} — ${p.editing ? "편집 중" : "보는 중"}${i >= 0 ? ` (${i + 1}번 슬라이드)` : ""}`;
+    box.hidden = !people.length;
+    for (const g of people.slice(0, 4)) {
+      const chip = elx("span", "peer-chip" + (g.editing ? " editing" : ""), g.label);
+      const nums = g.slide_ids.map((id) => slides().findIndex((s) => s.id === id)).filter((i) => i >= 0).map((i) => `${i + 1}번`);
+      const t = `${personTitle(g)} — ${g.editing ? "편집 중" : "보는 중"}${nums.length ? ` (${nums.join(", ")} 슬라이드)` : ""}`;
+      chip.title = t;
+      chip.setAttribute("aria-label", t);
       box.appendChild(chip);
     }
-    if (here.length > 4) box.appendChild(elx("span", "peer-chip more", `+${here.length - 4}`));
-    const elsewhere = peers.length - here.length;
-    box.title = `이 예배를 함께 보는 사람 ${here.length}명${elsewhere > 0 ? ` · 다른 예배 ${elsewhere}명` : ""}`;
+    if (people.length > 4) box.appendChild(elx("span", "peer-chip more", `+${people.length - 4}`));
+    const elsewhere = groupByPerson(peers.filter((p) => !(p.service_id && p.service_id === state.serviceId))).length;
+    box.title = `이 예배를 함께 보는 사람 ${people.length}명${elsewhere > 0 ? ` · 다른 예배 ${elsewhere}명` : ""}`;
   }
   for (const n of document.querySelectorAll(".peer-mark")) n.remove();
-  const bySlide = new Map();
-  for (const p of here) if (p.slide_id) { if (!bySlide.has(p.slide_id)) bySlide.set(p.slide_id, []); bySlide.get(p.slide_id).push(p); }
-  for (const [id, ps] of bySlide) {
-    const editing = ps.filter((p) => p.editing);
-    const text = (editing.length ? "✎ " : "") + ps.map((p) => peerLabel(p.who, p.device)).join(", ");
+  for (const [id, ps] of peopleBySlide(here)) {
+    const editing = ps.some((g) => g.editing);
+    const text = (editing ? "✎ " : "") + ps.map((g) => g.label).join(", ");
+    const title = ps.map((g) => `${personTitle(g)}${g.editing ? " — 편집 중" : ""}`).join(", ");
     for (const n of document.querySelectorAll(`.slide-row[data-id="${id}"] .thumb, .tile[data-id="${id}"] .thumb`)) {
-      n.appendChild(elx("span", "peer-mark" + (editing.length ? " editing" : ""), text));
+      const mark = elx("span", "peer-mark" + (editing ? " editing" : ""), text);
+      mark.title = title;
+      mark.setAttribute("aria-label", title);
+      n.appendChild(mark);
     }
   }
   const note = $("peer-note");
   if (note) {
-    const ed = here.filter((p) => p.editing && p.slide_id && p.slide_id === state.selected && !state.editingTemplate);
+    const ed = groupByPerson(here.filter((p) => p.editing && p.slide_id && p.slide_id === state.selected && !state.editingTemplate));
     note.hidden = !ed.length;
-    note.textContent = ed.length ? `✎ ${ed.map((p) => peerLabel(p.who, p.device)).join(", ")} 님이 이 슬라이드를 고치는 중입니다 — 같은 곳을 고치면 나중에 저장한 쪽이 거절될 수 있어요` : "";
+    note.textContent = ed.length ? `✎ ${ed.map((g) => g.label).join(", ")} 님이 이 슬라이드를 고치는 중입니다 — 같은 곳을 고치면 나중에 저장한 쪽이 거절될 수 있어요` : "";
   }
 }
 setInterval(() => syncPresence(), 1500);
@@ -661,11 +662,27 @@ function syncTopbarHeight() {
   const bar = document.querySelector(".topbar");
   if (bar) document.documentElement.style.setProperty("--topbar-h", `${Math.max(0, Math.round(bar.getBoundingClientRect().bottom))}px`);
 }
-// 순서 목록 사용법(?) — 긴 안내문을 늘 펼쳐 두지 않고 눌렀을 때만 목록 위에 보인다(글은 그대로 .list-hint)
+// 순서 목록 사용법(?) — 긴 안내문을 늘 펼쳐 두지 않고 눌렀을 때만 **순서 머리 바로 아래 풍선**으로 띄운다.
+// 예전엔 목록 맨 위(#slide-list 안)에 펼쳤는데, 목록을 내려 둔 채(휴대폰은 "순서" 탭을 열면 고른 장으로 스크롤한다)
+// 누르면 안내문이 스크롤 위쪽 화면 밖에 열려 "눌러도 아무 반응이 없다"(2026-12-07 오너 보고). 머리는 sticky라 풍선은 늘 보인다.
+// 닫기: ? 다시 · 바깥 누르기 · Esc.
+function setListHelp(on) {
+  const b = $("list-help"), hint = $("list-hint");
+  if (!b || !hint) return;
+  hint.hidden = !on;
+  b.setAttribute("aria-expanded", String(on));
+}
 function wireListHelp() {
-  const b = $("list-help"), col = document.querySelector(".col.order");
-  if (!b || !col) return;
-  b.onclick = (e) => { e.stopPropagation(); const on = !col.classList.contains("help-open"); col.classList.toggle("help-open", on); b.setAttribute("aria-expanded", String(on)); };
+  const b = $("list-help");
+  if (!b || !$("list-hint")) return;
+  b.onclick = (e) => { e.stopPropagation(); setListHelp($("list-hint").hidden); };
+  document.addEventListener("pointerdown", (e) => {
+    if ($("list-hint").hidden || e.target.closest?.("#list-help, #list-hint")) return;
+    setListHelp(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("list-hint").hidden) { setListHelp(false); b.focus(); }
+  });
 }
 function wireResponsive() {
   // 터치 기기면 순서 바꾸기 ▲▼를 띄운다(HTML5 드래그는 터치에서 동작하지 않음).
@@ -1061,6 +1078,9 @@ function initThemeSelect() {
 function render() {
   $("edit-view").hidden = state.mode !== "list";
   $("tiles-view").hidden = state.mode !== "tiles";
+  // 휴대폰: 타일 보기에선 아래 탭(순서·편집·속성)을 감춘다 — 탭은 리스트 보기의 화면을 고르는 것이라 타일에선 눌러도 아무 일이 없었다.
+  // 나가는 길은 상단바 [리스트|타일]. CSS가 휴대폰 폭에서만 이 표시를 본다.
+  document.body.classList.toggle("mode-tiles", state.mode === "tiles");
   $("view-list").classList.toggle("active", state.mode === "list");
   $("view-tiles").classList.toggle("active", state.mode === "tiles");
   $("order-count").textContent = state.service ? `${slides().length}장` : "";
@@ -1090,7 +1110,7 @@ function renderList() {
   const root = $("slide-list");
   root.innerHTML = "";
   if (!state.service) { root.innerHTML = '<p class="muted" style="padding:12px">예배 순서가 없습니다. “+ 새 예배”로 시작하세요.</p>'; return; }
-  { const hint = elx("p", "list-hint muted", listHint()); hint.id = "list-hint"; root.appendChild(hint); }
+  $("list-hint").textContent = listHint();   // 글은 (?) 풍선(wireListHelp)에 — 목록 안에 두면 스크롤 위로 사라진다
   const pid = presentingSlideId();
   const sound = slidesWithSound();
   slides().forEach((s, i) => {
@@ -2687,6 +2707,7 @@ function cancelTemplateEdit() {
 function editSlideFromTile(id) {
   setSingleSelection(id);
   state.mode = "list";
+  if (document.body.dataset.pane) setPane("canvas");   // 휴대폰: "편집" = 그 장의 편집 화면으로(예전엔 순서·속성 중 있던 화면에 남았다)
   render();
   document.querySelector(`.slide-row[data-id="${id}"]`)?.scrollIntoView({ block: "center" });
 }
@@ -2702,7 +2723,7 @@ function renderTiles() {
     tile.draggable = true;
     tile.dataset.id = s.id;
     const cap = elx("div", "cap");
-    cap.innerHTML = `<span class="pick">${sel ? "☑" : "☐"}</span><span class="num">${i + 1}</span><span class="badge">${slideKind(s)}</span>${sound.has(s.id) ? '<span class="sound-mark" title="사운드 트랙 재생 구간">♪</span>' : ""}<span class="label">${slideLabel(s)}</span><button class="edit-tile" title="이 슬라이드 편집 화면으로 이동" aria-label="편집">${ico("pencil")}<span class="lbl">편집</span></button><button class="hide${s.hidden ? " on" : ""}" title="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}" aria-label="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}">${ico(s.hidden ? "eye-off" : "eye")}</button><button class="del danger" title="이 슬라이드 지우기(확인 후)" aria-label="이 슬라이드 지우기(확인 후)">${ico("x")}</button>`;
+    cap.innerHTML = `<span class="pick">${sel ? "☑" : "☐"}</span><span class="num">${i + 1}</span><span class="badge">${slideKind(s)}</span>${sound.has(s.id) ? '<span class="sound-mark" title="사운드 트랙 재생 구간">♪</span>' : ""}<span class="label">${slideLabel(s)}</span><span class="cap-acts"><button class="edit-tile" title="이 슬라이드 편집 화면으로 이동" aria-label="편집">${ico("pencil")}<span class="lbl">편집</span></button><button class="hide${s.hidden ? " on" : ""}" title="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}" aria-label="${s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기"}">${ico(s.hidden ? "eye-off" : "eye")}</button><button class="del danger" title="이 슬라이드 지우기(확인 후)" aria-label="이 슬라이드 지우기(확인 후)">${ico("x")}</button></span>`;
     cap.querySelector(".edit-tile").onclick = (e) => { e.stopPropagation(); editSlideFromTile(s.id); };
     cap.querySelector(".hide").onclick = (e) => { e.stopPropagation(); toggleHidden(s.id); };
     cap.querySelector(".del").onclick = (e) => { e.stopPropagation(); confirmRemove(s.id); };
@@ -5381,7 +5402,12 @@ function init() {
   $("dup-service").onclick = duplicateService;
   $("del-service").onclick = deleteService;
   $("view-list").onclick = () => { state.mode = "list"; render(); };
-  $("view-tiles").onclick = () => { state.mode = "tiles"; render(); };
+  $("view-tiles").onclick = () => {
+    state.mode = "tiles";
+    // 휴대폰에서 "속성" 화면(서랍이 화면 전체)을 연 채 타일로 가면 서랍이 타일을 덮는데, 닫을 아래 탭은 감춰진다 → 순서 화면으로 둔다
+    if (document.body.dataset.pane === "props") setPane("list");
+    render();
+  };
   // 슬라이드 추가 모달(＋추가 → 종류)
   $("add-type").onchange = renderAddFields;
   $("add-slide-btn").onclick = () => addSlide("end");

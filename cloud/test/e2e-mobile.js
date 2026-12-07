@@ -15,6 +15,8 @@
 //   · ☑ 선택(여러 장 고르기): 탭 = 고르기/빼기 · 같은 장 두 번 탭은 발표로 안 감 · 아래 단추줄(숨기기·다시 보이기·삭제(확인)·전체·완료)
 //     · 완료하면 고른 장이 남아 속성(배경)이 그 장들에만 간다 · 타일 보기에서도 · 데스크톱에는 ☑ 선택 단추가 없다
 //   · ⚙예배의 긴 "다른 기기 접속" 주소가 메뉴 안에서 줄바꿈된다(가로 스크롤 없음) · 색 견본 테두리(어두운 색도 보이게)
+// v4.41: (?) 사용법 풍선(목록을 내려 둔 채로도 보인다 · 다시 탭/바깥/Esc로 닫힘) · 휴대폰 리스트 썸네일 45%↑ · 타일 머리 한 줄 · 휴대폰 타일 보기엔 아래 탭 없음 ·
+//        접속자 표시는 사람마다 한 번(같은 사람 창 셋 → 이름표 하나, 풍선 도움말에 "창 3개")
 // v4.34: 아이패드 속성 서랍이 상단바 아래에서 시작한다(열린 동안 ＋추가·⚙예배·⚙속성·▶발표가 맨 위) · ✕ 닫기 · ⚙ 속성 다시 탭 · 바깥 탭으로 닫힌다
 // 를 휴대폰(390·360) · 아이패드(세로 820 · 가로 1180) · 데스크톱에서 본다. 사파리(WebKit)는 이 시험에 없다 — PR에 Playwright WebKit 결과를 붙인다.
 // 배포판에는 절대 돌리지 않는다 — 주소가 localhost가 아니면 바로 멈춘다.
@@ -151,6 +153,77 @@ try {
     const badge = await P.ev(`(() => { const b = document.getElementById('presenting-now'); const r = b.getBoundingClientRect(); return { hidden: b.hidden, text: b.textContent, inView: r.width > 0 && r.left >= 0 && r.right <= innerWidth + 0.5 }; })()`);
     check("상단바 '발표중' 표시가 화면 안에 보인다", !badge.hidden && badge.inView && /3\/42/.test(badge.text), JSON.stringify(badge));
     await P.shot(join(SP, `${tag}-list.png`));
+
+    // ── v4.41 (2026-12-07 오너 보고) ──
+    // (?) 순서 목록 사용법: 목록을 내려 둔 채 눌러도 풍선이 순서 머리 바로 아래 화면 안에 뜬다(예전엔 목록 맨 위 — 스크롤 밖에 열려 "반응 없음")
+    const helpState = () => P.ev(`(() => { const h = document.getElementById('list-hint'), b = h.getBoundingClientRect(); const top = b.width ? document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) : null;
+      return { open: !h.hidden, l: Math.round(b.left), r: Math.round(b.right), t: Math.round(b.top), bt: Math.round(b.bottom), vw: innerWidth, vh: innerHeight, onTop: !!top && h.contains(top), text: h.textContent.length,
+        aria: document.getElementById('list-help').getAttribute('aria-expanded'), docW: document.documentElement.scrollWidth - innerWidth }; })()`);
+    await P.ev(`document.querySelector('.col.order').scrollTop = 900`);
+    await P.press("#list-help");
+    const h1 = await helpState();
+    check("(?) 탭 → 목록을 내려 둔 채로도 안내 풍선이 화면 안·맨 위에 보인다", h1.open && h1.onTop && h1.text > 10 && h1.l >= 0 && h1.r <= h1.vw && h1.t >= 0 && h1.bt <= h1.vh && h1.docW <= 0 && h1.aria === "true", JSON.stringify(h1));
+    await P.shot(join(SP, `${tag}-help.png`));
+    await P.press("#list-help");
+    check("(?) 다시 탭 → 닫힌다", !(await helpState()).open);
+    await P.press("#list-help");
+    await P.press(".col.order .col-head > span");   // 순서 머리의 "순서" 글자 = 바깥(누를 것이 없는 자리)
+    check("(?) 풍선 바깥을 누르면 닫힌다", !(await helpState()).open);
+    await P.press("#list-help");
+    await P.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    check("(?) Esc → 닫히고 포커스가 (?)로", await P.ev(`document.getElementById('list-hint').hidden && document.activeElement?.id === 'list-help'`));
+    await P.ev(`document.querySelector('.col.order').scrollTop = 0`);
+
+    // 휴대폰 리스트: 썸네일이 줄의 큰 몫(예전 52px = 15%) · ▲▼◉✕ 44px · 옆으로 안 넘친다
+    if (d.phone) {
+      const th = await P.ev(`(() => { const row = document.querySelector('.slide-row'), t = row.querySelector('.thumb').getBoundingClientRect(), r = row.getBoundingClientRect();
+        const btns = [...row.querySelectorAll('.row-acts button')].map((b) => b.getBoundingClientRect()).map((b) => Math.min(Math.round(b.width), Math.round(b.height)));
+        return { ratio: +(t.width / r.width).toFixed(2), w: Math.round(t.width), minBtn: Math.min(...btns), label: getComputedStyle(row.querySelector('.label')).display !== 'none', docW: document.documentElement.scrollWidth - innerWidth }; })()`);
+      check("휴대폰 리스트 썸네일이 줄 너비의 45% 이상 · 단추 44px · 제목 보임 · 가로 넘침 없음", th.ratio >= 0.45 && th.minBtn >= 44 && th.label && th.docW <= 0, JSON.stringify(th));
+    }
+
+    // 접속자 표시: 같은 사람이 창 셋을 열어도 한 번만(창 수는 풍선 도움말·읽기 이름에만)
+    {
+      const outline = await api("get_service_outline", { service_id: S });
+      const sid = outline.slides.map((x) => x.id);
+      const wsBase = BASE.replace(/^http/, "ws") + "/ws";
+      const fake = [["admin@example.org", "e2eA1", sid[1], "iPhone"], ["admin@example.org", "e2eA2", sid[1], "iPad"], ["admin@example.org", "e2eA3", sid[1], "Mac"], ["editor@example.org", "e2eB1", sid[3], "Windows PC"]]
+        .map(([who, tab, slide, device]) => { const w = new WebSocket(wsBase, { headers: { "x-lyra-dev-user": who } }); w.onopen = () => w.send(JSON.stringify({ type: "presence", tab, service_id: S, slide_id: slide, editing: false, device })); return w; });
+      await sleep(1500);
+      const pr = await P.ev(`(() => { const marks = [...document.querySelectorAll('.slide-row[data-id=${JSON.stringify(sid[1])}] .peer-mark')].map((m) => ({ text: m.textContent, title: m.title, aria: m.getAttribute('aria-label') }));
+        const box = document.getElementById('presence'); const shown = box && getComputedStyle(box).display !== 'none' && !box.hidden;
+        const chips = [...document.querySelectorAll('#presence .peer-chip')].map((c) => ({ text: c.textContent, aria: c.getAttribute('aria-label') }));
+        return { marks, shown, chips }; })()`);
+      fake.forEach((w) => w.close());
+      check("같은 사람 창 셋 → 슬라이드 이름표에 한 번(풍선·읽기 이름에 '창 3개')", pr.marks.length === 1 && pr.marks[0].text === "admin" && /admin · 창 3개/.test(pr.marks[0].title) && /창 3개/.test(pr.marks[0].aria), JSON.stringify(pr.marks));
+      if (pr.shown) check("상단바 접속자도 사람마다 한 번(admin 1 · editor 1)", pr.chips.filter((c) => c.text === "admin").length === 1 && pr.chips.length === 2 && pr.chips.some((c) => /admin · 창 3개/.test(c.aria)), JSON.stringify(pr.chips));
+      await sleep(500);
+    }
+
+    // 타일 보기: 머리가 한 줄(종류 글자가 세 줄로 접히지 않는다) · 손가락 기기 단추 44px·✕ 보임 · 휴대폰은 아래 탭을 감춘다
+    await P.press("#view-tiles"); await sleep(400);
+    const tv = await P.ev(`(() => { const caps = [...document.querySelectorAll('.tile .cap')].slice(0, 6);
+      const lines = (e) => e && getComputedStyle(e).display !== 'none' ? Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight === 'normal' ? 16 : getComputedStyle(e).lineHeight)) : 0;
+      const badgeMax = Math.max(0, ...caps.map((c) => { const b = c.querySelector('.badge'); return b && getComputedStyle(b).display !== 'none' ? Math.round(b.getBoundingClientRect().height) : 0; }));
+      const labelMax = Math.max(...caps.map((c) => Math.round(c.querySelector('.label').getBoundingClientRect().height)));
+      const labelMinW = Math.min(...caps.map((c) => Math.round(c.querySelector('.label').getBoundingClientRect().width)));
+      const tile = document.querySelector('.tile').getBoundingClientRect();
+      const btns = [...document.querySelector('.tile .cap').querySelectorAll('button')].map((b) => { const r = b.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), in: r.left >= tile.left - 0.5 && r.right <= tile.right + 0.5, op: getComputedStyle(b).opacity }; });
+      const tabs = getComputedStyle(document.getElementById('mobile-tabs')).display, tvb = document.getElementById('tiles-view').getBoundingClientRect();
+      return { badgeMax, labelMax, labelMinW, btns, tabs, tvBottom: Math.round(tvb.bottom), vh: innerHeight, docW: document.documentElement.scrollWidth - innerWidth }; })()`);
+    check("타일 머리: 종류·제목이 한 줄(22px 이하) · 제목 자리 60px 이상 · 가로 넘침 없음", tv.badgeMax <= 22 && tv.labelMax <= 22 && tv.labelMinW >= 60 && tv.docW <= 0, JSON.stringify({ b: tv.badgeMax, l: tv.labelMax, w: tv.labelMinW, docW: tv.docW }));
+    if (d.touch) check("손가락 기기 타일 단추(편집·숨기기·✕) 44px · 타일 안 · ✕ 보임", tv.btns.length === 3 && tv.btns.every((b) => b.w >= 44 && b.h >= 44 && b.in) && tv.btns[2].op === "1", JSON.stringify(tv.btns));
+    if (d.phone) {
+      check("휴대폰 타일 보기: 아래 탭(순서·편집·속성) 감춤 · 타일이 화면 끝까지", tv.tabs === "none" && tv.tvBottom >= tv.vh - 1, JSON.stringify({ tabs: tv.tabs, bottom: tv.tvBottom, vh: tv.vh }));
+      const before = await P.ev(`document.querySelector('.tile.primary')?.dataset.id`);
+      await P.press(".tile", 4);
+      const after = await P.ev(`({ id: document.querySelector('.tile.primary')?.dataset.id, want: document.querySelectorAll('.tile')[4].dataset.id, tiles: !document.getElementById('tiles-view').hidden })`);
+      check("타일 탭 → 그 장을 고른다(예전처럼 타일 보기에 머문다)", after.id === after.want && after.id !== before && after.tiles, JSON.stringify(after));
+      await P.press(".tile", 2);   // 다음 시험(▶ 다음 → 4장)은 3번째 장에서 시작한다
+    }
+    await P.shot(join(SP, `${tag}-tiles.png`));
+    await P.press("#view-list"); await sleep(300);
+    if (d.phone) check("리스트로 돌아오면 아래 탭이 다시 보인다", await P.ev(`getComputedStyle(document.getElementById('mobile-tabs')).display === 'grid'`));
 
     if (d.phone) await P.press('#mobile-tabs button[data-pane="canvas"]');
     await P.press("#next-slide");

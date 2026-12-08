@@ -43,15 +43,27 @@ const jsonRes = json;
 async function authenticate(request, env) {
   const dev = devIdentity(request, env);
   if (dev) {
-    // 개발용 우회에서만: 시험이 만료를 흉내 낸다(x-lyra-dev-exp = 초).
-    const e = Number(request.headers.get("x-lyra-dev-exp"));
-    return { identity: dev, exp: Number.isFinite(e) && e > 0 ? e : null };
+    // 개발용 우회에서만(localhost + LYRA_DEV_AUTH_BYPASS): 시험이 로그인 끝나는 때를 흉내 낸다 — 머리 x-lyra-dev-exp 또는
+    // 쿠키 lyra-dev-exp(= 초, 브라우저 시험이 document.cookie로 둔다). 배포된 Worker에서는 devIdentity가 null이라 닿지 않는다.
+    const e = Number(request.headers.get("x-lyra-dev-exp") || devCookie(request, "lyra-dev-exp"));
+    return { identity: dev, exp: Number.isFinite(e) && e > 0 ? e : null, dev: true };
   }
   const { identity, claims } = await verifyAccessJwt(request.headers.get("cf-access-jwt-assertion"), {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     auds: env.ACCESS_AUD,
   });
   return { identity, exp: typeof claims?.exp === "number" ? claims.exp : null };
+}
+
+function devCookie(request, name) {
+  const m = (request.headers.get("cookie") || "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+// 개발용 우회에서 흉내 낸 로그인이 끝났으면 Access처럼 로그인 화면(다른 출처)으로 보낸다 — 편집기 fetch는 따라가다 실패하고
+// (CORS) 소켓 다시 붙기도 실패한다(진짜 Access가 만료된 쿠키에 하는 일). 시험 전용 — 배포에서는 dev가 늘 거짓이다.
+function devExpired(dev, exp) {
+  return dev && exp && Date.now() / 1000 > exp;
 }
 
 // /ws는 브라우저가 늘 Origin을 붙인다 — 이 앱의 주소가 아니면 거절한다(다른 사이트가 로그인한 편집자의 쿠키로 소켓을 열어
@@ -324,12 +336,16 @@ export default {
     if (p === "/ws" && !wsOriginOk(request, url)) return json({ error: "다른 사이트에서 연 연결은 받지 않습니다", code: "FORBIDDEN" }, 403);
     if (p.startsWith("/api/") && !apiSameSite(request, url)) return json({ error: "다른 사이트에서 보낸 요청은 받지 않습니다", code: "FORBIDDEN" }, 403);
 
-    let identity, authExp = null;
+    let identity, authExp = null, dev = false;
     try {
-      ({ identity, exp: authExp } = await authenticate(request, env));
+      ({ identity, exp: authExp, dev = false } = await authenticate(request, env));
     } catch (e) {
       const status = e instanceof AccessError ? e.status : 500;
       return json({ error: e.message, code: status === 401 ? "UNAUTHENTICATED" : "FORBIDDEN" }, status);
+    }
+
+    if (devExpired(dev, authExp)) {
+      return new Response(null, { status: 302, headers: { location: "https://dev-access.invalid/cdn-cgi/access/login", "cache-control": "no-store" } });
     }
 
     if (p.startsWith("/uploads/")) return serveMedia(request, env, p.slice("/uploads/".length));
@@ -346,6 +362,10 @@ export default {
       return forward(request, env, identity, { "x-lyra-migrate": "1" });
     }
 
-    return forward(request, env, identity, p === "/ws" && authExp ? { "x-lyra-auth-exp": String(authExp) } : {});
+    // 로그인 끝나는 때(Access 토큰 exp — 로그인할 때 정해지고 새로 고쳐도 늘지 않는다):
+    //   /ws  → 소켓이 기억한다(지나면 소켓 넘기기 = AUTH_EXPIRED)
+    //   /api → 사람이면 whoami가 auth_expires_at으로 알려 준다(편집기가 끝나기 전에 미리 알린다). 서비스 토큰은 expires_on(등록 만료) 그대로.
+    const sendExp = authExp && (p === "/ws" || (p.startsWith("/api/") && identity?.kind === "user"));
+    return forward(request, env, identity, sendExp ? { "x-lyra-auth-exp": String(authExp) } : {});
   },
 };

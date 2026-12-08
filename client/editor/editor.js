@@ -1,5 +1,5 @@
 // 편집 UI 컨트롤러. 예배(순서) > 슬라이드 평면 구조. 모든 동작은 Tool 호출.
-import { callTool as rawCallTool, loadServiceTheme, uploadFile, BUILTIN_THEMES, CLIENT_ID, onConflict, wsUrl, runtimeInfo, isCloud } from "/shared/api.js";
+import { callTool as rawCallTool, loadServiceTheme, uploadFile, BUILTIN_THEMES, CLIENT_ID, onConflict, onAuthLost, wsUrl, runtimeInfo, isCloud } from "/shared/api.js";
 import { createHistory } from "./history.js";
 import { renderSlideWithLayers, renderElements } from "/shared/layer-renderer.js";
 // core/lib/element-match.js 를 그대로 받는다(서버가 이 경로로 내려준다) — 서식 복사와
@@ -9,6 +9,7 @@ import { matchKeys, keyLabel, patchElements, copyStyleElements } from "/shared/e
 import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
 // 계정 메뉴(클라우드) — 로그아웃 주소·확인 문장(순수 함수, 시험 tests/account.test.js)
 import { ROLE_KO, logoutUrl, accountBadge, logoutQuestion } from "/shared/account.js";
+import { loginDeadline, loginStage, bannerStage, loginText, isAuthLost, RELOGIN_HINT } from "/shared/login-expiry.js";
 // 앱 안 확인창·알림·입력창·토스트 — 브라우저 기본 confirm/alert/prompt는 쓰지 않는다(tests/dialog.test.js가 지킨다).
 // 크롬·엣지는 기본 대화상자를 띄우면 ▶ 발표로 연 발표 창의 전체 화면을 꺼 버린다(예배 중 프로젝터에 창틀이 나온다).
 import { ui, isDialogOpen } from "/shared/dialog.js";
@@ -882,6 +883,8 @@ async function openSessionPicker() {
     toast(`이제 이 기기는 “${row.name}” 세션을 넘깁니다(📺 발표로 보내기 · 두 번 탭)`);
   } else if (choice.act === "more") {
     await sessionMore(row);
+  } else if (choice.act === "relogin") {
+    relogin();
   }
 }
 
@@ -895,6 +898,9 @@ function openedNow(sid, created = false) {
 function buildSessionSheet(done) {
   const list = elx("div", "ps-list");
   const reviewer = !canDrive();
+  // 로그인이 곧(6시간 안) 끝나거나 끝났으면 맨 위에 한 줄 — 발표를 시작·이어받는 바로 그때 보이게(닫은 띠와 상관없이).
+  const lw = loginWarningBox(() => done({ act: "relogin" }));
+  const head = lw ? [lw] : [];
   for (const row of presentSessions) {
     const item = elx("div", "ps-row" + (row.session === present.session ? " current" : "") + (row.live ? " live" : ""));
     const main = elx("div", "ps-main");
@@ -938,12 +944,12 @@ function buildSessionSheet(done) {
     item.append(main, acts);
     list.append(item);
   }
-  if (reviewer) return [list];
+  if (reviewer) return [...head, list];
   // ＋ 새 세션 — id를 여기서 정해 링크 주소에 싣는다(발표 창이 그 id로 만든다 — 서버에 먼저 묻지 않아야 진짜 링크로 열 수 있다).
   const box = elx("div", "ps-new");
   if (presentSessions.length >= 8) {
     box.append(elx("p", "ps-sub", "발표 세션은 8개까지 열 수 있습니다 — 쓰지 않는 세션을 ⋯ → 끝내기로 닫으세요."));
-    return [list, box];
+    return [...head, list, box];
   }
   const sid = (crypto.randomUUID?.() || `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 36);
   const taken = new Set(presentSessions.map((x) => x.name));
@@ -961,7 +967,7 @@ function buildSessionSheet(done) {
   go.onclick = () => { sync(); openedNow(sid, true); setTimeout(() => done({ act: "opened", sid, name: nameOf(), created: true }), 0); };
   lab.append(inp);
   box.append(lab, go);
-  return [list, box];
+  return [...head, list, box];
 }
 
 async function sessionMore(row) {
@@ -3387,19 +3393,25 @@ function failWsCalls(ws) {
 // AUTH_EXPIRED = 소켓을 연 로그인(Access)이 만료됐다 → 이 소켓으로는 더 보내지 않고 HTTP로(HTTP는 Access를 다시 거친다).
 async function sendPresent(name, args) {
   const viaWs = wsTool(name, args);
+  let wsExpired = false;
   if (viaWs) {
     try { return await viaWs; }
     catch (e) {
-      if (e.code === "AUTH_EXPIRED") wsToolNames = new Set();
+      if (e.code === "AUTH_EXPIRED") { wsToolNames = new Set(); wsExpired = true; }
       else if (e.code !== "WS_FALLBACK") throw e;
     }
   }
-  return callTool(name, args);
+  try { return await callTool(name, args); }
+  catch (e) {
+    // 소켓이 "로그인 만료"라 했고 HTTP도 닿지 않았다(Access가 로그인 화면으로 돌림) = 로그인이 끝났다 — 조용히 실패하지 않고 띠로 알린다.
+    if (wsExpired && (e.code === "NETWORK" || e.code === "AUTH_LOST")) { e.code = "AUTH_LOST"; loginLost(e); }
+    throw e;
+  }
 }
 // 서버가 보고 거절한 오류인가(4xx · 소켓의 거절 답) — 연결 실패(fetch가 던짐 · 소켓 응답 없음)와 가른다.
 function serverRefused(e) {
   if (typeof e?.status === "number") return e.status >= 400 && e.status < 500;
-  return typeof e?.code === "string" && !["WS_FALLBACK", "AUTH_EXPIRED", "ERROR"].includes(e.code);
+  return typeof e?.code === "string" && !["WS_FALLBACK", "AUTH_EXPIRED", "AUTH_LOST", "NETWORK", "ERROR"].includes(e.code);
 }
 // 휴대폰 잠금을 풀거나 노트북이 깨어나면, 죽은 소켓이 한동안 "열림"으로 남는다(iOS 사파리 · 잠든 노트북) —
 // 그 소켓으로 넘기면 WS_CALL_MS(1.5초)를 기다린 뒤에야 HTTP로 간다. 숨어 있던 시간이 RESUME_RECONNECT_MS를 넘었으면
@@ -3445,6 +3457,7 @@ async function presentIndex(i) {
     // 연결 실패(오프라인 · 서버 꺼짐)는 취소하지 않는다 — 그때는 발표 창이 넘긴 자리에 있는 편이 맞다.
     if (posted && serverRefused(e)) { try { presentBc.postMessage({ type: "goto-cancel", origin: CLIENT_ID, nonce }); } catch {} }
     if (e.code === "NOT_FOUND") { sessionGone(present.session); msg("add-msg", "그 발표 세션은 끝났습니다 — 기본 세션을 따라갑니다. 다시 보내 주세요.", true); return; }
+    if (login.stage === "expired") { msg("add-msg", "로그인이 끝나 넘기지 못했습니다 — 위쪽 [다시 로그인]을 누르세요.", true); return; }
     msg("add-msg", e.message, true);
   }
 }
@@ -5430,7 +5443,106 @@ function showAccount(w) {
   if (bot) $("account-note").textContent = "서비스 토큰으로 접속했습니다 — 이 화면에서는 로그아웃할 것이 없습니다.";
   $("account-menu").hidden = false;
   wireMenu("account-btn", "menu-account");
-  $("logout-btn").onclick = logout;
+  $("logout-btn").onclick = () => logout();
+  watchLogin(w);
+}
+// "다시 로그인" = 로그아웃 확인(같은 브라우저 발표 창·저장 안 된 변경을 먼저 묻는다) → Access 로그아웃 → 로그인 화면(이메일 코드) → 새 24시간.
+const relogin = () => logout({ relogin: true });
+
+// ===== 로그인 끝나는 때 미리 알리기 (클라우드 · 사람만) =====
+// whoami.auth_expires_in(Worker가 확인한 Access 토큰 exp)로 끝나는 때를 안다. 끝나기 6시간 전부터 위쪽 띠(✕로 닫으면 1시간 전에 한 번 더),
+// 끝났으면 닫을 수 없는 띠. 규칙·문장 = client/shared/login-expiry.js. 요청은 단계가 바뀔 때 whoami 한 번뿐(다른 탭에서 다시 로그인했으면
+// 쿠키가 새것이라 끝나는 때가 뒤로 간다 → 띠를 걷는다) — 넘기기마다 더 보내는 것은 없다. 발표 화면(출력)에는 아무것도 그리지 않는다.
+const login = { deadline: null, stage: "none", dismissed: "none", checkedStage: "none", timer: null };
+function watchLogin(w) {
+  if (!w || w.kind !== "user") return;
+  login.deadline = loginDeadline(w);
+  if (login.deadline == null) return;
+  login.dismissed = loadLoginDismissed(login.deadline);
+  onAuthLost((e) => { if (isAuthLost(e, login.deadline)) loginLost(e); });
+  if (!login.timer) {
+    login.timer = setInterval(updateLogin, 30000);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") updateLogin(); });
+  }
+  updateLogin();
+}
+function updateLogin() {
+  if (login.deadline == null) return;
+  const stage = loginStage(login.deadline);
+  if (stage !== "none" && stage !== login.checkedStage) {
+    login.checkedStage = stage;
+    recheckLogin();   // 단계가 바뀔 때 한 번 — 다른 탭에서 다시 로그인했는지
+  }
+  login.stage = stage;
+  renderLoginBanner();
+}
+async function recheckLogin() {
+  try {
+    const w = await rawCallTool("whoami");
+    const d = loginDeadline(w);
+    if (d && d > login.deadline + 60000) {
+      login.deadline = d; login.dismissed = "none"; login.checkedStage = "none";
+      updateLogin();
+    }
+  } catch { /* 끝났으면 여기서 실패한다 — 띠가 이미 그걸 말한다 */ }
+}
+// 넘기기·저장이 로그인 때문에 실패했다 — 같은 띠를 (닫았어도) 다시 보이고 잠깐 흔든다. 창을 띄우지 않는다(겹겹이 쌓이지 않게).
+function loginLost() {
+  login.stage = "expired";
+  if (login.deadline == null || login.deadline > Date.now()) login.deadline = Date.now();
+  login.checkedStage = "expired";
+  renderLoginBanner(true);
+}
+// ✕로 닫은 단계는 이 기기에 기억한다(같은 로그인 동안만 — 끝나는 때가 바뀌면 = 다시 로그인했으면 잊는다). 새로 고칠 때마다 다시 뜨지 않게.
+const LOGIN_DISMISS_KEY = "lyra.loginNotice";
+function loadLoginDismissed(deadline) {
+  try {
+    const v = JSON.parse(localStorage.getItem(LOGIN_DISMISS_KEY) || "null");
+    return v && Math.abs(v.deadline - deadline) < 120000 && ["soon", "last"].includes(v.stage) ? v.stage : "none";
+  } catch { return "none"; }
+}
+function saveLoginDismissed() {
+  try { localStorage.setItem(LOGIN_DISMISS_KEY, JSON.stringify({ deadline: login.deadline, stage: login.dismissed })); } catch {}
+}
+function loginWarningBox(onRelogin) {
+  if (login.deadline == null) return null;
+  const stage = login.stage === "expired" ? "expired" : loginStage(login.deadline);
+  if (stage === "none") return null;
+  const box = elx("div", "login-warn" + (stage === "expired" ? " expired" : ""));
+  box.setAttribute("role", "note");
+  const txt = elx("div", "login-warn-text");
+  txt.append(elx("strong", null, loginText(stage, login.deadline)), elx("span", "login-warn-hint", RELOGIN_HINT));
+  const b = elx("button", "ld-btn login-relogin", "다시 로그인");
+  b.type = "button";
+  b.onclick = onRelogin;
+  box.append(txt, b);
+  return box;
+}
+function renderLoginBanner(flash = false) {
+  let bar = $("login-banner");
+  const show = bannerStage(login.stage, login.dismissed);
+  if (show === "none") { if (bar) bar.hidden = true; document.body.classList.remove("login-banner-on"); return; }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "login-banner";
+    bar.className = "login-banner";
+    bar.setAttribute("role", "alert");
+    document.body.appendChild(bar);
+  }
+  const box = loginWarningBox(relogin);
+  if (!box) return;
+  const kids = [...box.childNodes];
+  if (show !== "expired") {
+    const x = elx("button", "login-x", "✕");
+    x.type = "button"; x.title = "닫기"; x.setAttribute("aria-label", "로그인 안내 닫기");
+    x.onclick = () => { login.dismissed = show; saveLoginDismissed(); renderLoginBanner(); };
+    kids.push(x);
+  }
+  bar.className = "login-banner" + (show === "expired" ? " expired" : "");
+  bar.replaceChildren(...kids);
+  bar.hidden = false;
+  document.body.classList.add("login-banner-on");
+  if (flash) { bar.classList.remove("flash"); void bar.offsetWidth; bar.classList.add("flash"); }
 }
 
 // 서버로 가는 중인 내 저장(queueWrite)이 끝날 때까지 기다린다. 남은 수를 돌려준다(0 = 다 닿았다).
@@ -5455,7 +5567,7 @@ function presentersHere(ms = 300) {
   });
 }
 let loggingOut = false;
-async function logout() {
+async function logout({ relogin = false } = {}) {
   if (loggingOut) return;
   loggingOut = true;
   closeMenus();
@@ -5468,8 +5580,8 @@ async function logout() {
     if (myWrites > 0) toast("저장하는 중…");
     const [unsaved, presenterHere] = await Promise.all([settleWrites(8000), presentersHere()]);
     // ③ 사라지거나 끊기는 것이 있으면 알리고 묻는다(없어도 한 번은 묻는다 — 휴대폰에서 잘못 누르기 쉽다).
-    const q = logoutQuestion({ unsaved, template: !!state.editingTemplate, presenterHere, presentLive: present.live });
-    if (!(await ui.confirm({ title: q.title, message: q.message, confirmText: "로그아웃", danger: q.warn }))) return;
+    const q = logoutQuestion({ unsaved, template: !!state.editingTemplate, presenterHere, presentLive: present.live, relogin });
+    if (!(await ui.confirm({ title: q.title, message: q.message, confirmText: relogin ? "다시 로그인" : "로그아웃", danger: q.warn }))) return;
     location.assign(logoutUrl(location.origin, account?.access_team));
   } finally {
     loggingOut = false;

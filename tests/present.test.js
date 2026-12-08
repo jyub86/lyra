@@ -374,7 +374,7 @@ describe("넘기기 빠르게(2026-12-07)", () => {
     const rec = ed.slice(ed.indexOf("function reconnectPresentWs"), ed.indexOf("\n}\n", ed.indexOf("function reconnectPresentWs")));
     expect(rec).toMatch(/wsToolNames = new Set\(\)/);
     expect(ed).toMatch(/whoKnown = !!w && !w\.failed/);
-    expect(ed).toMatch(/e\.code === "AUTH_EXPIRED"\) wsToolNames = new Set\(\)/);
+    expect(ed).toMatch(/e\.code === "AUTH_EXPIRED"\) \{ wsToolNames = new Set\(\);/);
     const api = readFileSync(new URL("../client/shared/api.js", import.meta.url), "utf8");
     expect(api).toMatch(/catch\(\(\) => \(\{ local: true, failed: true \}\)\)/);
     const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
@@ -409,7 +409,7 @@ describe("넘기기 빠르게(2026-12-07)", () => {
     expect(ed).toMatch(/const canDriveKnown = \(\) => whoKnown && \(state\.cloud \? \["automation", "editor", "admin"\]\.includes\(state\.role\)/);
     const send = ed.slice(ed.indexOf("async function sendPresent"), ed.indexOf("\n}\n", ed.indexOf("async function sendPresent")));
     expect(send).toMatch(/e\.code !== "WS_FALLBACK"\) throw e/);   // 거절(FORBIDDEN 등)은 HTTP로 다시 보내지 않는다
-    expect(send).toMatch(/return callTool\(name, args\)/);         // 같은 인자(같은 nonce)로
+    expect(send).toMatch(/return (await )?callTool\(name, args\)/);         // 같은 인자(같은 nonce)로
     expect(ed).toMatch(/wsToolNames\.has\(name\)/);               // 서버가 hello로 알려 준 연결에서만
   });
 

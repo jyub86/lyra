@@ -135,7 +135,7 @@ export class Church extends DurableObject {
   // Registry 호출 문맥 — 런타임 전역 대신 이 객체의 것을 명시적으로 넘긴다.
   //   publicOrigin = 요청이 들어온 주소(https://<호스트>) — 셸(curl)에 줄 주소를 절대 주소로 만든다.
   //   identity     = Worker가 확인한 원래 신원({kind, id}) — 내려받기 링크가 나중에 같은 신원으로 DO에 다시 묻는다.
-  ctx_(actor, origin, { publicOrigin = null, identity = null } = {}) {
+  ctx_(actor, origin, { publicOrigin = null, identity = null, authExp = null } = {}) {
     const secret = this.env.LYRA_UPLOAD_SECRET;
     return makeCtx({
       db: this.db, storage: this.storage, events: this.events, present: this.presentStore, local: false, readonly: this.readonly, actor, origin,
@@ -148,6 +148,8 @@ export class Church extends DurableObject {
         // Access 팀 주소(https://<팀>.cloudflareaccess.com) — 편집기 로그아웃이 팀 도메인의 로그인 쿠키까지 지우는 데 쓴다(whoami).
         // 비밀값이 아니다: 로그인할 때 브라우저가 이 주소를 거쳐 오고, Access 토큰의 iss에도 들어 있다.
         accessTeam: teamOrigin(this.env.ACCESS_TEAM_DOMAIN) || null,
+        // 이 요청을 연 Access 로그인이 끝나는 때(초) — 사람의 /api 요청에만 Worker가 붙인다(whoami.auth_expires_at).
+        authExp,
       },
     });
   }
@@ -255,7 +257,8 @@ export class Church extends DurableObject {
       let mark = null;
       const res = await handleToolRoute(request, url, () => {
         mark = { r: this.db.stats.rowsRead, w: this.db.stats.rowsWritten };
-        return this.ctx_(actor, origin, { publicOrigin: url.origin, identity });
+        const exp = Number(request.headers.get("x-lyra-auth-exp"));
+        return this.ctx_(actor, origin, { publicOrigin: url.origin, identity, authExp: Number.isFinite(exp) && exp > 0 ? exp : null });
       });
       if (res && mark) {
         res.headers.set("x-lyra-rows-read", String(this.db.stats.rowsRead - mark.r));

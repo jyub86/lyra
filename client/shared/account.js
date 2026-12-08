@@ -35,6 +35,7 @@ export function accountBadge(w) {
 //   template      = 템플릿 디자인을 고치는 중(저장 전 초안 — 이 탭에만 있다)
 //   presenterHere = 이 브라우저에 열린 발표 화면 수(로그아웃은 이 브라우저 전체의 로그인 쿠키를 지운다 → 그 창도 서버와 끊긴다)
 //   presentLive   = 어딘가에 발표 화면이 켜져 있다(서버가 알려 준 "발표중")
+//   relogin       = "다시 로그인"으로 왔다(로그인 끝나기 전 안내 띠 · 세션 고르기 창) — 문장만 다르다
 // 돌려줌: { text, warn } — warn이면 무언가 사라지거나 끊긴다(확인창 문장도 "그래도"로 묻는다).
 export function logoutQuestion(s = {}) {
   const warns = [];
@@ -44,8 +45,12 @@ export function logoutQuestion(s = {}) {
     warns.push("⚠️ 이 브라우저에 발표 화면이 열려 있습니다. 로그아웃하면 그 창의 로그인도 함께 풀립니다 — 이미 띄운 슬라이드는 계속 넘길 수 있지만 " +
       "고친 내용·휴대폰 리모컨·아직 안 받은 영상은 더 이상 오지 않고, 새로 고치면 로그인 화면이 됩니다. 예배가 끝난 뒤 로그아웃하세요.");
   }
-  const title = warns.length ? "그래도 로그아웃할까요?" : "로그아웃할까요?";
-  const body = ["이 브라우저의 Lyra 로그인이 끝나고 로그인 화면으로 갑니다. 다시 들어오려면 이메일로 받은 코드를 넣습니다."];
+  // relogin = 로그인이 곧 끝나서(또는 끝나서) "다시 로그인"을 눌렀다 — 하는 일은 로그아웃과 같고(이 경로가 새 24시간을 받는 유일한 길) 말만 다르다.
+  const title = s.relogin ? (warns.length ? "그래도 지금 다시 로그인할까요?" : "다시 로그인할까요?")
+    : (warns.length ? "그래도 로그아웃할까요?" : "로그아웃할까요?");
+  const body = [s.relogin
+    ? "지금 로그인을 끝내고 로그인 화면으로 갑니다. 이메일로 받은 코드를 넣으면 그때부터 24시간 동안 쓸 수 있습니다."
+    : "이 브라우저의 Lyra 로그인이 끝나고 로그인 화면으로 갑니다. 다시 들어오려면 이메일로 받은 코드를 넣습니다."];
   if (!s.presenterHere && s.presentLive) body.push("다른 기기에서 켜 둔 발표 화면은 그대로 이어집니다.");
   if (warns.length) body.push("", ...warns);
   // title·message = 앱 안 확인창(client/shared/dialog.js), text = 한 덩어리(예전 모양 — 시험·기록용)

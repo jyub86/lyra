@@ -24,6 +24,8 @@ const PORT = Number(process.env.E2E_PORT || 8796);
 let BASE = argv.base || `http://127.0.0.1:${PORT}`;
 const pw = await import(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const work = mkdtempSync(join(tmpdir(), "lyra-e2e-fade-"));
+// 스테이징처럼 Access 뒤에 있으면 서비스 토큰 머리를 JSON으로(값은 찍지 않는다): E2E_HEADERS='{"cf-access-client-id":…}'
+const EXTRA = process.env.E2E_HEADERS ? JSON.parse(process.env.E2E_HEADERS) : {};
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok }); console.log(`${ok ? "✅" : "❌"} ${name}${detail ? ` — ${detail}` : ""}`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -97,7 +99,7 @@ const media = {
 
 let server = null;
 async function api(tool, args = {}) {
-  const res = await fetch(`${BASE}/api/tools/${tool}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
+  const res = await fetch(`${BASE}/api/tools/${tool}`, { method: "POST", headers: { "content-type": "application/json", ...EXTRA }, body: JSON.stringify(args) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`${tool} ${res.status} ${JSON.stringify(body)}`);
   return body;
@@ -159,7 +161,8 @@ const HOOK = () => {
 
 async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
   const browser = await browserType.launch(browserType.name() === "chromium" ? { executablePath: process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", args: ["--autoplay-policy=no-user-gesture-required"] } : {});
-  const ctx = await browser.newContext({ viewport, ...ctxOpts });
+  const ctx = await browser.newContext({ viewport, ...ctxOpts, extraHTTPHeaders: EXTRA,
+    ...(argv.video ? { recordVideo: { dir: argv.video, size: viewport } } : {}) });
   const page = await ctx.newPage();
   let slowUrl = null;
   // 늦은 영상: 응답을 1.2초 늦춘다(교회 와이파이에서 처음 보는 큰 영상).
@@ -273,6 +276,7 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
   }
   await page.evaluate((sid) => fetch("/api/tools/set_service_transition", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ service_id: sid, transition: "fade" }) }), sid);
   check(`${label} · 페이지 오류 없음`, !errors.length, errors.join(" | "));
+  await ctx.close();
   await browser.close();
   return strips;
 }
@@ -310,7 +314,7 @@ try {
     if (devices.length > 1) {
       // 기기마다 따로 띄운 프로세스에서(WebKit을 한 프로세스에서 두 번 띄우면 두 번째 스크린샷이 멈추곤 했다 — 시험 도구 문제)
       const child = Bun.spawn(["bun", "run", fileURLToPath(import.meta.url), `--base=${BASE}`, `--sid=${sid}`, `--device=${label}`,
-        ...(argv.strip ? [`--strip=${argv.strip}`] : [])], { stdout: "pipe", stderr: "inherit", env: process.env });
+        ...(argv.strip ? [`--strip=${argv.strip}`] : []), ...(argv.video ? [`--video=${argv.video}`] : [])], { stdout: "pipe", stderr: "inherit", env: process.env });
       const out = await new Response(child.stdout).text();
       await child.exited;
       for (const line of out.split("\n")) {

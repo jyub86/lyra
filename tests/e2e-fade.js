@@ -38,6 +38,8 @@ const media = {
   v1: ff(["-f", "lavfi", "-i", "color=c=0x7a3fa0:s=1280x720:r=30:d=4", "-vf", box("0xffd000"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v1.mp4")),
   v2: ff(["-f", "lavfi", "-i", "color=c=0x2f9a8a:s=1280x720:r=30:d=4", "-vf", box("0xe04040"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v2.mp4")),
   v3: ff(["-f", "lavfi", "-i", "color=c=0xc06090:s=1280x720:r=30:d=4", "-vf", box("0x40e0a0"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v3-slow.mp4")),
+  v4: ff(["-f", "lavfi", "-i", "color=c=0x9a7a20:s=1280x720:r=30:d=4", "-vf", box("0x20a0e0"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v4-slow.mp4")),
+  v5: ff(["-f", "lavfi", "-i", "color=c=0x406020:s=1280x720:r=30:d=4", "-vf", box("0xe0a0e0"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v5-never.mp4")),
 };
 
 let server = null;
@@ -57,10 +59,13 @@ async function startServer() {
 
 const GREEN = "#00b140", BLUE = "#0047bb";
 const T = (text) => [{ type: "text", x: 0.1, y: 0.62, w: 0.8, h: 0.25, text, size: 7, color: "#ffffff", align: "center", weight: 800 }];
+// 위쪽 글씨 — 다음 장(아래쪽 글씨)의 배경이 늦을 때 "이전 장의 글씨가 남아 겹쳐 보이는지"를 픽셀로 보려고 자리를 나눈다.
+const TOP = (text) => [{ type: "text", x: 0.1, y: 0.08, w: 0.8, h: 0.25, text, size: 7, color: "#ffffff", align: "center", weight: 800 }];
+const TOP_BAND = { y0: 0.08, y1: 0.33, x0: 0.15, x1: 0.85 };
 async function build() {
   const up = async (path, name) => (await api("upload_media", { filename: name, data_base64: readFileSync(path).toString("base64") })).url;
   const u = { imgA: await up(media.imgA, "a.png"), imgB: await up(media.imgB, "b.png"), v1: await up(media.v1, "v1.mp4"),
-    v2: await up(media.v2, "v2.mp4"), v3: await up(media.v3, "v3-slow.mp4") };
+    v2: await up(media.v2, "v2.mp4"), v3: await up(media.v3, "v3-slow.mp4"), v4: await up(media.v4, "v4-slow.mp4"), v5: await up(media.v5, "v5-never.mp4") };
   const svc = await api("create_service", { title: "페이드 시험(합성)", date: "2026-12-13", worship_part: "1부" });
   const sid = svc.service_id || svc.id;
   const vid = (url) => ({ type: "video", url, loop: true, muted: true });
@@ -81,8 +86,17 @@ async function build() {
     ["chroma-6", { type: "color", value: GREEN }, "단색 열넷"],
     ["blue-3", { type: "color", value: BLUE }, "단색 열다섯"],
     ["chroma-7", { type: "color", value: GREEN }, "단색 열여섯"],
+    // 늦거나 끝내 안 오는 배경 영상(리뷰 2026-12-08): 이전 장(위쪽 글씨)의 배경이 남고 그 글씨는 사라져야 한다
+    ["top-1", { type: "color", value: GREEN }, "윗 글씨 하나", TOP],          // 16
+    ["slow-2", vid(u.v4), "늦은 영상 아래"],                                    // 17 첫 장면 2.5초 늦음
+    ["slow-2b", vid(u.v4), "같은 늦은 영상"],                                   // 18 아직 늦는 중에 같은 영상으로
+    ["top-2", { type: "color", value: GREEN }, "윗 글씨 둘", TOP],             // 19
+    ["v404", vid("/uploads/01ZZZZZZZZZZZZZZZZZZZZZZZZ.mp4"), "없는 영상"],     // 20 404
+    ["top-3", { type: "color", value: GREEN }, "윗 글씨 셋", TOP],             // 21
+    ["never", vid(u.v5), "응답 없는 영상"],                                     // 22 응답이 오지 않는다
+    ["top-4", { type: "color", value: GREEN }, "윗 글씨 넷", TOP],             // 23
   ];
-  for (const [, background, text] of plan) await api("add_slide", { service_id: sid, background, elements: T(text) });
+  for (const [, background, text, at] of plan) await api("add_slide", { service_id: sid, background, elements: (at || T)(text) });
   await api("set_service_transition", { service_id: sid, transition: "fade" });
   return { sid, plan: plan.map((p) => p[0]) };
 }
@@ -107,11 +121,25 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
   const ctx = await browser.newContext({ viewport, ...ctxOpts, extraHTTPHeaders: EXTRA,
     ...(argv.video ? { recordVideo: { dir: argv.video, size: viewport } } : {}) });
   const page = await ctx.newPage();
+  // 늦은 영상: 올린 파일 주소(/uploads/<ULID>.mp4 · 클라우드 <sha256>.mp4 — 원래 파일 이름은 주소에 없다)로 고른다.
+  // (예전엔 "v3-slow"라는 이름으로 찾아서 아무것도 늦추지 않았다 — 리뷰 2026-12-08)
+  const svcNow = await api("get_service", { service_id: sid });
+  const urlAt = (i) => svcNow.slides[i]?.background?.url || "";
+  const URL_V3 = urlAt(9), URL_V4 = urlAt(17), URL_NEVER = urlAt(22);
   let slowUrl = null;
-  // 늦은 영상: 응답을 1.2초 늦춘다(교회 와이파이에서 처음 보는 큰 영상).
-  await page.route(/v3-slow|\/uploads\/.*\.mp4/, async (route) => {
-    if (slowUrl && route.request().url().includes(slowUrl)) await sleep(1200);
-    route.continue();
+  const held = [];
+  await page.route(/\/uploads\/.*\.mp4/, async (route) => {
+    const u = route.request().url();
+    if (URL_NEVER && u.includes(URL_NEVER)) { held.push(route); return; }        // 응답하지 않는다
+    if (URL_V4 && u.includes(URL_V4)) await sleep(2500);                           // 처음 보는 큰 영상(2.5초)
+    else if (slowUrl && u.includes(slowUrl)) await sleep(1200);
+    route.continue().catch(() => {});
+  });
+  // 만든 <video>를 모두 기억한다 — 떼어 낸 채 재생 중인 것이 남는지 · 같은 영상이 이어질 때 새로 만들지 않는지
+  await page.addInitScript(() => {
+    const orig = Document.prototype.createElement;
+    window.__vids = [];
+    Document.prototype.createElement = function (t, o) { const e = orig.call(this, t, o); if (String(t).toLowerCase() === "video") window.__vids.push(e); return e; };
   });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
@@ -164,15 +192,20 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
       `${got ? "" : "전환을 못 잡음 · "}두 장보다 어두운 픽셀 ${(darker * 100).toFixed(2)}% · 섞임 밖 ${(worst * 100).toFixed(2)}% · 밝기 ${meanLum(A)}→[${lums.join(",")}]→${meanLum(B)}`);
     strips.push({ name, frames: [A, ...frames, B] });
   }
-  // ② 실제 시간
-  async function realtime(name, ms = 1200) {
+  // ② 실제 시간. prevBg = 새 장의 배경이 늦는 동안 이전 장의 배경색이 남고(그 위 이전 글씨는 사라진다) 새 글씨만 얹힌다 —
+  //   그 자리(이전 글씨가 있던 곳)는 두 끝 장의 섞임이 아니라 이전 배경색이어도 된다.
+  async function realtime(name, ms = 1200, prevBg = null) {
     const A = await rest();
     await page.keyboard.press("ArrowRight");
     const frames = [], t0 = Date.now();
     while (Date.now() - t0 < ms) frames.push(await shot());
     const B = await rest();
-    const worst = Math.max(0, ...frames.map((f) => outOfMix(f, A, B)));
-    const darker = Math.max(0, ...frames.map((f) => darkerThanBoth(f, A, B)));
+    // 이전 글씨가 이전 배경색으로 사라지는 중(A ↔ 이전 배경) · 새 글씨가 이전 배경 위로 떠오르는 중(이전 배경 ↔ B)도 섞임이다.
+    const between = (v, a, b) => v >= Math.min(a, b) - 24 && v <= Math.max(a, b) + 24;
+    const okPx = prevBg && ((f, i) => [0, 1, 2].every((k) => between(f.px[i + k], A.px[i + k], prevBg[k]))
+      || [0, 1, 2].every((k) => between(f.px[i + k], prevBg[k], B.px[i + k])));
+    const worst = Math.max(0, ...frames.map((f) => outOfMix(f, A, B, 14, okPx)));
+    const darker = Math.max(0, ...frames.map((f) => darkerThanBoth(f, A, B, 14, okPx)));
     check(`${label} · ${name} · 실제 시간 ${frames.length}장이 두 장의 섞임뿐`, darker < 0.001 && worst < 0.003,
       `두 장보다 어두운 픽셀 ${(darker * 100).toFixed(2)}% · 섞임 밖 ${(worst * 100).toFixed(2)}% · 밝기 ${meanLum(A)}→[${frames.map(meanLum).join(",")}]→${meanLum(B)}`);
   }
@@ -187,8 +220,8 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
   await frozen("배경 영상 → 다른 영상");
   await frozen("배경 영상 → 크로마 단색");
   // 8 → 9 첫 장면이 늦은 영상(실제 시간 — 영상이 뜨기 전까지도 검정이 없어야)
-  slowUrl = "v3-slow";
-  await realtime("첫 장면이 1.2초 늦은 배경 영상", 2200);
+  slowUrl = URL_V3;
+  await realtime("첫 장면이 1.2초 늦은 배경 영상(이전 배경이 남고 이전 글씨는 사라짐)", 2200, [0x00, 0xb1, 0x40]);
   slowUrl = null;
   await realtime("늦은 영상 → 크로마 단색");
   // ③ 연타: 10 → 15까지 전환 중에 계속 넘긴다
@@ -217,7 +250,83 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
     const dark = Math.max(...frames.map((f) => darkShare(f))) - base;
     check(`${label} · 밀기(slide) 전환 — 검은 픽셀 없음`, dark < 0.002, `프레임 ${frames.length} · 최대 ${(dark * 100).toFixed(2)}%`);
   }
-  await page.evaluate((sid) => fetch("/api/tools/set_service_transition", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ service_id: sid, transition: "fade" }) }), sid);
+  const setTransition = (t) => page.evaluate(([sid, t]) => fetch("/api/tools/set_service_transition", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ service_id: sid, transition: t }) }), [sid, t]).then(() => sleep(600));
+  await setTransition("fade");
+
+  // ⑤ 늦거나 끝내 안 오는 배경 영상(리뷰 2026-12-08) — 실제 시간으로 찍는다.
+  //   · 검은 픽셀이 늘지 않는다(영상이 장면을 낼 때까지 · 오류면 계속 이전 장의 배경)
+  //   · 전환 시간(+150ms)이 지나면 이전 장의 글씨(위쪽)가 남지 않는다 — 그 자리는 이전 장의 배경색(초록)뿐
+  const bandOff = (f) => {
+    let n = 0, off = 0;
+    for (let y = Math.floor(f.h * TOP_BAND.y0); y < f.h * TOP_BAND.y1; y += 2) for (let x = Math.floor(f.w * TOP_BAND.x0); x < f.w * TOP_BAND.x1; x += 2) {
+      const i = (y * f.w + x) * 3; n++;
+      if (Math.abs(f.px[i] - 0x00) > 24 || Math.abs(f.px[i + 1] - 0xb1) > 24 || Math.abs(f.px[i + 2] - 0x40) > 24) off++;
+    }
+    return off / n;
+  };
+  const goto = async (i) => {
+    await api("present_goto", { service_id: sid, page_index: i });
+    await page.waitForFunction((i) => document.querySelector("#deck > .slide-layers:last-child")?.textContent.includes(i), [null, "윗 글씨 하나", null, "윗 글씨 둘", null, "윗 글씨 셋", null, "윗 글씨 넷"][i - 16] || "", { timeout: 8000 }).catch(() => {});
+  };
+  async function pendingCase(name, key, ms, { bandUntil = ms, then = null } = {}) {
+    const A = await rest();
+    const base = darkShare(A);
+    const t0 = Date.now(), frames = [];
+    await page.keyboard.press(key);
+    let thenDone = !then;
+    while (Date.now() - t0 < ms) {
+      if (!thenDone && Date.now() - t0 >= then.at) { await then.fn(); thenDone = true; }
+      frames.push({ t: Date.now() - t0, f: await shot() });
+    }
+    if (process.env.E2E_DEBUG) console.log("  DOM", await page.evaluate(() => [...document.getElementById("deck").children].map((n) => `${n.className}[${n.textContent.slice(0, 12)}] op=${n.style.opacity} els=${n.querySelector?.(":scope > .layer-elements")?.style.opacity ?? "-"}`).join(" | ")));
+    const dark = Math.max(...frames.map(({ f }) => darkShare(f))) - base;
+    // 새 영상이 첫 장면을 못 내면 makeStageDecoded가 400ms까지 기다린 뒤 전환(360ms)을 시작한다 → 1초부터 본다.
+    const late = frames.filter(({ t }) => t >= 1000 && t <= bandUntil);
+    const band = late.length ? Math.max(...late.map(({ f }) => bandOff(f))) : (bandUntil ? 1 : 0);
+    check(`${label} · ${name} — ${frames.length}프레임 검은 픽셀 없음 · 전환 뒤 이전 장의 글씨가 남지 않음(이전 배경만)`, dark < 0.002 && band < 0.01,
+      `검은 픽셀 최대 ${(dark * 100).toFixed(2)}% · 이전 글씨 자리의 다른 색 ${(band * 100).toFixed(2)}%(${late.length}프레임) · 밝기 [${frames.filter((_, k) => k % 3 === 0).map(({ f }) => meanLum(f)).join(",")}]`);
+  }
+  await goto(16);
+  // 16 → 17(첫 장면 2.5초 늦음) → 0.9초 뒤 18(같은 영상, 아직 늦는 중)
+  await pendingCase("첫 장면이 2.5초 늦은 영상 → 늦는 중에 같은 영상으로 넘김", "ArrowRight", 3800,
+    { bandUntil: 2300, then: { at: 900, fn: () => page.keyboard.press("ArrowRight") } });
+  {
+    // WebKit은 영상을 범위 요청 여러 번으로 받는다 — 시험의 늦추기(2.5초)가 요청마다 걸려 재생이 더 늦게 시작한다 → 8초까지 기다려 본다.
+    let v;
+    for (let i = 0; i < 16; i++) {
+      await sleep(500);
+      v = await page.evaluate((u) => {
+      const mine = window.__vids.filter((x) => (x.currentSrc || x.src || "").includes(u) && !x.dataset.prebuffer);
+      const live = [...document.querySelectorAll("#deck video")].filter((x) => (x.currentSrc || x.src || "").includes(u));
+      return { made: mine.length, live: live.length, t: live[0]?.currentTime || 0, paused: live[0]?.paused };
+      }, URL_V4);
+      if (v.t > 0.3) break;
+    }
+    check(`${label} · 늦는 중에 같은 배경 영상이 이어지면 <video> 하나 — 새로 만들지 않고 되감기지 않음`, v.made === 1 && v.live === 1 && v.t > 0.3 && !v.paused, JSON.stringify(v));
+  }
+  await page.keyboard.press("ArrowRight"); await sleep(800);   // 18 → 19
+  await pendingCase("없는 배경 영상(404) — 페이드", "ArrowRight", 2600);                   // 19 → 20
+  await pendingCase("404 장 → 단색", "ArrowRight", 1200, { bandUntil: 0 });             // 20 → 21
+  await pendingCase("응답이 오지 않는 배경 영상 — 페이드", "ArrowRight", 2600);            // 21 → 22
+  await pendingCase("응답 없는 장 → 단색", "ArrowRight", 1200, { bandUntil: 0 });        // 22 → 23
+  await setTransition("slide");
+  await pendingCase("응답이 오지 않는 배경 영상 — 밀기(slide)", "ArrowLeft", 2600);        // 23 → 22
+  await page.keyboard.press("ArrowLeft"); await sleep(900);                              // 22 → 21
+  await pendingCase("없는 배경 영상(404) — 밀기(slide)", "ArrowLeft", 2600);               // 21 → 20
+  await setTransition("fade");
+
+  // ⑥ 떼어 낸 채 재생 중인 영상이 남지 않는다(버린 스테이지의 영상을 놓는다 — 리뷰 2026-12-08): 영상 장 사이를 빠르게 40번 오간다
+  {
+    await api("present_goto", { service_id: sid, page_index: 6 });
+    await sleep(800);
+    for (let k = 0; k < 40; k++) { await page.keyboard.press(k % 4 < 2 ? "ArrowRight" : "ArrowLeft"); await sleep(45); }
+    await sleep(1500);
+    const v = await page.evaluate(() => ({ made: window.__vids.length,
+      stray: window.__vids.filter((x) => !x.isConnected && !x.paused && x.getAttribute("src")).length,
+      inDeck: document.querySelectorAll("#deck video").length }));
+    check(`${label} · 영상 장 사이를 40번 오간 뒤 떼어 낸 채 재생 중인 영상 0개`, v.stray === 0 && v.inDeck <= 2, JSON.stringify(v));
+  }
+  for (const r of held) await r.abort().catch(() => {});
   check(`${label} · 페이지 오류 없음`, !errors.length, errors.join(" | "));
   await ctx.close();
   await browser.close();

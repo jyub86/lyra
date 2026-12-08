@@ -30,10 +30,12 @@ export function decodePng(buf) {
   return { w, h, px: out };
 }
 // 프레임의 픽셀이 두 끝 장 사이인가(채널마다). 넘는 픽셀 비율을 돌려준다. 성긴 표본(2px마다)으로 충분하다.
-export function outOfMix(f, A, B, tol = 14) {
+// allow(f, i) = 이 픽셀은 따로 허용(예: 늦는 배경 동안 남는 이전 배경색).
+export function outOfMix(f, A, B, tol = 14, allow = null) {
   let bad = 0, n = 0;
   for (let y = 1; y < f.h - 1; y += 2) for (let x = 1; x < f.w - 1; x += 2) {
     const i = (y * f.w + x) * 3; n++;
+    if (allow && allow(f, i)) continue;
     for (let k = 0; k < 3; k++) {
       const lo = Math.min(A.px[i + k], B.px[i + k]) - tol, hi = Math.max(A.px[i + k], B.px[i + k]) + tol;
       if (f.px[i + k] < lo || f.px[i + k] > hi) { bad++; break; }
@@ -42,11 +44,12 @@ export function outOfMix(f, A, B, tol = 14) {
   return bad / n;
 }
 // 두 끝 장 모두보다 어두운 픽셀 비율 — 크로마키에 새는 것(검정 쪽으로 꺼짐)은 이것이다.
-export function darkerThanBoth(f, A, B, tol = 14) {
+export function darkerThanBoth(f, A, B, tol = 14, allow = null) {
   let bad = 0, n = 0;
   const L = (p, i) => 0.2126 * p[i] + 0.7152 * p[i + 1] + 0.0722 * p[i + 2];
   for (let y = 1; y < f.h - 1; y += 2) for (let x = 1; x < f.w - 1; x += 2) {
     const i = (y * f.w + x) * 3; n++;
+    if (allow && allow(f, i)) continue;
     if (L(f.px, i) < Math.min(L(A.px, i), L(B.px, i)) - tol) bad++;
   }
   return bad / n;

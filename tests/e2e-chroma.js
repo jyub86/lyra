@@ -206,8 +206,8 @@ async function runDevice(browserType, label, viewport, screen, sid, sid2) {
     // 허용: 그 장 그대로(A·B 섞임) 또는 그 장의 바탕색(글씨가 아직 없는 순간 — 단색 장)
     // Playwright WebKit은 주소가 바뀌는 순간(첫 그림 전) 화면을 찍으면 아직 그리지 않은 면을 **완전한 검정(0,0,0)**으로 준다 — 페이지 색과 무관
     // (<html>에 색을 직접 칠해도, CSS 기본값을 다른 색으로 바꿔도 그 한 장은 0이었다 · 실제 사파리는 첫 그림까지 이전 화면을 둔다).
-    // 그래서 WebKit에서만 주소가 바뀐 직후의 "완전한 0" 한 장은 세지 않는다(예전 코드의 검정은 ~1초 동안 여러 장이라 그대로 걸린다).
-    const allZero = (f) => { for (let i = 0; i < f.px.length; i += 97) if (f.px[i]) return false; return true; };
+    // 그래서 WebKit에서만 주소가 바뀐 직후의 "(거의) 완전한 0" 한 장은 세지 않는다(예전 코드의 검정은 ~1초 동안 여러 장이라 그대로 걸린다).
+    const allZero = (f) => { let n = 0, lit = 0; for (let i = 0; i < f.px.length; i += 3 * 97) { n++; if (f.px[i] + f.px[i + 1] + f.px[i + 2] > 6) lit++; } return lit / n < 0.005; };
     let skipped = 0;
     if (!chromium) {
       const k = frames.findIndex(allZero);

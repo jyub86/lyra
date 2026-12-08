@@ -505,3 +505,25 @@ describe("크로마키 출력 — 시작 바탕 · 레터박스 · 겹침(2026-1
     expect(pres).toMatch(/requestFullscreen\?\.\(\)\?\.catch/);   // 거절이 처리 안 된 오류로 남지 않게
   });
 });
+
+describe("늦거나 안 오는 배경 · 정리 · 그리기 순번(리뷰 2026-12-08)", () => {
+  const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
+  const body = (name) => pres.slice(pres.indexOf(name), pres.indexOf("\n}\n", pres.indexOf(name)));
+  test("renderNow와 transitionTo가 같은 그리기 순번(drawSeq)을 쓴다 — 늦게 끝난 renderNow가 더 새 전환 위에 옛 장을 얹지 않게", () => {
+    expect(pres).not.toMatch(/\brenderSeq\b|\bnavSeq\b/);
+    expect(body("async function renderNow")).toMatch(/const my = \+\+drawSeq/);
+    expect(body("async function transitionTo")).toMatch(/const my = \+\+drawSeq/);
+  });
+  test("배경이 안 오면 시간 제한으로 검정을 드러내지 않는다 — 이전 배경을 남긴다 · 영상 층은 바로 꺼내 이어 쓴다", () => {
+    expect(pres).not.toMatch(/VIDEO_SETTLE_MS|whenBgSettled/);
+    expect(pres).toMatch(/function liftLiveBg/);
+    expect(body("async function transitionTo")).toMatch(/hideTextBelow\(incoming, DUR\)/);   // 이전 글씨는 같이 사라진다
+    expect(body("async function transitionTo")).toMatch(/if \(pending\) transition = "fade"/); // 빈 배경을 밀어 넣지 않는다
+  });
+  test("버리는 스테이지·배경 층의 영상을 놓는다(떼어 낸 채 재생하지 않게)", () => {
+    expect(body("function releaseMedia")).toMatch(/pause\(\)[\s\S]*removeAttribute\("src"\)[\s\S]*load\(\)/);
+    expect(body("function clearBelow")).toMatch(/discard\(n\)/);
+    expect(body("function dropLiveBg")).toMatch(/discard\(state\.bgLayer\)/);
+    expect(body("async function transitionTo")).toMatch(/releaseMedia\(incoming\)/);
+  });
+});

@@ -35,7 +35,7 @@
 >   아래 장은 전환이 실제로 끝난 뒤(`anim.finished`) 치운다. 밀기(slide)는 둘 다 불투명.
 > - **늦은·실패한 배경 = 이전 배경을 그대로 둔다(상한 없음)**: 배경 영상이 400ms 안에 첫 장면을 못 내면 그 영상 층을 새 스테이지 **바로 아래로** 들어 올리고(`liftLiveBg` — 새 스테이지는 투명)
 >   그 아래 이전 장의 배경이 첫 프레임까지 비친다(`liveSettled` → `clearUnder`). 404·응답 없음이면 영원히 이전 배경(검정 아님). 그림 배경은 `bg-pending` + `stageSettled`.
->   그동안 **이전 장의 글씨는 사라진다**(`hideTextBelow` — 새 글씨와 겹치지 않게). 대기 중인 장으로의 **밀기는 페이드로** 바꾼다(밀기는 바탕이 불투명해야 해서).
+>   그동안 **이전 장의 글씨는 사라진다**(`hideTextBelow` — 새 글씨와 겹치지 않게, 사라진 뒤엔 visibility hidden — 화면 읽기에도 안 잡히게). 대기 중인 장으로의 **밀기는 페이드로** 바꾼다(밀기는 바탕이 불투명해야 해서).
 >   같은 영상 장이 대기 중에 이어지면 `<video>`는 하나(다시 시작 없음). 버린 스테이지의 영상은 `releaseMedia`(pause · src 비움 · load())로 놓는다.
 >   `renderNow`·`transitionTo`는 같은 순번 `drawSeq` 하나로 늦은 그리기를 버린다.
 > - **시작 바탕**: `index.html` `<head>`의 인라인 스크립트(외부 파일은 WebKit이 먼저 한 번 칠해서 안 된다)가 `localStorage["lyra.presenter.backdrop.<세션>"]`({svc, color, bg})를

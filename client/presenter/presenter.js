@@ -368,8 +368,10 @@ function hideTextBelow(top, ms) {
     if (n === top) break;
     const els = n.querySelector?.(":scope > .layer-elements");
     if (!els) continue;
-    els.style.transition = ms ? `opacity ${ms}ms ease` : "none";
+    // 사라진 뒤에는 visibility도 hidden — 오래 남는 아래 장(새 배경 영상이 끝내 오지 않을 때)의 글씨가 화면 읽기·글자 선택에 잡히지 않게
+    els.style.transition = ms ? `opacity ${ms}ms ease, visibility 0s linear ${ms}ms` : "none";
     els.style.opacity = "0";
+    els.style.visibility = "hidden";
   }
 }
 

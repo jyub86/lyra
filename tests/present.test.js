@@ -518,6 +518,7 @@ describe("늦거나 안 오는 배경 · 정리 · 그리기 순번(리뷰 2026-
     expect(pres).not.toMatch(/VIDEO_SETTLE_MS|whenBgSettled/);
     expect(pres).toMatch(/function liftLiveBg/);
     expect(body("async function transitionTo")).toMatch(/hideTextBelow\(incoming, DUR\)/);   // 이전 글씨는 같이 사라진다
+    expect(body("function hideTextBelow")).toMatch(/visibility = "hidden"/);   // 오래 남는 아래 장의 글씨는 화면 읽기에도 잡히지 않게
     expect(body("async function transitionTo")).toMatch(/if \(pending\) transition = "fade"/); // 빈 배경을 밀어 넣지 않는다
   });
   test("버리는 스테이지·배경 층의 영상을 놓는다(떼어 낸 채 재생하지 않게)", () => {

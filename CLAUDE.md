@@ -42,7 +42,7 @@
 >   `serverRefused`는 NETWORK·AUTH_LOST를 거절로 보지 않는다(같은 브라우저 발표 창 직통을 취소하지 않는다).
 > - **발표 화면(출력)에는 아무것도 그리지 않는다**(크로마키 v4.42) — 창 모드에도 없음. 같은 노트북 발표 창은 편집기 띠·로그아웃 확인이 대신 알린다. 방송실 PC(서비스 토큰)는 해당 없음.
 > - 시험용 흉내: localhost + `LYRA_DEV_AUTH_BYPASS`에서만 머리 `x-lyra-dev-exp` 또는 쿠키 `lyra-dev-exp`(초) · 지나면 Worker가 Access처럼 다른 출처로 302(`dev-access.invalid`).
-> - 시험: `tests/login-expiry.test.js` 17(규칙·문장·whoami·Worker 라우팅·소스 가드), **`cloud/test/e2e-login-expiry.js` 52개**(스스로 wrangler dev 8798 · CDP 9348 · 데스크톱/아이패드 820/휴대폰 390 ·
+> - 시험: `tests/login-expiry.test.js` 19(규칙·문장·whoami·Worker 라우팅·서명한 시험 JWT → whoami = exp·소스 가드), **`cloud/test/e2e-login-expiry.js` 52개**(스스로 wrangler dev 8798 · CDP 9348 · 데스크톱/아이패드 820/휴대폰 390 ·
 >   7시간 없음 · 5시간 띠 · 44px · ✕ 기억 · 1시간 한 번 더 · 세션 고르기 · 다시 로그인 확인/주소 · 같은 브라우저 발표 창 경고 · 끝난 뒤 넘기기(데스크톱·휴대폰 리모컨) · 기본 대화상자 없음).
 
 > ⚠️ **v4.42 (크로마키 출력 — 검정·겹침 없는 발표 화면)** — 구현 기준(현행). 2026-12-08 오너 보고 "페이드 중간에 검은 화면이 나와 크로마키에 비친다" + 오너 결정(남은 검정 모두) + 리뷰 6가지

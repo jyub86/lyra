@@ -149,6 +149,54 @@ describe("Worker — 끝나는 때를 사람의 /api에만 · 개발용 흉내�
   });
 });
 
+describe("진짜 Access JWT(서명) → Worker → whoami.auth_expires_at = 토큰 exp", async () => {
+  // 스테이징에서는 사람 로그인(이메일 코드)을 하지 않는다(오너 결정) — 사람 쪽은 여기서 서명한 시험 JWT로, 운영 배포 뒤 스모크에서 실제 로그인으로 본다.
+  const { default: worker } = await import("../cloud/src/worker.js");
+  const { _resetAccessCache } = await import("../cloud/src/access.js");
+  const { reg } = await setup();
+  const TEAM = "https://example-team.cloudflareaccess.com", AUD = "test-aud";
+  const kp = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+  const jwk = { ...(await crypto.subtle.exportKey("jwk", kp.publicKey)), kid: "k1", alg: "RS256" };
+  const b64 = (x) => Buffer.from(typeof x === "string" ? x : JSON.stringify(x)).toString("base64url");
+  async function sign(claims) {
+    const head = `${b64({ alg: "RS256", kid: "k1", typ: "JWT" })}.${b64(claims)}`;
+    const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", kp.privateKey, new TextEncoder().encode(head));
+    return `${head}.${Buffer.from(sig).toString("base64url")}`;
+  }
+  const seen = [];
+  const env = { ACCESS_TEAM_DOMAIN: "example-team.cloudflareaccess.com", ACCESS_AUD: AUD,
+    CHURCH: { idFromName: () => "id", get: () => ({ fetch: async (req) => { seen.push(req); return new Response("{}", { headers: { "content-type": "application/json" } }); } }) } };
+  const realFetch = globalThis.fetch;
+  test("사람 토큰: DO로 가는 x-lyra-auth-exp = exp → whoami가 같은 시각 · 서비스 토큰: 안 실림", async () => {
+    _resetAccessCache();
+    globalThis.fetch = async (url) => (String(url) === `${TEAM}/cdn-cgi/access/certs` ? new Response(JSON.stringify({ keys: [jwk] })) : realFetch(url));
+    try {
+      const now = Math.floor(Date.now() / 1000), exp = now + 23 * 3600 + 17;
+      const person = await sign({ iss: TEAM, aud: [AUD], email: "Kim@Example.org", exp, iat: now - 3600 });
+      const bot = await sign({ iss: TEAM, aud: [AUD], common_name: "bot-client.access", sub: "", exp, iat: now });
+      seen.length = 0;
+      for (const t of [person, bot]) {
+        const r = await worker.fetch(new Request("https://lyra.example.org/api/tools/whoami", { method: "POST", headers: { "content-type": "application/json", "cf-access-jwt-assertion": t }, body: "{}" }), env, {});
+        expect(r.status).toBe(200);
+      }
+      expect(seen[0].headers.get("x-lyra-auth-exp")).toBe(String(exp));
+      expect(seen[1].headers.get("x-lyra-auth-exp")).toBeNull();
+      expect(seen[0].headers.get("cf-access-jwt-assertion")).toBeNull();   // 토큰 자체는 DO로 안 간다
+      // DO(church.js)는 그 머리를 ctx.cloud.authExp로 → whoami
+      const w = await reg.execute("whoami", {}, reg.makeCtx({ actor: { kind: "user", id: JSON.parse(seen[0].headers.get("x-lyra-actor")).id, role: "editor", via: "http" },
+        cloud: { authExp: Number(seen[0].headers.get("x-lyra-auth-exp")) } }));
+      expect(w.id).toBe("kim@example.org");
+      expect(w.auth_expires_at).toBe(new Date(exp * 1000).toISOString());
+      expect(w.auth_expires_in).toBeGreaterThan(23 * 3600);
+      expect(w.auth_expires_in).toBeLessThanOrEqual(24 * 3600);
+    } finally { globalThis.fetch = realFetch; _resetAccessCache(); }
+  });
+  test("church.js: /api의 x-lyra-auth-exp를 ctx.cloud.authExp로 넘긴다(소스)", () => {
+    const church = read("cloud/src/church.js");
+    expect(church).toMatch(/const exp = Number\(request\.headers\.get\("x-lyra-auth-exp"\)\);\s*return this\.ctx_\(actor, origin, \{ publicOrigin: url\.origin, identity, authExp:/);
+  });
+});
+
 describe("편집기 소스 가드", () => {
   const js = read("client/editor/editor.js");
   test("다시 로그인 = logout({ relogin: true }) — 같은 확인(발표 창·저장 기다리기)을 거친다", () => {

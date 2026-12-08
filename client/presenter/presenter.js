@@ -294,7 +294,8 @@ async function renderNow() {
   setBackdrop(slide);
   if (!pending) { clearBelow(stage, false); if (key) hoistLiveBg(stage, key); prepareSoon(); return; }
   hideTextBelow(stage, 0);
-  if (key && liftLiveBg(stage, key)) { clearBetween(state.bgLayer, stage); prepareSoon(); return; }
+  // 들어 올리기는 영상만(장면이 오면 영상이 스스로 페이드인) — GIF·그림은 아래 bg-pending 길(받을 때까지 이전 배경).
+  if (key && bgVideos(stage).length && liftLiveBg(stage, key)) { clearBetween(state.bgLayer, stage); prepareSoon(); return; }
   stage.classList.add("bg-pending");
   const ok = await stageSettled(stage);
   if (!ok || !stage.isConnected || state.stage !== stage) return;   // 그림이 끝내 안 오면 이전 배경을 그대로 둔다(다음 장이 치운다)
@@ -308,7 +309,10 @@ async function renderNow() {
 // 처음 보는 큰 배경 그림도 makeStageDecoded가 300ms만 기다린다. 그 상태로 화면에 내면 검정이 보인다 → 준비됐는지 보고,
 // 아니면 준비될 때까지 아래 장(의 배경)을 남겨 둔다 — **시간 제한 없이**: 오류(404 · 못 푸는 코덱)나 끝내 응답이 없으면 계속 남긴다.
 const bgVideos = (el) => [...el.querySelectorAll(el.classList?.contains("layer-bg") ? "video" : ":scope > .layer-bg video")];
-const bgImgPending = (stage) => !!stage._bgImg && !stage._bgImg.complete;
+// 아직 못 받았거나 **받다 실패한**(404 · 깨진 파일 — complete인데 크기 0) 배경 그림 = 아직. 실패를 "다 됐다"로 보면 아래(이전 배경)를 치워
+// 스테이지의 검은 바탕이 드러났다(재확인 2026-12-08 — GIF 404). 크기 없는 SVG는 실패로 치지 않는다.
+const bgImgBroken = (img) => img.complete && img.naturalWidth === 0 && !/\.svg(\?|#|$)/i.test(img.src);
+const bgImgPending = (stage) => !!stage._bgImg && (!stage._bgImg.complete || bgImgBroken(stage._bgImg));
 const videoReady = (v) => v.readyState >= 2 && !v.classList.contains("bg-fade");
 function bgSettled(stage) {
   return !bgImgPending(stage) && bgVideos(stage).every(videoReady);
@@ -329,10 +333,10 @@ function liveSettled(layer) {
 }
 function stageSettled(stage) {
   const img = bgImgPending(stage) ? stage._bgImg : null;
-  const imgOk = img ? new Promise((r) => {
+  const imgOk = img ? (bgImgBroken(img) ? Promise.resolve(false) : new Promise((r) => {
     img.addEventListener("load", () => r(true), { once: true });
     img.addEventListener("error", () => r(false), { once: true });
-  }).then((ok) => (ok && img.decode ? img.decode().then(() => true, () => true) : ok)) : Promise.resolve(true);
+  }).then((ok) => (ok && img.decode ? img.decode().then(() => true, () => true) : ok))) : Promise.resolve(true);
   return Promise.all([imgOk, ...bgVideos(stage).map(videoSettled)]).then((r) => r.every(Boolean));
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -424,7 +428,7 @@ async function transitionTo(newIndex) {
     if (pending) {
       // 새 배경이 아직 — 영상이면 그 층을 바로 새 장 아래로 꺼내고(장면이 오면 스스로 페이드인), 그림이면 스테이지 바탕을 비운다.
       // 둘 다 아래 장의 배경이 비치고, 아래 장들의 글씨는 새 글씨가 떠오르는 동안 같이 사라진다.
-      lifted = !!key && liftLiveBg(incoming, key);
+      lifted = !!key && bgVideos(incoming).length > 0 && liftLiveBg(incoming, key);   // GIF는 bg-pending 길
       if (!lifted) incoming.classList.add("bg-pending");
       hideTextBelow(incoming, DUR);
     }
@@ -534,7 +538,9 @@ function prepareAround(idx) {
 const PREBUFFER_WAIT_MS = 3000;
 function afterCurrentVideoSettles(gen, fn) {
   const go = () => { if (gen === prebufferGen) fn(); };
-  const cur = [...document.querySelectorAll("#deck video")].find((v) => !v.dataset.prebuffer);
+  // 지금 장의 배경 영상 — 바닥 배경 층(이어 쓰는 영상) 것, 없으면 맨 위(나중 DOM) 스테이지 쪽. DOM 첫 번째는 치우기 전의 이전 장일 수 있다.
+  const live = state.bgLayer?.isConnected ? bgVideos(state.bgLayer)[0] : null;
+  const cur = live || [...document.querySelectorAll("#deck video")].filter((v) => !v.dataset.prebuffer).pop();
   if (!cur || cur.readyState >= 4) return go();
   const t = setTimeout(go, PREBUFFER_WAIT_MS);
   cur.addEventListener("canplaythrough", () => { clearTimeout(t); go(); }, { once: true });
@@ -896,7 +902,8 @@ function commitGoto() {
 }
 
 // 소리 켜기 단추는 출력 화면(전체 화면·F11)에서는 그리지 않는다 → 아무 키·클릭(사용자 동작)으로도 소리를 켠다.
-for (const ev of ["keydown", "pointerdown"]) {
+// 아이패드·휴대폰 사파리는 pointerdown을 사용자 동작으로 치지 않아 소리 재생이 막힐 수 있다 → pointerup·click에서도.
+for (const ev of ["keydown", "pointerdown", "pointerup", "click"]) {
   document.addEventListener(ev, () => { if (soundBtn && !soundBtn.hidden) { soundBtn.hidden = true; syncTracks(); } }, true);
 }
 
@@ -959,7 +966,8 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") keepAwake();
 });
 // 자동재생이 막혀 폴백이 못 돌았을 때를 대비 — 첫 조작에서 한 번 더.
-for (const ev of ["keydown", "pointerdown"]) {
+// 아이패드·휴대폰 사파리는 pointerdown을 사용자 동작으로 치지 않아 소리 재생이 막힐 수 있다 → pointerup·click에서도.
+for (const ev of ["keydown", "pointerdown", "pointerup", "click"]) {
   document.addEventListener(ev, () => { if (!wakeLock) keepAwake(); }, { once: true });
 }
 

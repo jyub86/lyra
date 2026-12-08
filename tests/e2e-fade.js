@@ -39,6 +39,7 @@ const media = {
   v2: ff(["-f", "lavfi", "-i", "color=c=0x2f9a8a:s=1280x720:r=30:d=4", "-vf", box("0xe04040"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v2.mp4")),
   v3: ff(["-f", "lavfi", "-i", "color=c=0xc06090:s=1280x720:r=30:d=4", "-vf", box("0x40e0a0"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v3-slow.mp4")),
   v4: ff(["-f", "lavfi", "-i", "color=c=0x9a7a20:s=1280x720:r=30:d=4", "-vf", box("0x20a0e0"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v4-slow.mp4")),
+  gif: ff(["-f", "lavfi", "-i", "color=c=0xb04080:s=640x360:r=5:d=1", "-vf", "drawbox=x=60:y=45:w=210:h=130:color=0x40e0e0:t=fill"], join(work, "g.gif")),
   v5: ff(["-f", "lavfi", "-i", "color=c=0x406020:s=1280x720:r=30:d=4", "-vf", box("0xe0a0e0"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v5-never.mp4")),
 };
 
@@ -65,7 +66,7 @@ const TOP_BAND = { y0: 0.08, y1: 0.33, x0: 0.15, x1: 0.85 };
 async function build() {
   const up = async (path, name) => (await api("upload_media", { filename: name, data_base64: readFileSync(path).toString("base64") })).url;
   const u = { imgA: await up(media.imgA, "a.png"), imgB: await up(media.imgB, "b.png"), v1: await up(media.v1, "v1.mp4"),
-    v2: await up(media.v2, "v2.mp4"), v3: await up(media.v3, "v3-slow.mp4"), v4: await up(media.v4, "v4-slow.mp4"), v5: await up(media.v5, "v5-never.mp4") };
+    v2: await up(media.v2, "v2.mp4"), v3: await up(media.v3, "v3-slow.mp4"), v4: await up(media.v4, "v4-slow.mp4"), v5: await up(media.v5, "v5-never.mp4"), gif: await up(media.gif, "g.gif") };
   const svc = await api("create_service", { title: "페이드 시험(합성)", date: "2026-12-13", worship_part: "1부" });
   const sid = svc.service_id || svc.id;
   const vid = (url) => ({ type: "video", url, loop: true, muted: true });
@@ -95,6 +96,10 @@ async function build() {
     ["top-3", { type: "color", value: GREEN }, "윗 글씨 셋", TOP],             // 21
     ["never", vid(u.v5), "응답 없는 영상"],                                     // 22 응답이 오지 않는다
     ["top-4", { type: "color", value: GREEN }, "윗 글씨 넷", TOP],             // 23
+    // GIF 배경(isLiveBackground) — 영상이 아니라 들어 올리지 않고 bg-pending 길(받을 때까지 이전 배경)이어야 한다
+    ["gif-slow", { type: "image", url: u.gif }, "늦은 GIF"],                   // 24 2.5초 늦음
+    ["top-5", { type: "color", value: GREEN }, "윗 글씨 다섯", TOP],           // 25
+    ["gif404", { type: "image", url: "/uploads/01ZZZZZZZZZZZZZZZZZZZZZZZY.gif" }, "없는 GIF"],   // 26 404
   ];
   for (const [, background, text, at] of plan) await api("add_slide", { service_id: sid, background, elements: (at || T)(text) });
   await api("set_service_transition", { service_id: sid, transition: "fade" });
@@ -129,8 +134,13 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
   // (예전엔 "v3-slow"라는 이름으로 찾아서 아무것도 늦추지 않았다 — 리뷰 2026-12-08)
   const svcNow = await api("get_service", { service_id: sid });
   const urlAt = (i) => svcNow.slides[i]?.background?.url || "";
-  const URL_V3 = urlAt(9), URL_V4 = urlAt(17), URL_NEVER = urlAt(22);
-  let slowUrl = null;
+  const URL_V3 = urlAt(9), URL_V4 = urlAt(17), URL_NEVER = urlAt(22), URL_GIF = urlAt(24);
+  await page.route(/\/uploads\/.*\.gif/, async (route) => {
+    // 처음 보는 GIF: 그 장으로 넘긴 뒤 2.5초까지 아무 요청도(이웃 미리 받기 포함) 끝나지 않는다
+    if (URL_GIF && route.request().url().includes(URL_GIF)) while (Date.now() < gifOpenAt) await sleep(50);
+    route.continue().catch(() => {});
+  });
+  let slowUrl = null, gifOpenAt = Infinity;
   const held = [];
   await page.route(/\/uploads\/.*\.mp4/, async (route) => {
     const u = route.request().url();
@@ -326,6 +336,12 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
   await page.keyboard.press("ArrowLeft"); await sleep(900);                              // 22 → 21
   await pendingCase("없는 배경 영상(404) — 밀기(slide)", "ArrowLeft", 2600);               // 21 → 20
   await setTransition("fade");
+  // GIF 배경 — 영상처럼 들어 올리면 아래(이전 배경)를 바로 치워 검정이 됐다(재확인 2026-12-08)
+  await goto(23); await sleep(900);
+  await pendingCase("첫 장면이 2.5초 늦은 GIF — 페이드", "ArrowRight", 3200,             // 23 → 24
+    { bandUntil: 2300, then: { at: 0, fn: () => { gifOpenAt = Date.now() + 2500; } } });
+  await page.keyboard.press("ArrowRight"); await sleep(900);                              // 24 → 25
+  await pendingCase("없는 GIF(404) — 페이드", "ArrowRight", 2600);                         // 25 → 26
 
   // ⑥ 떼어 낸 채 재생 중인 영상이 남지 않는다(버린 스테이지의 영상을 놓는다 — 리뷰 2026-12-08): 영상 장 사이를 빠르게 40번 오간다
   {

@@ -471,6 +471,15 @@ describe("페이드 = 진짜 크로스페이드(크로마키에 검정이 새지
     const rn = pres.slice(pres.indexOf("async function renderNow"), pres.indexOf("\n}\n", pres.indexOf("async function renderNow")));
     expect(rn.indexOf("deck.appendChild(stage)")).toBeLessThan(rn.indexOf("clearBelow(stage"));   // 얹은 뒤에 아래를 치운다
   });
+  test("재확인 손보기 — 들어 올리기는 영상만(GIF는 bg-pending) · 미리 받기는 지금 장 영상 · 소리 켜기 pointerup·click", () => {
+    expect(fn).toMatch(/lifted = !!key && bgVideos\(incoming\)\.length > 0 && liftLiveBg\(incoming, key\)/);
+    const rn = pres.slice(pres.indexOf("async function renderNow"), pres.indexOf("\n}\n", pres.indexOf("async function renderNow")));
+    expect(rn).toMatch(/key && bgVideos\(stage\)\.length && liftLiveBg\(stage, key\)/);
+    const ac = pres.slice(pres.indexOf("function afterCurrentVideoSettles"), pres.indexOf("\n}\n", pres.indexOf("function afterCurrentVideoSettles")));
+    expect(ac).toMatch(/state\.bgLayer/);
+    expect(ac).not.toMatch(/\.find\(\(v\) => !v\.dataset\.prebuffer\)/);   // DOM 첫 영상(치우기 전 이전 장일 수 있다) 금지
+    expect(pres).toMatch(/\["keydown", "pointerdown", "pointerup", "click"\]/);
+  });
 });
 
 describe("크로마키 출력 — 시작 바탕 · 레터박스 · 겹침(2026-12-08)", () => {

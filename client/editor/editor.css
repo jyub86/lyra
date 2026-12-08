@@ -1141,3 +1141,39 @@ body.select-mode .tile .cap .cap-acts { display: none; }
 body.touch .tile .cap .edit-tile .lbl { display: none; }
 body.touch .tile .cap button { min-width: 44px; min-height: 44px; padding: 0; }
 body.touch .tile .cap .del { opacity: 1; }
+
+/* 로그인 끝나기 전 안내 띠(클라우드 · client/shared/login-expiry.js) — 상단바 바로 아래, 화면 가운데. 끝나기 6시간 전부터(✕로 닫으면 1시간 전에 한 번 더),
+   끝났으면 닫을 수 없다. 발표 화면(출력)에는 없다 — 편집기만. */
+.login-banner {
+  /* 흐름 안(body = 세로 flex, 상단바 바로 다음) — 띠 높이만큼 아래 칸이 내려간다 = 순서 머리·캔버스 도구줄·목록을 덮지 않는다. */
+  flex: none; align-self: center; margin: 0 8px 8px;
+  width: max-content; max-width: min(720px, calc(100vw - 16px)); box-sizing: border-box;
+  display: flex; align-items: center; gap: 10px;
+  background: #33280f; color: #ffe7b3; border: 1px solid #b8913a; border-radius: 10px;
+  padding: 8px 8px 8px 14px; font-size: 14px; line-height: 1.4;
+}
+.login-banner[hidden] { display: none; }
+.login-banner.expired { background: #3d1518; color: #ffd6d6; border-color: #c0484f; }
+.login-banner.flash { animation: login-flash .6s ease-out 2; }
+@keyframes login-flash { 50% { box-shadow: 0 0 0 4px rgba(255,200,120,.55); } }
+.login-warn-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.login-warn-text strong { font-weight: 700; }
+.login-warn-hint { font-size: 12px; opacity: .85; }
+.login-relogin { flex: none; white-space: nowrap; }
+.login-banner .login-relogin { background: #f0c060; color: #2a1d05; border: 0; border-radius: 8px; padding: 7px 14px; font-weight: 700; font-size: 14px; cursor: pointer; }
+.login-banner.expired .login-relogin { background: #ff8a8a; color: #2b0709; }
+.login-x { flex: none; background: transparent; border: 0; color: inherit; font-size: 15px; padding: 4px 6px; cursor: pointer; }
+/* 세션 고르기 창 맨 위 한 줄. 아래 미디어 질의는 "screen and"로 적는다 — 소스 가드(editor-mobile.test.js)가 "@media (max-width: 767px)"의 처음·마지막 덩어리를 읽는다. */
+.login-warn { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 10px 12px; border-radius: 10px;
+  background: #33280f; color: #ffe7b3; border: 1px solid #b8913a; font-size: 14px; line-height: 1.4; }
+.login-warn.expired { background: #3d1518; color: #ffd6d6; border-color: #c0484f; }
+@media screen and (max-width: 767px) {
+  .login-banner { align-self: stretch; width: auto; max-width: none; margin: 0 4px 6px; font-size: 13px; }
+  .login-warn, .login-banner { flex-wrap: wrap; }
+  .login-relogin { flex: 1 1 auto; }
+  .login-banner .login-warn-hint { display: none; }   /* 휴대폰: 둘째 줄(이메일 코드 안내)은 [다시 로그인] 확인창이 다시 말한다 — 띠를 낮게(목록이 덜 밀린다) */
+}
+@media screen and (pointer: coarse) {
+  .login-relogin, .login-x { min-height: 44px; }
+  .login-x { min-width: 44px; }
+}

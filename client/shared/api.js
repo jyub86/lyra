@@ -12,12 +12,35 @@ let conflictHandler = null;
 export function onConflict(fn) { conflictHandler = fn; }
 
 // 오류 객체에 서버가 준 code(INVALID_INPUT·CONFLICT·LOCAL_ONLY…)와 충돌 정보를 실어 던진다.
+// 로그인(클라우드 Access)이 끝나 호출이 실패했을 때 부를 함수 — 편집기가 등록한다("다시 로그인" 띠).
+// 판정은 등록한 쪽이 한다(client/shared/login-expiry.js isAuthLost — 끝나는 때를 아는 쪽). 오류는 그대로 던진다.
+let authLostHandler = null;
+export function onAuthLost(fn) { authLostHandler = fn; }
+// 도구 호출이 서버에 닿아 결과를 받았다(로그인이 살아 있다는 증거) — 편집기가 "로그인 끝남" 띠를 다시 확인하는 데 쓴다.
+let toolOkHandler = null;
+export function onToolOk(fn) { toolOkHandler = fn; }
+function reportFailure(err) {
+  if (authLostHandler) { try { authLostHandler(err); } catch {} }
+  return err;
+}
+
 export async function callTool(name, args = {}) {
-  const res = await fetch(`/api/tools/${name}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-lyra-client": CLIENT_ID },
-    body: JSON.stringify(args),
-  });
+  let res;
+  try {
+    res = await fetch(`/api/tools/${name}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-lyra-client": CLIENT_ID },
+      body: JSON.stringify(args),
+    });
+  } catch (e) {
+    // 연결 실패 — 오프라인 · 서버 꺼짐 · 로그인이 끝나 Access가 다른 출처(로그인 화면)로 돌려 CORS에 막힘(셋이 똑같이 보인다).
+    throw reportFailure(Object.assign(e instanceof Error ? e : new Error(String(e)), { code: "NETWORK", tool: name }));
+  }
+  // Access가 로그인 화면으로 돌렸다(같은 출처 안에서 따라가 HTML을 받았다) — 도구 결과가 아니다. 예전엔 빈 결과({})로 "성공"했다.
+  const ct = res.headers.get("content-type") || "";
+  if (res.redirected || (res.ok && !ct.includes("json"))) {
+    throw reportFailure(Object.assign(new Error("로그인이 끝나 서버에 닿지 않았습니다"), { code: "AUTH_LOST", status: res.status, tool: name }));
+  }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(body.error || `${name} failed (${res.status})`);
@@ -29,8 +52,9 @@ export async function callTool(name, args = {}) {
       err.handled = true;
       try { conflictHandler(err); } catch {}
     }
-    throw err;
+    throw reportFailure(err);
   }
+  if (toolOkHandler) { try { toolOkHandler(name); } catch {} }
   return body;
 }
 

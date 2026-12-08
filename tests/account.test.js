@@ -130,7 +130,7 @@ describe("어디에 보이나(소스 가드)", () => {
     const body = fnBody(js, "logout");
     const at = (re) => { const m = body.search(re); expect(m).toBeGreaterThanOrEqual(0); return m; };
     const blur = at(/\.blur\(\)/), nudge = at(/if \(nudgeT\)/), settle = at(/settleWrites\(/), here = at(/presentersHere\(\)/),
-      ask = at(/ui\.confirm\(\{ title: q\.title, message: q\.message, confirmText: "로그아웃", danger: q\.warn \}\)/), go = at(/location\.assign\(logoutUrl\(location\.origin, account\?\.access_team\)\)/);
+      ask = at(/ui\.confirm\(\{ title: q\.title, message: q\.message, confirmText: relogin \? "다시 로그인" : "로그아웃", danger: q\.warn \}\)/), go = at(/location\.assign\(logoutUrl\(location\.origin, account\?\.access_team\)\)/);
     expect(blur).toBeLessThan(settle);
     expect(nudge).toBeLessThan(settle);
     expect(settle).toBeLessThan(ask);

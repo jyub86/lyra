@@ -1143,18 +1143,19 @@ body.touch .tile .cap button { min-width: 44px; min-height: 44px; padding: 0; }
 body.touch .tile .cap .del { opacity: 1; }
 
 /* 로그인 끝나기 전 안내 띠(클라우드 · client/shared/login-expiry.js) — 상단바 바로 아래, 화면 가운데. 끝나기 6시간 전부터(✕로 닫으면 1시간 전에 한 번 더),
-   끝났으면 닫을 수 없다. 발표 화면(출력)에는 없다 — 편집기만. 메뉴(50)·속성 서랍(60)·확인창보다 아래. */
+   끝났으면 닫을 수 없다. 발표 화면(출력)에는 없다 — 편집기만. */
 .login-banner {
-  position: fixed; left: 50%; top: calc(var(--topbar-h, 52px) + 6px); transform: translateX(-50%);
+  /* 흐름 안(body = 세로 flex, 상단바 바로 다음) — 띠 높이만큼 아래 칸이 내려간다 = 순서 머리·캔버스 도구줄·목록을 덮지 않는다. */
+  flex: none; align-self: center; margin: 0 8px 8px;
   width: max-content; max-width: min(720px, calc(100vw - 16px)); box-sizing: border-box;
-  display: flex; align-items: center; gap: 10px; z-index: 45;
+  display: flex; align-items: center; gap: 10px;
   background: #33280f; color: #ffe7b3; border: 1px solid #b8913a; border-radius: 10px;
-  padding: 8px 8px 8px 14px; font-size: 14px; line-height: 1.4; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+  padding: 8px 8px 8px 14px; font-size: 14px; line-height: 1.4;
 }
 .login-banner[hidden] { display: none; }
 .login-banner.expired { background: #3d1518; color: #ffd6d6; border-color: #c0484f; }
 .login-banner.flash { animation: login-flash .6s ease-out 2; }
-@keyframes login-flash { 50% { box-shadow: 0 0 0 4px rgba(255,200,120,.55), 0 8px 24px rgba(0,0,0,.45); } }
+@keyframes login-flash { 50% { box-shadow: 0 0 0 4px rgba(255,200,120,.55); } }
 .login-warn-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .login-warn-text strong { font-weight: 700; }
 .login-warn-hint { font-size: 12px; opacity: .85; }
@@ -1167,7 +1168,7 @@ body.touch .tile .cap .del { opacity: 1; }
   background: #33280f; color: #ffe7b3; border: 1px solid #b8913a; font-size: 14px; line-height: 1.4; }
 .login-warn.expired { background: #3d1518; color: #ffd6d6; border-color: #c0484f; }
 @media screen and (max-width: 767px) {
-  .login-banner { left: 8px; right: 8px; transform: none; width: auto; max-width: none; font-size: 13px; }
+  .login-banner { align-self: stretch; width: auto; max-width: none; margin: 0 4px 6px; font-size: 13px; }
   .login-warn, .login-banner { flex-wrap: wrap; }
   .login-relogin { flex: 1 1 auto; }
 }

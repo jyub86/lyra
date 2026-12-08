@@ -16,6 +16,9 @@ export function onConflict(fn) { conflictHandler = fn; }
 // 판정은 등록한 쪽이 한다(client/shared/login-expiry.js isAuthLost — 끝나는 때를 아는 쪽). 오류는 그대로 던진다.
 let authLostHandler = null;
 export function onAuthLost(fn) { authLostHandler = fn; }
+// 도구 호출이 서버에 닿아 결과를 받았다(로그인이 살아 있다는 증거) — 편집기가 "로그인 끝남" 띠를 다시 확인하는 데 쓴다.
+let toolOkHandler = null;
+export function onToolOk(fn) { toolOkHandler = fn; }
 function reportFailure(err) {
   if (authLostHandler) { try { authLostHandler(err); } catch {} }
   return err;
@@ -51,6 +54,7 @@ export async function callTool(name, args = {}) {
     }
     throw reportFailure(err);
   }
+  if (toolOkHandler) { try { toolOkHandler(name); } catch {} }
   return body;
 }
 

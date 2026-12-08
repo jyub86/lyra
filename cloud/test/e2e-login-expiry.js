@@ -8,11 +8,15 @@
 // 보는 것:
 //   · whoami.auth_expires_at = 흉내 낸 exp(사람) · 서비스 토큰에는 없다
 //   · 7시간 남음 = 아무것도 안 보인다 · 5시간 남음 = 상단바 아래 띠(시각·다시 로그인 · 화면 안 · 손가락 기기 44px) — 데스크톱·아이패드·휴대폰
-//   · ✕로 닫으면 사라지고 새로 고쳐도 다시 안 뜬다 · 1시간 안이면 한 번 더
+//   · 띠는 상단바 다음 흐름 안 — 순서 머리((?) · ☑ 선택)·캔버스 도구줄·목록 첫 줄을 덮지 않는다 · 곧 끝남 = role status ·
+//     다시 그려도(30초 점검) [다시 로그인]의 포커스를 잃지 않는다
+//   · ✕로 닫으면 사라지고 새로 고쳐도 다시 안 뜬다 · **같은 로그인(끝나는 때 그대로)**에서 1시간 안이 되면 한 번 더(페이지 시계 + 서버 남은 시간을 함께 당긴다)
 //   · ▶ 발표 세션 고르기 창 맨 위에 같은 안내 · 그 [다시 로그인] = 로그아웃 확인("다시 로그인할까요?") → Access 로그아웃 주소
 //   · 같은 브라우저에 발표 창이 있으면 그 확인창이 경고한다
-//   · 넘기는 중에 끝나면: 편집기(데스크톱)·휴대폰 리모컨의 넘기기 = 소켓 AUTH_EXPIRED → HTTP 실패 → 빨간 띠 하나 + "로그인이 끝나 넘기지 못했습니다" ·
-//     다시 넘겨도 띠는 하나, 기본 대화상자 없음 · 같은 브라우저 발표 창(출력)에는 아무것도 그리지 않는다
+//   · 넘기는 중에 끝나면: 편집기(데스크톱)·휴대폰 리모컨의 넘기기 = 소켓 AUTH_EXPIRED → HTTP 실패 → 빨간 띠 하나 + **보이는** 토스트
+//     "로그인이 끝나 넘기지 못했습니다" · 다시 넘겨도 띠는 하나, 기본 대화상자 없음 · 같은 브라우저 발표 창(출력)에는 아무것도 그리지 않는다
+//   · 다른 탭에서 다시 로그인한 것처럼 쿠키를 새로 하면: 다음 넘기기가 서버에 닿고(성공) 빨간 띠가 걷힌다
+//   · 다른 기기에서 발표 중이면 다시 로그인 확인은 위험 표시(첫 포커스 [취소]) + "이 기기의 넘기기는 … 멈춥니다"
 // 배포판에는 절대 돌리지 않는다(localhost만).
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync } from "node:fs";
@@ -132,7 +136,19 @@ const banner = (P) => P.ev(`(() => { const b = document.getElementById('login-ba
   const hit = btn && document.elementFromPoint(btn.getBoundingClientRect().x + 5, btn.getBoundingClientRect().y + 5);
   return { text: b.innerText, expired: b.classList.contains('expired'), left: r.left, right: r.right, top: r.top, bottom: r.bottom, vw: innerWidth, docW: document.documentElement.scrollWidth,
     btnH: btn ? Math.round(btn.getBoundingClientRect().height) : 0, xH: x ? Math.round(x.getBoundingClientRect().height) : 0, hasX: !!x, btnOnTop: !!hit && (hit === btn || btn.contains(hit)),
-    belowBar: r.top >= bar.bottom - 1, count: document.querySelectorAll('#login-banner').length }; })()`);
+    belowBar: r.top >= bar.bottom - 1, count: document.querySelectorAll('#login-banner').length, role: b.getAttribute('role') }; })()`);
+// 띠가 덮으면 안 되는 단추들 — 보이는 것마다 띠와 겹치지 않고, 그 가운데를 누르면 그 단추가 맞는다.
+const covered = (P) => P.ev(`(() => { const b = document.getElementById('login-banner'); if (!b || b.hidden) return null; const br = b.getBoundingClientRect(); const bad = [];
+  for (const sel of ['#list-help', '.col.order .select-toggle', '#canvas-bar', '#canvas-bar button', '#slide-list .slide-row', '#service-select', '#open-presenter']) {
+    const e = document.querySelector(sel); if (!e || !e.getClientRects().length) continue; const r = e.getBoundingClientRect(); if (r.width === 0 || r.height === 0) continue;
+    const overlap = r.left < br.right && r.right > br.left && r.top < br.bottom && r.bottom > br.top;
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 12));
+    if (hit && hit.closest('#toast')) { if (overlap) bad.push(sel); continue; }   // 잠깐 뜬 알림(토스트)이 가린 것은 띠 탓이 아니다
+    if (overlap || !hit || !(hit === e || e.contains(hit))) bad.push(sel + (hit ? ' → ' + (hit.id || hit.className) : ''));
+  } return bad; })()`);
+// 보이는 토스트(오류) 글자 — 화면에 그려졌을 때만
+const toastText = (P) => P.ev(`(() => { const t = document.getElementById('toast'); if (!t || !t.classList.contains('show') || !t.getClientRects().length) return '';
+  const r = t.getBoundingClientRect(); if (r.width === 0 || r.bottom <= 0 || r.top >= innerHeight || getComputedStyle(t).visibility === 'hidden' || Number(getComputedStyle(t).opacity) === 0 && !t.classList.contains('show')) return ''; return t.innerText; })()`);
 
 try {
   Bun.spawnSync(["bun", "run", "scripts/build-assets.js"], { cwd: CLOUD });
@@ -179,6 +195,13 @@ try {
       b ? b.text.replace(/\s+/g, " ").slice(0, 120) : "(없음)");
     check("띠가 화면 안 · 상단바를 덮지 않음 · 가로로 넘치지 않음 · 단추가 맨 위", !!b && b.left >= 0 && b.right <= b.vw && b.belowBar && b.docW <= b.vw && b.btnOnTop, b && JSON.stringify({ l: Math.round(b.left), r: Math.round(b.right), vw: b.vw, docW: b.docW }));
     if (d.touch) check("손가락 기기: [다시 로그인]·✕ 44px", b && b.btnH >= 44 && b.xH >= 44, b && `${b.btnH}/${b.xH}px`);
+    const cov = await covered(P);
+    check("띠가 순서 머리((?)·☑ 선택)·캔버스 도구줄·목록 첫 줄·상단바 단추를 덮지 않는다", Array.isArray(cov) && cov.length === 0, JSON.stringify(cov));
+    check("곧 끝남 띠 = role status(30초마다 다시 읽지 않는다)", b?.role === "status", b?.role);
+    const keep = await P.ev(`(() => { const btn = document.querySelector('#login-banner .login-relogin'); btn.focus();
+      document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus'));
+      return new Promise((r) => setTimeout(() => r(document.activeElement === btn && btn.isConnected), 300)); })()`);
+    check("다시 점검해도(화면 복귀·포커스) 띠를 다시 그리지 않아 [다시 로그인] 포커스가 그대로", keep === true);
     await P.shot(join(SHOTS, `login-soon-${d.tag}.png`));
 
     // ▶ 발표 → 세션 고르기 창 맨 위에 같은 안내
@@ -202,11 +225,17 @@ try {
     check("✕ → 띠가 닫힌다", (await banner(P)) === null);
     await P.reload(); await loaded(P); await sleep(800);
     check("닫은 뒤 새로 고쳐도 다시 안 뜬다(같은 로그인 동안 기억)", (await banner(P)) === null);
-    // 1시간 안 → 한 번 더
-    await setExp(ctxId, nowS() + 50 * 60);
-    await P.reload(); await loaded(P); await sleep(800);
+    // 같은 로그인에서 1시간 안 → 한 번 더. 시간이 4시간 10분 흐른 것처럼: 페이지 시계를 당기고(Date.now) 서버가 보는 남은 시간도 같이 줄인다(쿠키 exp를 그만큼 앞으로)
+    // → whoami로 다시 알아도 끝나는 때는 그대로(= 같은 로그인 · ✕ 기억이 그대로 맞는다). 끝나는 때가 바뀌어 기억을 잊는 것과 갈라 본다.
+    const SHIFT = 4 * 3600 + 10 * 60;
+    const dl0 = await P.ev(`JSON.parse(localStorage.getItem('lyra.loginNotice') || 'null')`);
+    await setExp(ctxId, nowS() + 5 * 3600 + 120 - SHIFT);
+    await P.ev(`(() => { const real = Date.now.bind(Date); Date.now = () => real() + ${SHIFT * 1000}; document.dispatchEvent(new Event('visibilitychange')); return true; })()`);
+    await waitFor(async () => !!(await banner(P)), 4000); await sleep(1500);   // 단계가 바뀌어 whoami 다시 확인까지
     const b2 = await banner(P);
-    check("1시간 안이면 한 번 더(마지막)", !!b2 && !b2.expired && b2.hasX, b2 ? b2.text.slice(0, 40) : "(없음)");
+    const dl1 = await P.ev(`JSON.parse(localStorage.getItem('lyra.loginNotice') || 'null')`);
+    check("같은 로그인(끝나는 때 그대로)에서 1시간 안이 되면 ✕로 닫았어도 한 번 더(마지막) — 시각도 같다", !!b2 && !b2.expired && b2.hasX && b2.text.includes(clock) && dl0?.stage === "soon" && dl1?.stage === "soon" && dl0.deadline === dl1.deadline,
+      b2 ? `${b2.text.slice(0, 40)} · ${JSON.stringify(dl0)}` : "(없음)");
     // 띠의 [다시 로그인] → 확인 → Access 로그아웃 주소
     P.dlg.accept = true; P.dialogs.length = 0;
     await P.press("#login-banner .login-relogin");
@@ -234,7 +263,7 @@ try {
     P.dlg.accept = false; P.dialogs.length = 0;
     await P.press("#login-banner .login-relogin");
     await waitFor(async () => P.dialogs.length > 0, 4000); await sleep(300);
-    check("같은 브라우저에 발표 창이 있으면 다시 로그인 확인이 경고한다(위험 표시)", P.dialogs[0]?.title === "그래도 지금 다시 로그인할까요?" && /이 브라우저에 발표 화면이 열려 있습니다/.test(P.dialogs[0]?.message) && P.dialogs[0]?.danger, P.dialogs[0]?.title);
+    check("같은 브라우저에 발표 창이 있으면 다시 로그인 확인이 경고한다(위험 표시)", P.dialogs[0]?.title === "그래도 지금 다시 로그인할까요?" && /이 브라우저에 발표 화면이 열려 있습니다/.test(P.dialogs[0]?.message) && P.dialogs[0]?.danger, JSON.stringify(P.dialogs[0]).slice(0, 400));
     check("발표 창(출력)에는 로그인 안내가 없다", await Pr.ev(`!document.getElementById('login-banner') && !document.querySelector('.login-warn') && !/로그인/.test(document.body.innerText)`));
 
     // 시간이 지나 끝났다 → 편집기에서 넘기기(장 3을 골라 📺 발표로 보내기)
@@ -246,8 +275,8 @@ try {
     await P.ev(`document.getElementById('present-here').click(), true`);
     await waitFor(async () => (await banner(P))?.expired, 8000);
     const be = await banner(P);
-    const m = await P.ev(`document.getElementById('add-msg')?.textContent || ''`);
-    check("끝난 뒤 넘기기 → 소켓 AUTH_EXPIRED → HTTP 실패 → 빨간 띠(닫기 없음) + \"로그인이 끝나 넘기지 못했습니다\"", stillYellow && !stillYellow.expired && be?.expired && !be.hasX && /끝났습니다/.test(be.text) && /로그인이 끝나 넘기지 못했습니다/.test(m),
+    let m = ""; await waitFor(async () => /로그인이 끝나 넘기지 못했습니다/.test(m = await toastText(P)), 3000);
+    check("끝난 뒤 넘기기 → 소켓 AUTH_EXPIRED → HTTP 실패 → 빨간 띠(닫기 없음 · role alert) + 보이는 알림 \"로그인이 끝나 넘기지 못했습니다\"", stillYellow && !stillYellow.expired && be?.expired && !be.hasX && be.role === "alert" && /끝났습니다/.test(be.text) && /로그인이 끝나 넘기지 못했습니다/.test(m),
       `${stillYellow?.expired}→${be?.expired} · ${m}`);
     check("서버의 발표 위치는 그대로(넘기기가 닿지 않았다)", (await ok("get_presentation_state")).index === before);
     const prShows = await Pr.ev(`(document.getElementById('deck')?.innerText || '').trim()`);
@@ -258,6 +287,13 @@ try {
     for (let i = 0; i < 3; i++) { await P.ev(`document.getElementById('present-here').click(), true`); await sleep(400); }
     const b3 = await banner(P);
     check("여러 번 넘겨도 띠는 하나 · 확인창·기본 대화상자 없음", b3?.count === 1 && P.dialogs.length === 0 && P.native.length === 0 && Pr.native.length === 0, JSON.stringify({ n: b3?.count, d: P.dialogs.length, native: P.native.length }));
+    // 다른 탭에서 다시 로그인한 것처럼(이 브라우저의 쿠키가 새 24시간) → 다음 넘기기는 서버에 닿고 빨간 띠가 걷힌다(예전엔 끝까지 남아 또 로그아웃하게 했다)
+    await setExp(ctxId, nowS() + 24 * 3600);
+    await P.ev(`(() => { document.querySelectorAll('#slide-list .slide-row')[3].click(); return true; })()`); await sleep(300);
+    await P.ev(`document.getElementById('present-here').click(), true`);
+    const moved = await waitFor(async () => (await ok("get_presentation_state")).index === 3, 6000);
+    const gone = await waitFor(async () => (await banner(P)) === null, 6000);
+    check("다시 로그인된 뒤(쿠키 새로) 넘기기가 닿으면 빨간 띠가 걷힌다", moved && gone, JSON.stringify({ moved, gone, b: (await banner(P))?.text?.slice(0, 30) }));
     check("페이지 오류 없음", P.errors.length === 0 && Pr.errors.length === 0, JSON.stringify([...P.errors, ...Pr.errors]).slice(0, 200));
     await P.close(); await Pr.close();
     await browser.send("Target.disposeBrowserContext", { browserContextId: ctxId });
@@ -277,12 +313,28 @@ try {
     await P.ev(`document.getElementById('present-here').click(), true`);
     await waitFor(async () => (await ok("get_presentation_state")).index === 1, 4000);
     check("휴대폰 리모컨: 끝나기 전 넘기기는 된다", (await ok("get_presentation_state")).index === 1);
+    // 다른 기기(다른 브라우저 문맥)에서 발표 중 → 리모컨의 [다시 로그인]은 위험 확인(첫 포커스 [취소]) — 실수로 눌러 Enter여도 로그아웃되지 않게
+    const otherCtx = await newContext();
+    const Po = await openPage({ ...DEVICES[0], w: 960, h: 540 }, `${BASE}/presenter/`, otherCtx);
+    const liveSeen = await waitFor(() => P.ev(`!document.getElementById('presenting-now').hidden`), 8000);
+    P.dlg.accept = false; P.dialogs.length = 0;
+    await P.press("#login-banner .login-relogin");
+    await waitFor(async () => P.dialogs.length > 0, 4000); await sleep(300);
+    const rq = P.dialogs[0];
+    check("다른 기기에서 발표 중이면 다시 로그인 = 위험 확인(첫 포커스 [취소]) + \"이 기기의 넘기기는 … 멈춥니다\"", rq?.danger && rq?.focus === "cancel" && rq?.title === "그래도 지금 다시 로그인할까요?" && /이 기기의 넘기기는 이메일 코드를 넣을 때까지 멈춥니다/.test(rq?.message) && P.net.logout.length === 0,
+      rq ? `${rq.title} · danger=${rq.danger} · focus=${rq.focus} · live=${liveSeen}` : "(창 없음)");
+    P.dialogs.length = 0;   // 위에서 일부러 띄우고 취소한 확인창 — 아래 "창 없음"은 넘기기 실패 뒤만 본다
+    await Po.close();
+    await browser.send("Target.disposeBrowserContext", { browserContextId: otherCtx });
     await sleep(Math.max(0, LEFT * 1000 - (Date.now() - t0) + 2000));
     await P.ev(`(() => { document.querySelectorAll('#slide-list .slide-row')[4].click(); return true; })()`); await sleep(300);
     await P.ev(`document.getElementById('present-here').click(), true`);
     await waitFor(async () => (await banner(P))?.expired, 8000);
     const be = await banner(P);
-    check("휴대폰 리모컨: 끝난 뒤 넘기기 → 빨간 띠(화면 안 · 44px) · 서버 위치 그대로", be?.expired && be.left >= 0 && be.right <= be.vw && be.btnH >= 44 && (await ok("get_presentation_state")).index === 1, be && JSON.stringify({ l: be.left, r: be.right, h: be.btnH }));
+    let pm = ""; await waitFor(async () => /로그인이 끝나 넘기지 못했습니다/.test(pm = await toastText(P)), 3000);
+    check("휴대폰 리모컨: 끝난 뒤 넘기기 → 빨간 띠(화면 안 · 44px) + 보이는 알림 · 서버 위치 그대로", be?.expired && be.left >= 0 && be.right <= be.vw && be.btnH >= 44 && /넘기지 못했습니다/.test(pm) && (await ok("get_presentation_state")).index === 1, be && JSON.stringify({ l: be.left, r: be.right, h: be.btnH, pm }));
+    const cov2 = await covered(P);
+    check("휴대폰: 빨간 띠가 목록 머리·첫 줄을 덮지 않는다", Array.isArray(cov2) && cov2.length === 0, JSON.stringify(cov2));
     await P.shot(join(SHOTS, "login-expired-phone390.png"));
     check("기본 대화상자 없음 · 오류 없음", P.native.length === 0 && P.errors.length === 0 && P.dialogs.length === 0, JSON.stringify([...P.native, ...P.errors]).slice(0, 200));
     await P.close();

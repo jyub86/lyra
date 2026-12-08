@@ -11,9 +11,10 @@ import { setup } from "./_setup.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), "lyra-login-"));
-for (const f of ["login-expiry.js", "account.js"]) copyFileSync(join(here, "../client/shared", f), join(tmp, f));
+for (const f of ["login-expiry.js", "account.js", "api.js"]) copyFileSync(join(here, "../client/shared", f), join(tmp, f));
 const L = await import(join(tmp, "login-expiry.js"));
 const { logoutQuestion } = await import(join(tmp, "account.js"));
+const api = await import(join(tmp, "api.js"));
 const read = (p) => readFileSync(join(here, "..", p), "utf8");
 const H = 3600 * 1000;
 
@@ -74,6 +75,66 @@ describe("문장", () => {
     expect(w.title).toBe("그래도 지금 다시 로그인할까요?");
     expect(w.message).toContain("이 브라우저에 발표 화면이 열려 있습니다");
     expect(logoutQuestion({}).title).toBe("로그아웃할까요?");   // 예전 그대로
+  });
+  test("다른 기기에서 발표 중이면 다시 로그인은 위험 확인([취소]에 포커스) — 이 기기의 넘기기가 코드를 넣을 때까지 멈춘다", () => {
+    const q = logoutQuestion({ relogin: true, presentLive: true });
+    expect(q.warn).toBe(true);
+    expect(q.title).toBe("그래도 지금 다시 로그인할까요?");
+    expect(q.message).toContain("이 기기의 넘기기는 이메일 코드를 넣을 때까지 멈춥니다");
+    expect(q.message).toContain("다른 기기에서 켜 둔 발표 화면은 그대로 이어집니다");
+    // 로그아웃은 예전 그대로(발표가 이어진다는 한 줄만, 위험 아님)
+    const o = logoutQuestion({ presentLive: true });
+    expect(o.warn).toBe(false);
+    expect(o.message).not.toContain("넘기기는 이메일 코드");
+  });
+  test("같은 브라우저 발표 창 + 다시 로그인 = 코드를 넣으면 그 창도 이어진다(“새로 고치면 로그인 화면” 아님)", () => {
+    const q = logoutQuestion({ relogin: true, presenterHere: 1, presentLive: true });
+    expect(q.message).toContain("그 창도 새 로그인으로 이어집니다");
+    expect(q.message).not.toContain("새로 고치면 로그인 화면");
+    expect(q.message).not.toContain("이 기기의 넘기기는");   // 같은 브라우저 창 경고 하나로 충분
+    expect(logoutQuestion({ presenterHere: 1 }).message).toContain("새로 고치면 로그인 화면이 됩니다");   // 로그아웃은 예전 그대로
+  });
+});
+
+describe("callTool — 로그인 화면으로 돌려진 응답(api.js)", () => {
+  const realFetch = globalThis.fetch;
+  const stub = (fn) => { globalThis.fetch = fn; };
+  const resp = (body, { status = 200, type = "application/json", redirected = false } = {}) => {
+    const r = new Response(body, { status, headers: { "content-type": type } });
+    Object.defineProperty(r, "redirected", { value: redirected });
+    return r;
+  };
+  async function fails(p) { try { await p; } catch (e) { return e; } throw new Error("던지지 않았다"); }
+  test("따라간 응답(redirected) = AUTH_LOST · 예전엔 빈 {}로 성공했다", async () => {
+    const lost = [];
+    api.onAuthLost((e) => lost.push(e.code));
+    stub(async () => resp("<html>Sign in</html>", { type: "text/html", redirected: true }));
+    const e = await fails(api.callTool("present_goto", { page_index: 1 }));
+    expect(e.code).toBe("AUTH_LOST");
+    expect(e.tool).toBe("present_goto");
+    expect(lost).toEqual(["AUTH_LOST"]);
+    globalThis.fetch = realFetch;
+  });
+  test("JSON이 아닌 200(로그인 화면 HTML) = AUTH_LOST · 연결 실패 = NETWORK", async () => {
+    stub(async () => resp("<html>login</html>", { type: "text/html; charset=utf-8" }));
+    expect((await fails(api.callTool("whoami"))).code).toBe("AUTH_LOST");
+    stub(async () => { throw new TypeError("Failed to fetch"); });
+    const n = await fails(api.callTool("whoami"));
+    expect(n.code).toBe("NETWORK");
+    expect(n.name).toBe("TypeError");
+    globalThis.fetch = realFetch;
+  });
+  test("서버의 JSON 거절(4xx)은 예전처럼 그 code · 성공은 onToolOk로 알린다(끝남 띠 다시 확인용)", async () => {
+    const ok = [];
+    api.onToolOk((name) => ok.push(name));
+    stub(async () => resp(JSON.stringify({ error: "권한 없음", code: "FORBIDDEN" }), { status: 403 }));
+    const e = await fails(api.callTool("present_goto"));
+    expect([e.code, e.status]).toEqual(["FORBIDDEN", 403]);
+    expect(ok).toEqual([]);
+    stub(async () => resp(JSON.stringify({ ok: true })));
+    expect(await api.callTool("present_goto")).toEqual({ ok: true });
+    expect(ok).toEqual(["present_goto"]);
+    globalThis.fetch = realFetch;
   });
 });
 
@@ -212,6 +273,35 @@ describe("편집기 소스 가드", () => {
   test("넘기기가 소켓 AUTH_EXPIRED 뒤 HTTP도 실패하면 띠로 알린다 · 연결 실패로 발표 창 넘김을 취소하지 않는다", () => {
     expect(js).toMatch(/if \(wsExpired && \(e\.code === "NETWORK" \|\| e\.code === "AUTH_LOST"\)\) \{ e\.code = "AUTH_LOST"; loginLost\(e\); \}/);
     expect(js).toMatch(/\["WS_FALLBACK", "AUTH_EXPIRED", "AUTH_LOST", "NETWORK", "ERROR"\]/);
+  });
+  test("끝난 뒤 넘기기 실패는 보이는 알림(토스트) — 숨은 #add-msg가 아니다 · 로그인 탓일 때만", () => {
+    const body = js.slice(js.indexOf("async function presentIndex"), js.indexOf("function presentHere"));
+    expect(body).toMatch(/isAuthLost\(e, login\.deadline\)\) \{ loginAdvanceFailed\(\); return; \}/);
+    expect(body).not.toMatch(/msg\("add-msg", "로그인이 끝나/);
+    expect(js).toMatch(/ui\.toast\("로그인이 끝나 넘기지 못했습니다[^"]*", \{ kind: "error" \}\)/);
+  });
+  test("끝남 띠는 다시 확인한다 — 성공한 호출 · 소켓 hello · 화면 복귀/포커스(1분) · 2분마다 → whoami가 살아 있으면 걷는다", () => {
+    expect(js).toMatch(/onToolOk\(\(name\) => \{ if \(name !== "whoami" && login\.stage === "expired"\) recheckLogin/);
+    expect(js).toMatch(/if \(login\.stage === "expired"\) recheckLogin\(\{ minGap: 10000 \}\);\s*\/\/ 새 소켓/);
+    expect(js).toMatch(/window\.addEventListener\("focus", back\)/);
+    expect(js).toMatch(/recheckLogin\(\{ minGap: LOGIN_EXPIRED_RECHECK_MS \}\)/);
+    expect(js).toMatch(/if \(d && \(login\.lost \|\| d > login\.deadline \+ 60000\)\)/);
+  });
+  test("띠는 뜻이 바뀔 때만 다시 그린다(30초마다 alert 다시 읽기·포커스 잃기 없음) · 곧 끝남 = status, 끝남 = alert", () => {
+    const body = js.slice(js.indexOf("function renderLoginBanner"), js.indexOf("// 서버로 가는 중인 내 저장"));
+    expect(body).toMatch(/if \(key !== login\.shown \|\| bar\.hidden\)/);
+    expect(body).toMatch(/setAttribute\("role", show === "expired" \? "alert" : "status"\)/);
+  });
+  test("띠는 상단바 다음 흐름 안(고정 위치 아님) — 목록 머리·캔버스 도구줄을 덮지 않는다 · 서랍은 띠 아래에서", () => {
+    expect(js).toMatch(/top\.after\(bar\)/);
+    const css = read("client/editor/editor.css");
+    const rule = css.slice(css.indexOf(".login-banner {"), css.indexOf(".login-banner[hidden]"));
+    expect(rule).not.toMatch(/position:\s*fixed/);
+    expect(rule).toMatch(/flex: none/);
+    expect(js).toMatch(/const below = band && !band\.hidden \? band : bar;/);
+  });
+  test("401은 서버 거절로 치지 않는다(isAuthLost와 같게 — 발표 창 직통을 취소하지 않는다)", () => {
+    expect(js).toMatch(/e\.status >= 400 && e\.status < 500 && e\.status !== 401/);
   });
   test("발표 화면·공개 보기 링크에는 로그인 안내가 없다(크로마키 출력)", () => {
     for (const p of ["client/presenter/presenter.js", "client/presenter/index.html", "client/viewer/viewer.js"]) {

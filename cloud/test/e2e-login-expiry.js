@@ -187,11 +187,15 @@ try {
     await sleep(800);
     check("7시간 남음 → 안내 없음", (await banner(P)) === null);
 
-    await setExp(ctxId, nowS() + 5 * 3600 + 120);
+    const exp5 = nowS() + 5 * 3600 + 120;
+    await setExp(ctxId, exp5);
     await P.reload(); await loaded(P); await sleep(800);
     const b = await banner(P);
-    const clock = await P.ev(`(() => { const d = new Date(Date.now() + (5 * 3600 + 120) * 1000); const h = d.getHours(); return (h < 12 ? '오전' : '오후') + ' ' + (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0'); })()`);
-    check("5시간 남음 → 상단바 아래 띠: 끝나는 시각 · 예배 중 멈출 수 있음 · 이메일 코드 · [다시 로그인]", !!b && b.text.includes(clock) && /예배 중에 끝나면 넘기기가 멈출 수 있어요/.test(b.text) && /이메일로 받은 코드/.test(b.text) && /다시 로그인/.test(b.text) && !b.expired,
+    // 기대 시각 = 쿠키의 exp(초). 페이지는 받은 때 + 남은 초로 계산해 1~2초 어긋날 수 있어 분 경계에서는 앞 분도 맞는 것으로 본다.
+    const clocks = await P.ev(`[${exp5}, ${exp5 - 2}].map((t) => { const d = new Date(t * 1000); const h = d.getHours(); return (h < 12 ? '오전' : '오후') + ' ' + (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0'); })`);
+    const clock = { includes: (t) => clocks.some((c) => t.includes(c)) };
+    const has = (t) => clock.includes(t);
+    check("5시간 남음 → 상단바 아래 띠: 끝나는 시각 · 예배 중 멈출 수 있음 · 이메일 코드 · [다시 로그인]", !!b && has(b.text) && /예배 중에 끝나면 넘기기가 멈출 수 있어요/.test(b.text) && /이메일로 받은 코드/.test(b.text) && /다시 로그인/.test(b.text) && !b.expired,
       b ? b.text.replace(/\s+/g, " ").slice(0, 120) : "(없음)");
     check("띠가 화면 안 · 상단바를 덮지 않음 · 가로로 넘치지 않음 · 단추가 맨 위", !!b && b.left >= 0 && b.right <= b.vw && b.belowBar && b.docW <= b.vw && b.btnOnTop, b && JSON.stringify({ l: Math.round(b.left), r: Math.round(b.right), vw: b.vw, docW: b.docW }));
     if (d.touch) check("손가락 기기: [다시 로그인]·✕ 44px", b && b.btnH >= 44 && b.xH >= 44, b && `${b.btnH}/${b.xH}px`);
@@ -209,7 +213,7 @@ try {
     await waitFor(() => P.ev(`!!document.querySelector('dialog.lyra-dialog[open] .login-warn')`), 4000);
     const pw = await P.ev(`(() => { const w = document.querySelector('dialog.lyra-dialog[open] .login-warn'); if (!w) return null; const r = w.getBoundingClientRect(); const first = w.parentElement.firstElementChild === w;
       return { text: w.innerText, first, inView: r.left >= 0 && r.right <= innerWidth, btnH: Math.round(w.querySelector('.login-relogin').getBoundingClientRect().height) }; })()`);
-    check("세션 고르기 창 맨 위에 같은 안내 + [다시 로그인]", !!pw && pw.first && pw.inView && pw.text.includes(clock) && /다시 로그인/.test(pw.text), pw ? pw.text.replace(/\s+/g, " ").slice(0, 90) : "(없음)");
+    check("세션 고르기 창 맨 위에 같은 안내 + [다시 로그인]", !!pw && pw.first && pw.inView && has(pw.text) && /다시 로그인/.test(pw.text), pw ? pw.text.replace(/\s+/g, " ").slice(0, 90) : "(없음)");
     if (d.touch) check("손가락 기기: 창 안 [다시 로그인] 44px", pw && pw.btnH >= 44, pw && `${pw.btnH}px`);
     await P.shot(join(SHOTS, `login-picker-${d.tag}.png`));
     // 창의 [다시 로그인] → 같은 로그아웃 확인 → 취소하면 아무 데도 안 간다
@@ -229,12 +233,12 @@ try {
     // → whoami로 다시 알아도 끝나는 때는 그대로(= 같은 로그인 · ✕ 기억이 그대로 맞는다). 끝나는 때가 바뀌어 기억을 잊는 것과 갈라 본다.
     const SHIFT = 4 * 3600 + 10 * 60;
     const dl0 = await P.ev(`JSON.parse(localStorage.getItem('lyra.loginNotice') || 'null')`);
-    await setExp(ctxId, nowS() + 5 * 3600 + 120 - SHIFT);
+    await setExp(ctxId, exp5 - SHIFT);
     await P.ev(`(() => { const real = Date.now.bind(Date); Date.now = () => real() + ${SHIFT * 1000}; document.dispatchEvent(new Event('visibilitychange')); return true; })()`);
     await waitFor(async () => !!(await banner(P)), 4000); await sleep(1500);   // 단계가 바뀌어 whoami 다시 확인까지
     const b2 = await banner(P);
     const dl1 = await P.ev(`JSON.parse(localStorage.getItem('lyra.loginNotice') || 'null')`);
-    check("같은 로그인(끝나는 때 그대로)에서 1시간 안이 되면 ✕로 닫았어도 한 번 더(마지막) — 시각도 같다", !!b2 && !b2.expired && b2.hasX && b2.text.includes(clock) && dl0?.stage === "soon" && dl1?.stage === "soon" && dl0.deadline === dl1.deadline,
+    check("같은 로그인(끝나는 때 그대로)에서 1시간 안이 되면 ✕로 닫았어도 한 번 더(마지막) — 시각도 같다", !!b2 && !b2.expired && b2.hasX && has(b2.text) && dl0?.stage === "soon" && dl1?.stage === "soon" && dl0.deadline === dl1.deadline,
       b2 ? `${b2.text.slice(0, 40)} · ${JSON.stringify(dl0)}` : "(없음)");
     // 띠의 [다시 로그인] → 확인 → Access 로그아웃 주소
     P.dlg.accept = true; P.dialogs.length = 0;

@@ -472,3 +472,36 @@ describe("페이드 = 진짜 크로스페이드(크로마키에 검정이 새지
     expect(rn.indexOf("deck.appendChild(stage)")).toBeLessThan(rn.indexOf("clearBelow(stage"));   // 얹은 뒤에 아래를 치운다
   });
 });
+
+describe("크로마키 출력 — 시작 바탕 · 레터박스 · 겹침(2026-12-08)", () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const pres = read("../client/presenter/presenter.js");
+  const css = read("../client/presenter/presenter.css");
+  const html = read("../client/presenter/index.html");
+  const head = html.slice(0, html.indexOf("</head>"));
+  const early = head.slice(head.indexOf("<script>"), head.indexOf("</script>"));
+  test("처음 그리기 전에 지난 바탕색을 깐다 — <head> 안에 직접 쓴 스크립트(외부 파일이면 WebKit이 그 전에 검정으로 한 번 그렸다) · 세션별 기록 · 다른 예배 ?start=면 안 쓴다", () => {
+    expect(early.length).toBeGreaterThan(100);
+    expect(head.indexOf("<script>")).toBeLessThan(head.indexOf('rel="stylesheet"'));
+    expect(head).not.toMatch(/backdrop\.js/);
+    expect(early).toMatch(/lyra\.presenter\.backdrop\./);
+    expect(early).toMatch(/start === v\.svc/);
+    expect(pres).toMatch(/lyra\.presenter\.backdrop\.\$\{SESSION\}/);
+  });
+  test("화면 바탕(여백)은 지금 장의 색 — 검정 고정 아님 · 넘길 때 장과 같은 시간으로", () => {
+    expect(css).toMatch(/html, body \{[^}]*background: var\(--backdrop, #000\)/);
+    expect(css).toMatch(/\.screen \{[^}]*background-color: var\(--backdrop, #000\)/);
+    const fn = pres.slice(pres.indexOf("async function transitionTo"), pres.indexOf("\n}\n", pres.indexOf("async function transitionTo")));
+    expect(fn.match(/setBackdrop\(slide, DUR\)/g)?.length).toBe(2);   // fade · slide
+    const rn = pres.slice(pres.indexOf("async function renderNow"), pres.indexOf("\n}\n", pres.indexOf("async function renderNow")));
+    expect(rn).toMatch(/setBackdrop\(slide\)/);
+  });
+  test("출력 화면(전체 화면 · F11 · 창 = 모니터)에는 안내 줄·안내문·소리 켜기 단추를 그리지 않는다 · 소리는 아무 키로", () => {
+    expect(css).toMatch(/\.out-full \.hint, \.out-full \.notice, \.out-full \.sound-unlock \{ display: none !important; \}/);
+    expect(pres).toMatch(/fullscreenchange/);
+    expect(pres).toMatch(/screen\.width/);
+    expect(early).toMatch(/out-full/);
+    expect(pres).toMatch(/soundBtn && !soundBtn\.hidden\) \{ soundBtn\.hidden = true; syncTracks\(\)/);
+    expect(pres).toMatch(/requestFullscreen\?\.\(\)\?\.catch/);   // 거절이 처리 안 된 오류로 남지 않게
+  });
+});

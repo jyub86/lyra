@@ -136,6 +136,16 @@ try {
   await pres.ev(`(() => { window.__ticks = 0; setInterval(() => window.__ticks++, 50); window.__fs = []; document.addEventListener('fullscreenchange', () => window.__fs.push(!!document.fullscreenElement)); return true })()`);
   const enterFs = async () => { await browser.send("Target.activateTarget", { targetId: prInfo.targetId }); await pres.key("f"); await sleep(500); return pres.ev(`!!document.fullscreenElement`); };
   check("발표 창: F → 전체 화면", await enterFs() === true);
+  // 크로마키 출력(2026-12-08): 전체 화면이면 안내 줄·안내문·소리 켜기 단추가 출력 위에 그려지지 않는다(마우스를 움직여도).
+  {
+    await pres.c.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 200, y: 200 });
+    await pres.c.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 240, y: 220 });
+    await sleep(200);
+    const ov = await pres.ev(`(() => { const b = document.createElement("button"); b.className = "sound-unlock"; document.body.appendChild(b);
+      const r = { full: document.documentElement.classList.contains("out-full"), hint: getComputedStyle(document.getElementById("hint")).display, sound: getComputedStyle(b).display };
+      b.remove(); return r; })()`);
+    check("발표 창 전체 화면: 안내 줄·소리 켜기 단추를 그리지 않는다(마우스를 움직여도 — 크로마키)", ov.full && ov.hint === "none" && ov.sound === "none", JSON.stringify(ov));
+  }
 
   // 대조군 — 예전 방식(브라우저 기본 confirm)
   ed.c.send("Runtime.evaluate", { expression: `setTimeout(() => { window.__nativeR = confirm('대조군: 브라우저 기본 확인창') }, 0); 1` });

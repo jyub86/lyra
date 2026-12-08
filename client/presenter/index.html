@@ -4,6 +4,30 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Lyra — 발표</title>
+  <!-- 처음 그리기 전에(2026-12-08 크로마키) 바탕색·출력 화면 여부를 정한다. **문서 안에 직접** 둔다: 외부 파일이면 받는 동안
+       WebKit이 먼저 읽힌 presenter.css로 한 번 그려 --backdrop이 없는(#000) 검은 한 장면이 나왔다(e2e-chroma에서 잡힘).
+       presenter.js(모듈)는 문서를 다 읽은 뒤에야 돈다.
+       ① 이 세션에서 이 브라우저가 마지막으로 보여 준 장의 바탕색(presenter.js가 넘길 때마다 적어 둔다)을 화면 바탕(--backdrop)으로.
+          다른 예배로 새로 시작하는 주소(?start=)면 그 기록은 다른 예배 것이라 쓰지 않는다.
+       ② 출력 화면(전체 화면 · F11 · 창 = 모니터 크기)이면 처음부터 안내 줄 등을 감춘다(html.out-full — presenter.css). -->
+  <script>
+(function () {
+  var d = document.documentElement;
+  try {
+    var q = new URLSearchParams(location.search), s = q.get("s") || "";
+    if (!/^[A-Za-z0-9_-]{4,40}$/.test(s)) s = "main";
+    var v = JSON.parse(localStorage.getItem("lyra.presenter.backdrop." + s) || "null");
+    var start = q.get("start");
+    if (v && typeof v.color === "string" && v.color.length < 64 && (!start || start === v.svc)) {
+      d.style.setProperty("--backdrop", v.color);
+      window.__lyraBackdrop = v;
+    }
+  } catch (e) { /* 저장소를 못 쓰는 브라우저(사생활 보호 등) — 예전처럼 검정에서 시작 */ }
+  try {
+    if (Math.abs(innerWidth - screen.width) <= 1 && Math.abs(innerHeight - screen.height) <= 1) d.classList.add("out-full");
+  } catch (e) { /* 무시 */ }
+})();
+  </script>
   <link rel="icon" type="image/svg+xml" href="/shared/favicon.svg" />
   <link rel="stylesheet" href="/fonts/fonts.css" />
   <link rel="stylesheet" href="/shared/styles/slide.css" />

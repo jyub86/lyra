@@ -451,3 +451,89 @@ describe("접속자 표시", () => {
     expect(list[1].who).toBe("lee@example.org");
   });
 });
+
+describe("페이드 = 진짜 크로스페이드(크로마키에 검정이 새지 않게, 2026-12-08)", () => {
+  const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../client/presenter/presenter.css", import.meta.url), "utf8");
+  const fn = pres.slice(pres.indexOf("async function transitionTo"), pres.indexOf("\n}\n", pres.indexOf("async function transitionTo")));
+  test("새 스테이지를 통째로 0→1 — 안쪽 배경·글씨만 올리지 않는다(스테이지의 검은 바탕이 먼저 다 가렸다)", () => {
+    const fade = fn.slice(fn.indexOf('if (transition === "fade")'), fn.indexOf("} else {"));
+    expect(fade).toMatch(/incoming\.style\.opacity = "0"/);
+    expect(fade.indexOf('incoming.style.opacity = "0"')).toBeLessThan(fade.indexOf("deck.appendChild(incoming)"));
+    expect(fade).toMatch(/incoming\.style\.opacity = "1"/);
+    expect(fade).not.toMatch(/layer-bg|inBg|inEls/);   // 예전 방식(스테이지 불투명 + 안쪽만 페이드) 금지
+  });
+  test("아래 장은 전환이 실제로 끝난 뒤에 치운다 · 영상 첫 장면이 늦으면 스테이지 바탕을 비운다", () => {
+    expect(fn).toMatch(/anim\.finished/);
+    expect(fn.indexOf("anim.finished")).toBeLessThan(fn.indexOf("clearBelow(incoming"));
+    expect(fn).toMatch(/bg-pending/);
+    expect(css).toMatch(/\.slide-layers\.bg-pending \{ background: transparent; \}/);
+    const rn = pres.slice(pres.indexOf("async function renderNow"), pres.indexOf("\n}\n", pres.indexOf("async function renderNow")));
+    expect(rn.indexOf("deck.appendChild(stage)")).toBeLessThan(rn.indexOf("clearBelow(stage"));   // 얹은 뒤에 아래를 치운다
+  });
+  test("재확인 손보기 — 들어 올리기는 영상만(GIF는 bg-pending) · 미리 받기는 지금 장 영상 · 소리 켜기 pointerup·click", () => {
+    expect(fn).toMatch(/lifted = !!key && bgVideos\(incoming\)\.length > 0 && liftLiveBg\(incoming, key\)/);
+    const rn = pres.slice(pres.indexOf("async function renderNow"), pres.indexOf("\n}\n", pres.indexOf("async function renderNow")));
+    expect(rn).toMatch(/key && bgVideos\(stage\)\.length && liftLiveBg\(stage, key\)/);
+    const ac = pres.slice(pres.indexOf("function afterCurrentVideoSettles"), pres.indexOf("\n}\n", pres.indexOf("function afterCurrentVideoSettles")));
+    expect(ac).toMatch(/state\.bgLayer/);
+    expect(ac).not.toMatch(/\.find\(\(v\) => !v\.dataset\.prebuffer\)/);   // DOM 첫 영상(치우기 전 이전 장일 수 있다) 금지
+    expect(pres).toMatch(/\["keydown", "pointerdown", "pointerup", "click"\]/);
+  });
+});
+
+describe("크로마키 출력 — 시작 바탕 · 레터박스 · 겹침(2026-12-08)", () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const pres = read("../client/presenter/presenter.js");
+  const css = read("../client/presenter/presenter.css");
+  const html = read("../client/presenter/index.html");
+  const head = html.slice(0, html.indexOf("</head>"));
+  const early = head.slice(head.indexOf("<script>"), head.indexOf("</script>"));
+  test("처음 그리기 전에 지난 바탕색을 깐다 — <head> 안에 직접 쓴 스크립트(외부 파일이면 WebKit이 그 전에 검정으로 한 번 그렸다) · 세션별 기록 · 다른 예배 ?start=면 안 쓴다", () => {
+    expect(early.length).toBeGreaterThan(100);
+    expect(head.indexOf("<script>")).toBeLessThan(head.indexOf('rel="stylesheet"'));
+    expect(head).not.toMatch(/backdrop\.js/);
+    expect(early).toMatch(/lyra\.presenter\.backdrop\./);
+    expect(early).toMatch(/start === v\.svc/);
+    expect(pres).toMatch(/lyra\.presenter\.backdrop\.\$\{SESSION\}/);
+  });
+  test("화면 바탕(여백)은 지금 장의 색 — 검정 고정 아님 · 넘길 때 장과 같은 시간으로", () => {
+    expect(css).toMatch(/html, body \{[^}]*background: var\(--backdrop, #000\)/);
+    expect(css).toMatch(/\.screen \{[^}]*background-color: var\(--backdrop, #000\)/);
+    const fn = pres.slice(pres.indexOf("async function transitionTo"), pres.indexOf("\n}\n", pres.indexOf("async function transitionTo")));
+    expect(fn.match(/setBackdrop\(slide, DUR\)/g)?.length).toBe(2);   // fade · slide
+    const rn = pres.slice(pres.indexOf("async function renderNow"), pres.indexOf("\n}\n", pres.indexOf("async function renderNow")));
+    expect(rn).toMatch(/setBackdrop\(slide\)/);
+  });
+  test("출력 화면(전체 화면 · F11 · 창 = 모니터)에는 안내 줄·안내문·소리 켜기 단추를 그리지 않는다 · 소리는 아무 키로", () => {
+    expect(css).toMatch(/\.out-full \.hint, \.out-full \.notice, \.out-full \.sound-unlock \{ display: none !important; \}/);
+    expect(pres).toMatch(/fullscreenchange/);
+    expect(pres).toMatch(/screen\.width/);
+    expect(early).toMatch(/out-full/);
+    expect(pres).toMatch(/soundBtn && !soundBtn\.hidden\) \{ soundBtn\.hidden = true; syncTracks\(\)/);
+    expect(pres).toMatch(/requestFullscreen\?\.\(\)\?\.catch/);   // 거절이 처리 안 된 오류로 남지 않게
+  });
+});
+
+describe("늦거나 안 오는 배경 · 정리 · 그리기 순번(리뷰 2026-12-08)", () => {
+  const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
+  const body = (name) => pres.slice(pres.indexOf(name), pres.indexOf("\n}\n", pres.indexOf(name)));
+  test("renderNow와 transitionTo가 같은 그리기 순번(drawSeq)을 쓴다 — 늦게 끝난 renderNow가 더 새 전환 위에 옛 장을 얹지 않게", () => {
+    expect(pres).not.toMatch(/\brenderSeq\b|\bnavSeq\b/);
+    expect(body("async function renderNow")).toMatch(/const my = \+\+drawSeq/);
+    expect(body("async function transitionTo")).toMatch(/const my = \+\+drawSeq/);
+  });
+  test("배경이 안 오면 시간 제한으로 검정을 드러내지 않는다 — 이전 배경을 남긴다 · 영상 층은 바로 꺼내 이어 쓴다", () => {
+    expect(pres).not.toMatch(/VIDEO_SETTLE_MS|whenBgSettled/);
+    expect(pres).toMatch(/function liftLiveBg/);
+    expect(body("async function transitionTo")).toMatch(/hideTextBelow\(incoming, DUR\)/);   // 이전 글씨는 같이 사라진다
+    expect(body("function hideTextBelow")).toMatch(/visibility = "hidden"/);   // 오래 남는 아래 장의 글씨는 화면 읽기에도 잡히지 않게
+    expect(body("async function transitionTo")).toMatch(/if \(pending\) transition = "fade"/); // 빈 배경을 밀어 넣지 않는다
+  });
+  test("버리는 스테이지·배경 층의 영상을 놓는다(떼어 낸 채 재생하지 않게)", () => {
+    expect(body("function releaseMedia")).toMatch(/pause\(\)[\s\S]*removeAttribute\("src"\)[\s\S]*load\(\)/);
+    expect(body("function clearBelow")).toMatch(/discard\(n\)/);
+    expect(body("function dropLiveBg")).toMatch(/discard\(state\.bgLayer\)/);
+    expect(body("async function transitionTo")).toMatch(/releaseMedia\(incoming\)/);
+  });
+});

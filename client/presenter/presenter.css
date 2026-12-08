@@ -19,6 +19,9 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor
    그 위의 슬라이드는 투명하게 얹힌다(→ 넘겨도 영상이 되감기지 않는다). */
 .deck > .layer-bg { position: absolute; inset: 0; z-index: 0; }
 .deck .slide-layers.on-live-bg { background: transparent; }
+/* 크로스페이드 중 새 장의 배경 영상이 아직 첫 장면을 못 냈을 때: 스테이지의 검은 바탕을 잠시 빼서 아래 이전 장이 비치게 한다
+   (영상이 뜨면 벗긴다 — presenter.js whenBgSettled). 크로마키 방송에 검정이 새지 않게. */
+.deck .slide-layers.bg-pending { background: transparent; }
 .blackout { position: fixed; inset: 0; background: #000; z-index: 10; }
 
 /* 자동재생이 막혔을 때만 뜨는 "소리 켜기" 버튼 (사운드 트랙) */

@@ -451,3 +451,24 @@ describe("접속자 표시", () => {
     expect(list[1].who).toBe("lee@example.org");
   });
 });
+
+describe("페이드 = 진짜 크로스페이드(크로마키에 검정이 새지 않게, 2026-12-08)", () => {
+  const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../client/presenter/presenter.css", import.meta.url), "utf8");
+  const fn = pres.slice(pres.indexOf("async function transitionTo"), pres.indexOf("\n}\n", pres.indexOf("async function transitionTo")));
+  test("새 스테이지를 통째로 0→1 — 안쪽 배경·글씨만 올리지 않는다(스테이지의 검은 바탕이 먼저 다 가렸다)", () => {
+    const fade = fn.slice(fn.indexOf('if (transition === "fade")'), fn.indexOf("} else {"));
+    expect(fade).toMatch(/incoming\.style\.opacity = "0"/);
+    expect(fade.indexOf('incoming.style.opacity = "0"')).toBeLessThan(fade.indexOf("deck.appendChild(incoming)"));
+    expect(fade).toMatch(/incoming\.style\.opacity = "1"/);
+    expect(fade).not.toMatch(/layer-bg|inBg|inEls/);   // 예전 방식(스테이지 불투명 + 안쪽만 페이드) 금지
+  });
+  test("아래 장은 전환이 실제로 끝난 뒤에 치운다 · 영상 첫 장면이 늦으면 스테이지 바탕을 비운다", () => {
+    expect(fn).toMatch(/anim\.finished/);
+    expect(fn.indexOf("anim.finished")).toBeLessThan(fn.indexOf("clearBelow(incoming"));
+    expect(fn).toMatch(/bg-pending/);
+    expect(css).toMatch(/\.slide-layers\.bg-pending \{ background: transparent; \}/);
+    const rn = pres.slice(pres.indexOf("async function renderNow"), pres.indexOf("\n}\n", pres.indexOf("async function renderNow")));
+    expect(rn.indexOf("deck.appendChild(stage)")).toBeLessThan(rn.indexOf("clearBelow(stage"));   // 얹은 뒤에 아래를 치운다
+  });
+});

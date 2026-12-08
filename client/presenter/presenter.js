@@ -139,6 +139,14 @@ function makeStage(slide, onLiveBg) {
 async function makeStageDecoded(slide, onLiveBg) {
   const el = makeStage(slide, onLiveBg);
   const imgs = [...el.querySelectorAll("img")].filter((i) => i.getAttribute("src"));
+  // 배경 그림은 <img>가 아니라 CSS background-image라 위에서 안 잡힌다 → 같은 주소를 따로 디코드해 둔다.
+  // (안 하면 크로스페이드가 그림 없는 검은 바탕에서 시작할 수 있다 — 크로마키에 검정이 샌다)
+  const bg = slide.background ?? state.theme?.background ?? null;
+  if (!onLiveBg && bg?.type === "image" && bg.url) {
+    const im = new Image();
+    im.src = bg.url;
+    imgs.push(im);
+  }
   // 최대 300ms만 기다림(느리거나 깨진 이미지에 무한정 매달리지 않게).
   await Promise.race([
     Promise.all(imgs.map((i) => (i.decode ? i.decode().catch(() => {}) : Promise.resolve()))),
@@ -151,8 +159,8 @@ async function makeStageDecoded(slide, onLiveBg) {
   return el;
 }
 
-// Replace the deck contents (no animation). 새 슬라이드 이미지를 디코드한 뒤 한 번에
-// 교체 → 이전 슬라이드가 그때까지 남아 있어 깜박임이 없다.
+// Replace the deck contents (no animation). 새 슬라이드 이미지를 디코드한 뒤 맨 위에 얹고, 그 아래 것은
+// 새 장이 다 그려진 뒤에 치운다 → 이전 슬라이드가 그때까지 남아 있어 깜박임이 없다.
 let renderSeq = 0;
 // 이동 순번 — 디코드를 기다리는 사이 더 최신 이동(키를 빠르게 연타)이 시작되면 옛 이동은 그리지 않는다.
 // (예전엔 넘기기가 서버 왕복으로 자연히 늦춰졌지만, 로컬 우선이면 키 반복이 그대로 들어온다)
@@ -170,16 +178,74 @@ async function renderNow() {
   const reuse = !!key && key === state.bgKey && !!state.bgLayer?.isConnected;
   const stage = await makeStageDecoded(slide, reuse);
   if (seq !== renderSeq) return;                 // 그 사이 더 최신 렌더가 시작됨 → 버림
-  if (!reuse) dropLiveBg();
-  // 디코드 완료 후 한 번에 교체 — 단, 계속 재생 중인 배경 레이어는 남긴다.
-  for (const n of [...deck.children]) if (n !== state.bgLayer) n.remove();
+  if (reuse) {
+    // 바닥 배경을 이어 쓴다 → 그 위의 스테이지는 모두 치우고(투명한 새 장이 바닥 영상 위에 바로 보이도록) 얹는다.
+    for (const n of [...deck.children]) if (n !== state.bgLayer) n.remove();
+    deck.appendChild(stage);
+    state.stage = stage;
+    prepareSoon();
+    return;
+  }
+  // 새 장을 맨 위에 얹는다. 배경 영상의 첫 장면이 아직이면 그동안 스테이지를 투명하게 두어 아래(이전 장)가 비친다
+  // — 예전엔 아래를 먼저 치워서 새 장의 검은 바탕(#000)이 영상이 뜰 때까지 그대로 보였다(크로마키에 검정이 샌다).
+  const pending = !bgSettled(stage) && deck.children.length > 0;
+  if (pending) stage.classList.add("bg-pending");
   deck.appendChild(stage);
   state.stage = stage;
-  if (!reuse && key) hoistLiveBg(stage, key);
-  prepareSoon();
+  if (pending) await whenBgSettled(stage);
+  if (!stage.isConnected) return;                // 그 사이 다른 렌더가 치웠다
+  stage.classList.remove("bg-pending");
+  clearBelow(stage, false);
+  if (state.stage === stage && key) hoistLiveBg(stage, key);
+  if (state.stage === stage) prepareSoon();
 }
 
-// Crossfade / slide from the current stage to `newIndex` per service.transition.
+// ---- 배경 영상 준비 확인 ----
+// 스테이지 바탕은 검정(#000 — slide.css)이고 배경 영상은 첫 장면이 오기 전까지 아무것도 그리지 않는다(.bg-fade로 감춘 채).
+// 그 상태로 화면에 내면 검정이 보인다 → 준비됐는지 보고, 아니면 준비될 때까지(최대 VIDEO_SETTLE_MS) 아래 장을 남겨 둔다.
+const VIDEO_SETTLE_MS = 1500;
+const bgVideos = (stage) => [...stage.querySelectorAll(":scope > .layer-bg video")];
+function bgSettled(stage) {
+  return bgVideos(stage).every((v) => v.readyState >= 2 && !v.classList.contains("bg-fade"));
+}
+function whenBgSettled(stage, cap = VIDEO_SETTLE_MS) {
+  const vids = bgVideos(stage).filter((v) => v.readyState < 2 || v.classList.contains("bg-fade"));
+  if (!vids.length) return Promise.resolve();
+  const loaded = (v) => new Promise((r) => {
+    if (v.readyState >= 2) return r();
+    v.addEventListener("loadeddata", r, { once: true });
+    v.addEventListener("error", r, { once: true });
+  });
+  // 첫 장면이 오면 영상 자체의 페이드인(.bg-video 260ms)이 끝날 때까지 조금 더 기다린다.
+  return Promise.race([
+    Promise.all(vids.map(loaded)).then(() => sleep(300)),
+    sleep(cap),
+  ]);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// `top` 아래에 깔린 것(지난 스테이지 · 지난 바닥 배경)을 치운다. top이 불투명하게 다 덮은 뒤에만 부른다.
+// keepLive = 바닥 배경을 이어 쓰는 중(top이 투명 스테이지) → 바닥 배경은 남긴다.
+function clearBelow(top, keepLive) {
+  for (const n of [...deck.children]) {
+    if (n === top) break;
+    if (n === state.bgLayer) { if (!keepLive) dropLiveBg(); }
+    else n.remove();
+  }
+}
+
+// 지금 화면에 보이는 맨 위 스테이지가 바닥 배경 위의 투명 스테이지인가 — 그럴 때만 새 장도 바닥 배경을 이어 쓸 수 있다.
+// (전환 중에 맨 위가 불투명한 다른 장이면, 투명한 새 장은 바닥 영상이 아니라 그 장 위에 얹히게 된다)
+function canReuseLive(key) {
+  return !!key && key === state.bgKey && !!state.bgLayer?.isConnected && !!state.stage?.classList.contains("on-live-bg");
+}
+
+// ---- 전환(service.transition: none | fade | slide) ----
+// fade = **진짜 크로스페이드**(2026-12-08): 이전 장은 그대로 다 그려진 채 아래에 남고, 새 장이 통째로(배경+글씨) 0→1로 그 위에 겹친다.
+// 어느 순간이든 화면 = 이전 장과 새 장의 섞임뿐이다 → 크로마키에 검정이 새지 않는다.
+// 예전엔 새 스테이지를 불투명(1)으로 얹고 그 **안의** 배경·글씨만 0에서 올렸는데, 스테이지 자체의 검은 바탕(#000)이
+// 첫 프레임부터 이전 장을 다 가려 "검정으로 꺼졌다가 새 장이 떠오르는" 디졸브가 되었다(오너 보고 2026-12-08).
+// 바닥 배경(영상·GIF)을 이어 쓰는 동안은 두 스테이지 모두 투명 → 옛 글씨↓ 새 글씨↑ 교차, 배경 영상은 계속 재생.
 const DUR = 360;
 async function transitionTo(newIndex) {
   const slides = flatSlides();
@@ -191,39 +257,36 @@ async function transitionTo(newIndex) {
   black.hidden = !state.blackout;
   syncTracks();                                     // 구간이 바뀌면 트랙 시작/정지
   if (!slide) { renderNow(); return; }
-  if (transition === "none" || !state.stage) { renderNow(); return; }
+  if (transition === "none" || !state.stage?.isConnected) { renderNow(); return; }
 
   // 배경이 이전 슬라이드와 같은 영상/GIF면 그 배경은 건드리지 않는다 → 글씨만 바뀐다.
   const my = ++navSeq;
   const key = liveKey(slide);
-  const reuse = !!key && key === state.bgKey && !!state.bgLayer?.isConnected;
-  const incoming = await makeStageDecoded(slide, reuse);   // 이미지 디코드 후 애니메이션 시작(깜박임 방지)
+  const reuse = canReuseLive(key);
+  const incoming = await makeStageDecoded(slide, reuse);   // 이미지 디코드·영상 첫 장면 후 애니메이션 시작(깜박임 방지)
   if (my !== navSeq) return;                        // 그 사이 더 최신 이동/렌더가 시작됨 → 그쪽이 그린다
   // 디코드하는 동안 바닥 배경이 바뀌었으면(드묾) 투명 스테이지가 어긋난다 → 그냥 새로 그린다.
-  if (reuse !== (!!key && key === state.bgKey && !!state.bgLayer?.isConnected)) { renderNow(); return; }
+  if (reuse !== canReuseLive(key)) { renderNow(); return; }
   const outgoing = state.stage;                     // 기다린 뒤에 잡는다 — 연타 중이면 직전 전환의 결과가 나간다
   state.stage = incoming;
 
-  incoming.style.transition = "none";
+  let pending = false;
   if (transition === "fade") {
-    // 부드러운 디졸브: 나가는 "배경"만 불투명하게 바닥에 유지(→ 어느 순간에도 검정 없음)
-    // 하고, 그 위에서 옛 글씨는 사라지고 새 배경·글씨가 페이드인 → 실제로 스르륵 바뀌는
-    // 게 보인다. 옛 글씨와 새 글씨가 대칭으로 교차(옛↓ 새↑)해 겹침도 과하지 않다.
-    const outEls = outgoing.querySelector(":scope > .layer-elements");
-    const inEls = incoming.querySelector(":scope > .layer-elements");
-    // 배경을 이어 쓰는 중이면 페이드시킬 새 배경이 없다(바닥의 영상이 그대로 보인다).
-    const inBg = reuse ? null : incoming.querySelector(":scope > .layer-bg");
-    deck.appendChild(incoming);   // incoming = 위(나중 DOM), outgoing 배경이 바닥
+    // 배경 영상이 400ms 안에 첫 장면을 못 냈으면 그동안 스테이지 바탕을 투명하게 → 아래 이전 장이 비친다(검정 대신).
+    pending = !reuse && !bgSettled(incoming);
+    if (pending) incoming.classList.add("bg-pending");
+    incoming.style.transition = "none";
+    incoming.style.opacity = "0";
+    deck.appendChild(incoming);                     // incoming = 위(나중 DOM). 아래 장은 끝날 때까지 그대로(불투명)
+    void incoming.offsetWidth;                      // reflow — 0에서 시작하게
     const ease = `opacity ${DUR}ms ease`;
+    incoming.style.transition = ease;
     incoming.style.opacity = "1";
-    if (inBg) inBg.style.opacity = "0";     // 새 배경/글씨는 0에서 시작해 페이드인
-    if (inEls) inEls.style.opacity = "0";
-    void incoming.offsetWidth; // reflow
-    if (outEls) { outEls.style.transition = ease; outEls.style.opacity = "0"; } // 옛 글씨 페이드아웃
-    if (inBg) { inBg.style.transition = ease; inBg.style.opacity = "1"; }        // 새 배경 페이드인(같은 배경이면 티 안 남)
-    if (inEls) { inEls.style.transition = ease; inEls.style.opacity = "1"; }     // 새 글씨 페이드인
-    // (나가는 .layer-bg 는 opacity 1 그대로 = 바닥 → 검정 방지)
+    // 바닥 배경을 이어 쓰면 이전 장도 투명 스테이지(글씨만) → 옛 글씨는 같이 사라져야 한다.
+    // (지금 값에서 시작하므로 연타로 반쯤 떠오르던 장도 자연스럽게 내려간다)
+    if (reuse) { outgoing.style.transition = ease; outgoing.style.opacity = "0"; }
   } else { // slide: 나란히 밀기(둘 다 불투명이라 검정 문제 없음)
+    incoming.style.transition = "none";
     deck.appendChild(incoming);   // incoming = 위(나중 DOM)
     incoming.style.transform = `translateX(${dir > 0 ? 100 : -100}%)`;
     void incoming.offsetWidth; // reflow
@@ -240,20 +303,21 @@ async function transitionTo(newIndex) {
     }
   }
 
-  setTimeout(() => {
-    outgoing.remove();
-    incoming.style.transition = incoming.style.transform = incoming.style.opacity = "";
-    // fade에서 만졌던 내부 레이어 인라인 스타일 원복(다음 전환에 재사용되므로)
-    for (const layer of incoming.querySelectorAll(":scope > .layer-bg, :scope > .layer-elements")) {
-      layer.style.transition = layer.style.opacity = "";
-    }
-    if (state.stage !== incoming) return;   // 그 사이 다른 전환이 시작됨 → 배경은 그쪽이 관리
-    if (!reuse) {
-      dropLiveBg();                          // 옛 배경 영상 정리(새 배경이 이미 위를 덮고 있다)
-      if (key) hoistLiveBg(incoming, key);   // 새 배경이 영상/GIF면 다음 슬라이드를 위해 살려둔다
-    }
-    prepareSoon();
-  }, DUR + 40);
+  // 정리는 전환이 **실제로 끝난 뒤**에(브라우저가 바쁘거나 창이 가려져 늦게 끝나도 아래 장을 먼저 치우지 않게).
+  // 연타로 이 장이 다음 전환의 "나가는 장"이 되어 전환이 바뀌면(취소) 정리는 그 다음 전환이 한다.
+  const anim = incoming.getAnimations?.().find((a) => a.transitionProperty === (transition === "fade" ? "opacity" : "transform"));
+  const ended = anim
+    ? await Promise.race([anim.finished.then(() => true, () => false), sleep(DUR + 5000).then(() => true)])
+    : await sleep(DUR + 40).then(() => true);
+  if (pending) await whenBgSettled(incoming);
+  if (!ended || !incoming.isConnected) return;     // 다음 전환이 이어받았거나 renderNow가 화면을 갈았다
+  incoming.classList.remove("bg-pending");
+  incoming.style.transition = incoming.style.transform = incoming.style.opacity = "";
+  // 새 장이 다 덮었다 → 아래(이전 장·연타로 쌓인 장·벗어난 바닥 배경)를 치운다.
+  clearBelow(incoming, reuse);
+  if (state.stage !== incoming) return;             // 그 사이 다른 전환이 시작됨 → 배경은 그쪽이 관리
+  if (!reuse && key) hoistLiveBg(incoming, key);    // 새 배경이 영상/GIF면 다음 슬라이드를 위해 살려둔다
+  prepareSoon();
 }
 
 // ---- 이웃 장 미리 준비(2026-12-07) ----

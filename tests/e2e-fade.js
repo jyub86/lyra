@@ -111,6 +111,10 @@ const HOOK = () => {
       && ["opacity", "transform"].includes(a.transitionProperty));
     if (!anims.length) return;
     anims.forEach((a) => a.pause());
+    // 새 장의 배경이 아직인 채 시작했는가(새 영상 층을 새 장 바로 아래로 꺼냈거나 · 그림이 아직이라 bg-pending) — 그러면 이전 배경을 지키는 길이다
+    const top = document.getElementById("deck").lastElementChild, prev = top?.previousElementSibling;
+    window.__pendingStart = !!top?.classList.contains("bg-pending")
+      || (!!prev?.classList.contains("layer-bg") && [...prev.querySelectorAll("video")].some((v) => v.readyState < 2 || v.classList.contains("bg-fade")));
     window.__fade = anims; mo.disconnect();
   });
   mo.observe(deck, { childList: true });
@@ -178,18 +182,24 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
       }
       await page.evaluate(() => window.__fade.forEach((a) => a.play()));
     }
+    const pendingStart = got && await page.evaluate(() => window.__pendingStart);
     const B = await rest();
-    const worst = Math.max(0, ...frames.map((f) => outOfMix(f, A, B)));
-    const darker = Math.max(0, ...frames.map((f) => darkerThanBoth(f, A, B)));
+    // 새 배경 영상이 전환 동안 아직 오지 않았으면(스테이징처럼 먼 저장소) 전환의 끝은 "이전 배경 + 새 글씨"다 — 그 끝 프레임(E)도 끝점으로 본다.
+    // 이때는 옛 글씨(아래 장)·새 글씨(위 장)가 따로 사라지고 떠올라 겹친 글자 픽셀이 배경 쪽으로 묽어진다 → 바닥 영상 이어 쓰기와 같은 판정(검정만 엄격히).
+    const E = frames[frames.length - 1] || B;
+    const held = pendingStart || outOfMix(E, B, B) > 0.01;
+    const worst = Math.max(0, ...frames.map((f) => Math.min(outOfMix(f, A, B), outOfMix(f, A, E))));
+    const darker = Math.max(0, ...frames.map((f) => Math.min(darkerThanBoth(f, A, B), darkerThanBoth(f, A, E))));
     const lums = frames.map(meanLum);
     if (process.env.E2E_DEBUG) console.log(`  ${label} ${name} 프레임 ${frames.length}`);
     // 바닥 영상을 이어 쓸 때는 옛 글씨와 새 글씨가 반투명으로 겹쳐 글자 가장자리가 두 장보다 조금 밝을 수 있다(검정 쪽이 아니다).
     // 바닥 영상을 이어 쓸 때(두 스테이지가 투명 — 글씨만): 옛 글씨와 새 글씨가 같은 자리에 반투명으로 겹친 픽셀은 배경색 쪽으로
     // 조금 묽어진다(두 장보다 어두울 수 있다). 검정이 아니라 배경(크로마) 쪽이므로 검은 픽셀만 따로 본다.
     const black = Math.max(0, ...frames.map((f) => darkShare(f))) - Math.max(darkShare(A), darkShare(B));
-    const pass = opts.textOverlap ? black < 0.001 && darker < 0.02 : darker < 0.001 && worst < 0.003;
+    const loose = opts.textOverlap || held;
+    const pass = loose ? black < 0.001 && darker < 0.02 : darker < 0.001 && worst < 0.003;
     check(`${label} · ${name} · 멈춘 프레임 11장이 두 장의 섞임뿐${opts.textOverlap ? "(겹친 글자 픽셀은 배경 쪽으로)" : ""}`, got && pass,
-      `${got ? "" : "전환을 못 잡음 · "}두 장보다 어두운 픽셀 ${(darker * 100).toFixed(2)}% · 섞임 밖 ${(worst * 100).toFixed(2)}% · 밝기 ${meanLum(A)}→[${lums.join(",")}]→${meanLum(B)}`);
+      `${got ? "" : "전환을 못 잡음 · "}두 장보다 어두운 픽셀 ${(darker * 100).toFixed(2)}% · 섞임 밖 ${(worst * 100).toFixed(2)}%${held ? ` · 새 배경이 늦어 이전 배경을 지킴(검은 픽셀 ${(black * 100).toFixed(2)}%)` : ""} · 밝기 ${meanLum(A)}→[${lums.join(",")}]→${meanLum(B)}`);
     strips.push({ name, frames: [A, ...frames, B] });
   }
   // ② 실제 시간. prevBg = 새 장의 배경이 늦는 동안 이전 장의 배경색이 남고(그 위 이전 글씨는 사라진다) 새 글씨만 얹힌다 —
@@ -265,7 +275,9 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
     return off / n;
   };
   const goto = async (i) => {
-    await api("present_goto", { service_id: sid, page_index: i });
+    // 발표 창 키로(번호 + Enter) — 서버로 보내면 스테이징 WebKit은 Access 머리가 소켓에 안 실려 알림을 못 받고 한 장씩 어긋났다
+    for (const ch of String(i + 1)) await page.keyboard.press(ch);
+    await page.keyboard.press("Enter");
     await page.waitForFunction((i) => document.querySelector("#deck > .slide-layers:last-child")?.textContent.includes(i), [null, "윗 글씨 하나", null, "윗 글씨 둘", null, "윗 글씨 셋", null, "윗 글씨 넷"][i - 16] || "", { timeout: 8000 }).catch(() => {});
   };
   async function pendingCase(name, key, ms, { bandUntil = ms, then = null } = {}) {
@@ -317,7 +329,7 @@ async function runDevice(browserType, label, viewport, ctxOpts, sid, plan) {
 
   // ⑥ 떼어 낸 채 재생 중인 영상이 남지 않는다(버린 스테이지의 영상을 놓는다 — 리뷰 2026-12-08): 영상 장 사이를 빠르게 40번 오간다
   {
-    await api("present_goto", { service_id: sid, page_index: 6 });
+    await page.keyboard.press("7"); await page.keyboard.press("Enter");   // 7장(키로 — 위 goto와 같은 이유)
     await sleep(800);
     for (let k = 0; k < 40; k++) { await page.keyboard.press(k % 4 < 2 ? "ArrowRight" : "ArrowLeft"); await sleep(45); }
     await sleep(1500);

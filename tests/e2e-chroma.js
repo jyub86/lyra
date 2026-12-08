@@ -81,6 +81,10 @@ const HOOK = () => {
       || (a.effect?.target?.id === "screen" && a.transitionProperty === "background-color"));
     if (!anims.some((a) => a.transitionProperty === "opacity")) return;
     anims.forEach((a) => a.pause());
+    // 새 장의 배경이 아직인 채 시작했는가(새 영상 층을 새 장 바로 아래로 꺼냈거나 · 그림이 아직이라 bg-pending) — 그러면 이전 배경을 지키는 길이다
+    const top = document.getElementById("deck").lastElementChild, prev = top?.previousElementSibling;
+    window.__pendingStart = !!top?.classList.contains("bg-pending")
+      || (!!prev?.classList.contains("layer-bg") && [...prev.querySelectorAll("video")].some((v) => v.readyState < 2 || v.classList.contains("bg-fade")));
     window.__fade = anims; mo.disconnect();
   });
   mo.observe(document.getElementById("deck"), { childList: true });
@@ -98,6 +102,8 @@ function barStats(f, deck, expect) {
   return { n, mean: sum.map((v) => Math.round(v / Math.max(1, n))), off: n ? off / n : 1 };
 }
 
+// 기기마다 새 발표 세션을 연다 → 끝나면 닫는다(세션은 8개까지 — 스테이징에 남기면 다음 시험이 새 세션을 못 연다).
+let openedSession = null;
 async function runDevice(browserType, label, viewport, screen, sid, sid2) {
   const chromium = browserType.name() === "chromium";
   const browser = await browserType.launch(chromium ? { executablePath: process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", args: ["--autoplay-policy=no-user-gesture-required"] } : {});
@@ -109,9 +115,13 @@ async function runDevice(browserType, label, viewport, screen, sid, sid2) {
   // 다시 열 때 서버가 느린 경우(교회 와이파이 · 클라우드 왕복): 발표 상태·예배 읽기를 700ms 늦춘다 → 그동안 무엇이 보이는지 잡힌다.
   let slowApi = false;
   await page.route(/\/api\/tools\/(get_presentation_state|get_service|present_start)\b/, async (route) => { if (slowApi) await sleep(700); route.continue(); });
+  // E2E_SLOWV=<ms>: 배경 영상 요청을 늦춘다(스테이징처럼 영상이 늦게 오는 경우를 로컬에서 — 이전 배경을 지키는 길을 탄다)
+  if (process.env.E2E_SLOWV) await page.route(/\.mp4/, async (route) => { await sleep(Number(process.env.E2E_SLOWV)); route.continue(); });
+  const wsAuthGap = !chromium && Object.keys(EXTRA).length > 0;
   const sockets = [];
   await page.routeWebSocket(/\/ws/, (ws) => { ws.connectToServer(); sockets.push(ws); });
   const session = `chroma${Math.random().toString(36).slice(2, 8)}`;
+  openedSession = session;
   const f11 = viewport.width === screen.width && viewport.height === screen.height;
   await page.goto(`${BASE}/presenter/?s=${session}&start=${sid}`);
   await page.waitForFunction(() => document.querySelector("#deck .slide-layers .el"), null, { timeout: 15000 });
@@ -170,13 +180,24 @@ async function runDevice(browserType, label, viewport, screen, sid, sid2) {
         }
         await page.evaluate(() => window.__fade.forEach((a) => a.play()));
       }
+      const pendingStart = got && await page.evaluate(() => window.__pendingStart);
       const B = await rest();
-      const worst = Math.max(0, ...frames.map((f) => outOfMix(f, A, B)));
-      const darker = Math.max(0, ...frames.map((f) => darkerThanBoth(f, A, B)));
+      // 새 배경(영상)이 전환 동안 아직 오지 않았으면 전환의 끝 = "이전 배경 + 새 글씨"(이전 배경을 지킨다) — 그 끝 프레임(E)도 끝점으로 본다.
+      // 그러면 E 자체에 검정이 없어야 한다(아래 darkShare). 영상이 제때 오면 E = B라 예전과 같다.
+      const E = frames[frames.length - 1] || B;
+      const held = pendingStart || outOfMix(E, B, B) > 0.01;   // 전환이 끝났는데 아직 새 배경이 아니다 = 이전 배경을 지키는 중
+      // 그때는 옛 글씨(아래 장 안)와 새 글씨(위 장)가 따로 사라지고 떠올라, 두 글씨가 겹친 픽셀이 잠깐 배경 쪽으로 묽어진다(검정 아님) →
+      // 글씨 띠(T(): 장 높이의 0.62~0.87)만 섞임 판정에서 빼고, 검정은 화면 전체에서 따로 본다(heldDark).
+      const textBand = held ? (f, i) => { const y = Math.floor(i / 3 / f.w), x = (i / 3) % f.w;
+        return x >= deckBox.x && x <= deckBox.x + deckBox.width && y >= deckBox.y + deckBox.height * 0.6 && y <= deckBox.y + deckBox.height * 0.89; } : null;
+      const worst = Math.max(0, ...frames.map((f) => Math.min(outOfMix(f, A, B, 14, textBand), outOfMix(f, A, E, 14, textBand))));
+      const darker = Math.max(0, ...frames.map((f) => Math.min(darkerThanBoth(f, A, B, 14, textBand), darkerThanBoth(f, A, E, 14, textBand))));
+      const heldDark = Math.max(0, ...frames.map((f) => darkShare(f) - darkShare(A)));
+      const endDark = Math.max(heldDark, darkShare(E) - darkShare(A));
       const barsChange = hasBars && expect[i].some((v, k) => v !== expect[i + 1][k]);
       check(`${label} · ${names[i]} → ${names[i + 1]} · 멈춘 프레임 11장(전체 화면 · 여백 포함)이 두 장의 섞임뿐${barsChange ? " · 여백도 함께 바뀜" : ""}`,
-        got && darker < 0.001 && worst < 0.003 && (!barsChange || bgPaused),
-        `${got ? "" : "전환을 못 잡음 · "}두 장보다 어두운 ${pct(darker)} · 섞임 밖 ${pct(worst)} · 여백 전환 ${bgPaused} · 밝기 ${meanLum(A)}→[${frames.map(meanLum).join(",")}]→${meanLum(B)}`);
+        got && darker < 0.001 && worst < 0.003 && endDark < 0.002 && (!barsChange || bgPaused),
+        `${got ? "" : "전환을 못 잡음 · "}두 장보다 어두운 ${pct(darker)} · 섞임 밖 ${pct(worst)} · 검은 픽셀 늘어남 ${pct(endDark)}${held ? " · 새 배경이 늦어 이전 배경을 지킴(글씨 띠는 겹침 묽어짐 허용)" : ""} · 여백 전환 ${bgPaused} · 밝기 ${meanLum(A)}→[${frames.map(meanLum).join(",")}]→${meanLum(B)}`);
     }
   }
   // 지금 4번(초록 다섯). 하나 앞(영상)으로 갔다가 다시 초록으로 — 실제 시간에도 여백이 검정으로 튀지 않는지
@@ -196,7 +217,9 @@ async function runDevice(browserType, label, viewport, screen, sid, sid2) {
     const frames = []; let busy = true;
     const grab = (async () => { while (busy) { try { frames.push(decodePng(await page.screenshot({ animations: "allow", timeout: 3000 }))); } catch { await sleep(20); } } })();
     slowApi = true;
+    const kNav = frames.length;   // 주소가 바뀐(commit) 순간까지 찍은 장 수
     await how();
+    const kCommit = frames.length;
     await page.waitForFunction(() => document.querySelector("#deck .slide-layers .el"), null, { timeout: 15000 });
     await sleep(700);
     busy = false; await grab;
@@ -210,8 +233,9 @@ async function runDevice(browserType, label, viewport, screen, sid, sid2) {
     const allZero = (f) => { let n = 0, lit = 0; for (let i = 0; i < f.px.length; i += 3 * 97) { n++; if (f.px[i] + f.px[i + 1] + f.px[i + 2] > 6) lit++; } return lit / n < 0.005; };
     let skipped = 0;
     if (!chromium) {
+      // 그 빈 캡처는 주소가 바뀌는 순간(how()가 commit으로 끝나는 즈음)에 찍힌다 — 실제 네트워크(스테이징)에선 commit이 늦어 몇 장 뒤다.
       const k = frames.findIndex(allZero);
-      if (k >= 0 && k <= 3 && !allZero(frames[k + 1] || frames[k])) { frames.splice(k, 1); skipped = 1; }
+      if (k >= Math.max(0, kNav - 1) && k <= kCommit + 2 && !allZero(frames[k + 1] || frames[k]) && !allZero(frames[k - 1] || frames[k + 1])) { frames.splice(k, 1); skipped = 1; }
     }
     let worst = 0, black = 0;
     for (const f of frames) {
@@ -233,8 +257,8 @@ async function runDevice(browserType, label, viewport, screen, sid, sid2) {
   await reopen("새로 고침(초록 장)", () => page.reload({ waitUntil: "commit" }), 4);
   await reopen("같은 세션 주소로 다시 열기(초록 장)", () => page.goto(`${BASE}/presenter/?s=${session}`, { waitUntil: "commit" }), 4);
   // 파랑 장에서 ?start=같은 예배(▶ 발표를 다시 누름 — 같은 예배면 위치를 지킨다)
-  await page.keyboard.press("Home").catch(() => {});
-  await api("present_goto", { session, service_id: sid, page_index: 1 });
+  // 발표 창 키로(번호 + Enter = 그 장 · 발표 창 → 서버는 HTTP) — 스테이징 WebKit은 Access 머리가 소켓에 안 실려 서버 알림을 못 받는다
+  await page.keyboard.press("2"); await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.querySelector("#deck > .slide-layers:last-child")?.textContent.includes("파랑"), null, { timeout: 8000 });
   await reopen("▶ 발표 다시(?start=같은 예배, 파랑 장)", () => page.goto(`${BASE}/presenter/?s=${session}&start=${sid}`, { waitUntil: "commit" }), 1);
 
@@ -253,14 +277,18 @@ async function runDevice(browserType, label, viewport, screen, sid, sid2) {
     const worst = Math.max(0, ...frames.map((f) => outOfMix(f, A, A)));
     check(`${label} · WebSocket 끊김 → 다시 연결 — ${frames.length}프레임 내내 화면 그대로`, sockets.length > before && worst < 0.003,
       `다시 붙음 ${sockets.length > before} · 달라진 픽셀 ${pct(worst)}`);
-    // 다시 붙은 뒤에도 따라간다
+    // 다시 붙은 뒤에도 따라간다(서버 알림 = 소켓). Access 뒤(스테이징)의 WebKit은 시험의 서비스 토큰 머리가 소켓에 실리지 않아
+    // 서버 알림을 못 받는다(시험 도구 한계 — 크로미움은 실린다 · 사람 로그인은 쿠키라 상관없다) → 그 경우는 건너뛴다고 적는다.
+  }
+  if (wsAuthGap) console.log(`⏭ ${label} · 다시 연결 뒤 서버 넘기기 따라가기 · 같은 세션이 다른 예배로 바뀜 — 건너뜀(Access 뒤 WebKit: 서비스 토큰 머리가 소켓에 안 실림)`);
+  else {
     await api("present_goto", { session, service_id: sid, page_index: 0 });
     const follows = await page.waitForFunction(() => document.querySelector("#deck > .slide-layers:last-child")?.textContent.includes("초록 하나"), null, { timeout: 8000 }).then(() => true, () => false);
     check(`${label} · 다시 연결 뒤에도 서버 넘기기를 따라간다`, follows);
   }
 
   // ⑤ 같은 세션이 다른 예배로(다른 편집기에서 ▶ 발표) — 두 장의 섞임뿐
-  {
+  if (!wsAuthGap) {
     const A = await rest();
     const frames = []; let busy = true;
     const grab = (async () => { while (busy) frames.push(await shot()); })();
@@ -324,7 +352,7 @@ try {
         { stdout: "pipe", stderr: "inherit", env: process.env });
       const out = await new Response(child.stdout).text();
       await child.exited;
-      for (const line of out.split("\n")) if (/^(✅|❌) /.test(line)) { console.log(line); results.push({ ok: line.startsWith("✅") }); }
+      for (const line of out.split("\n")) { if (/^(✅|❌) /.test(line)) { console.log(line); results.push({ ok: line.startsWith("✅") }); } else if (line.startsWith("⏭")) console.log(line); }
       if (child.exitCode && !out.includes("❌")) check(`${label} · 실행`, false, `종료 코드 ${child.exitCode}`);
       continue;
     }
@@ -333,6 +361,7 @@ try {
 } catch (e) {
   console.error(e); check("실행", false, String(e?.message || e));
 } finally {
+  if (openedSession) await api("present_session_end", { session: openedSession }).catch(() => {});
   server?.kill();
 }
 const failed = results.filter((r) => !r.ok).length;

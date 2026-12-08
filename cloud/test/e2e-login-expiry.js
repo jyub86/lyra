@@ -195,7 +195,7 @@ try {
     const clocks = await P.ev(`[${exp5}, ${exp5 - 2}].map((t) => { const d = new Date(t * 1000); const h = d.getHours(); return (h < 12 ? '오전' : '오후') + ' ' + (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0'); })`);
     const clock = { includes: (t) => clocks.some((c) => t.includes(c)) };
     const has = (t) => clock.includes(t);
-    check("5시간 남음 → 상단바 아래 띠: 끝나는 시각 · 예배 중 멈출 수 있음 · 이메일 코드 · [다시 로그인]", !!b && has(b.text) && /예배 중에 끝나면 넘기기가 멈출 수 있어요/.test(b.text) && /이메일로 받은 코드/.test(b.text) && /다시 로그인/.test(b.text) && !b.expired,
+    check(d.phone ? "5시간 남음 → 상단바 아래 띠: 끝나는 시각 · 예배 중 멈출 수 있음 · [다시 로그인] · 휴대폰은 둘째 줄(이메일 코드 안내) 숨김 — 띠가 낮다" : "5시간 남음 → 상단바 아래 띠: 끝나는 시각 · 예배 중 멈출 수 있음 · 이메일 코드 · [다시 로그인]", !!b && has(b.text) && /예배 중에 끝나면 넘기기가 멈출 수 있어요/.test(b.text) && (d.phone ? !/이메일로 받은 코드/.test(b.text) : /이메일로 받은 코드/.test(b.text)) && /다시 로그인/.test(b.text) && !b.expired,
       b ? b.text.replace(/\s+/g, " ").slice(0, 120) : "(없음)");
     check("띠가 화면 안 · 상단바를 덮지 않음 · 가로로 넘치지 않음 · 단추가 맨 위", !!b && b.left >= 0 && b.right <= b.vw && b.belowBar && b.docW <= b.vw && b.btnOnTop, b && JSON.stringify({ l: Math.round(b.left), r: Math.round(b.right), vw: b.vw, docW: b.docW }));
     if (d.touch) check("손가락 기기: [다시 로그인]·✕ 44px", b && b.btnH >= 44 && b.xH >= 44, b && `${b.btnH}/${b.xH}px`);

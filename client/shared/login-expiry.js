@@ -55,11 +55,14 @@ export function clockText(deadline, now = Date.now()) {
 export const RELOGIN_HINT = "다시 로그인하면 그때부터 24시간 동안 쓸 수 있습니다 — 이메일로 받은 코드를 넣어야 합니다.";
 
 // 띠·세션 고르기 창에 쓰는 문장.
+// 끝나는 때를 모르면(whoami를 못 받았는데 서버가 로그인 끝남이라 했다) 시각 없이 말한다.
 export function loginText(stage, deadline, now = Date.now()) {
-  const at = clockText(deadline, now);
+  const known = Number.isFinite(deadline) && deadline > 0;
   if (stage === "expired") {
-    return `로그인이 ${at}에 끝났습니다. 넘기기·저장이 서버에 닿지 않습니다 — 다시 로그인하세요.`;
+    return `로그인이 ${known ? `${clockText(deadline, now)}에 ` : ""}끝났습니다. 넘기기·저장이 서버에 닿지 않습니다 — 다시 로그인하세요.`;
   }
+  if (!known) return "";
+  const at = clockText(deadline, now);
   if (stage === "soon" || stage === "last") {
     return `로그인이 ${at}에 끝납니다. 예배 중에 끝나면 넘기기가 멈출 수 있어요.`;
   }

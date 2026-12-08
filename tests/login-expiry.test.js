@@ -63,6 +63,10 @@ describe("문장", () => {
     expect(L.loginText("last", d, now)).toBe(L.loginText("soon", d, now));
     expect(L.loginText("expired", d, d + 60000)).toMatch(/^로그인이 오늘 오전 10:12에 끝났습니다\. .*다시 로그인하세요\.$/);
     expect(L.loginText("none", d, now)).toBe("");
+    // 끝나는 때를 모르는데 서버가 끝났다고 했다 — 시각 없이("1월 1일 오전 9:00" 같은 0시각이 아니다)
+    expect(L.loginText("expired", null)).toBe("로그인이 끝났습니다. 넘기기·저장이 서버에 닿지 않습니다 — 다시 로그인하세요.");
+    expect(L.loginText("expired", 0)).not.toMatch(/1월 1일/);
+    expect(L.loginText("soon", null)).toBe("");
     expect(L.RELOGIN_HINT).toMatch(/이메일로 받은 코드/);
     expect(L.RELOGIN_HINT).toMatch(/24시간/);
   });
@@ -299,6 +303,13 @@ describe("편집기 소스 가드", () => {
     expect(rule).not.toMatch(/position:\s*fixed/);
     expect(rule).toMatch(/flex: none/);
     expect(js).toMatch(/const below = band && !band\.hidden \? band : bar;/);
+  });
+  test("끝나는 때를 몰라도(whoami 실패) 서버가 끝났다 하면 시각 없는 빨간 띠 · 휴대폰은 둘째 줄(안내)을 숨긴다", () => {
+    expect(js).toMatch(/if \(login\.deadline == null && !login\.lost\) return null;/);
+    expect(js).toMatch(/if \(login\.deadline == null\) return null;\s*\/\/ 끝나는 때를 모른다/);
+    const css = read("client/editor/editor.css");
+    const phone = css.slice(css.lastIndexOf("@media screen and (max-width: 767px)"));
+    expect(phone).toMatch(/\.login-banner \.login-warn-hint \{ display: none; \}/);
   });
   test("401은 서버 거절로 치지 않는다(isAuthLost와 같게 — 발표 창 직통을 취소하지 않는다)", () => {
     expect(js).toMatch(/e\.status >= 400 && e\.status < 500 && e\.status !== 401/);

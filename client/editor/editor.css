@@ -1171,6 +1171,7 @@ body.touch .tile .cap .del { opacity: 1; }
   .login-banner { align-self: stretch; width: auto; max-width: none; margin: 0 4px 6px; font-size: 13px; }
   .login-warn, .login-banner { flex-wrap: wrap; }
   .login-relogin { flex: 1 1 auto; }
+  .login-banner .login-warn-hint { display: none; }   /* 휴대폰: 둘째 줄(이메일 코드 안내)은 [다시 로그인] 확인창이 다시 말한다 — 띠를 낮게(목록이 덜 밀린다) */
 }
 @media screen and (pointer: coarse) {
   .login-relogin, .login-x { min-height: 44px; }

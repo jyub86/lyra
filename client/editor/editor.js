@@ -5539,6 +5539,7 @@ function loginLost() {
 }
 // 띠에 적는 시각 — 서버가 끝났다고 했는데 아직 끝나는 때 전이면 "끝났습니다"는 그 실패 때를 적는다(미래 시각에 "끝났습니다"가 되지 않게).
 function shownDeadline() {
+  if (login.deadline == null) return null;   // 끝나는 때를 모른다 — 문장이 시각 없이 말한다
   return login.lost ? Math.min(login.deadline, login.lostAt ?? login.deadline) : login.deadline;
 }
 // ✕로 닫은 단계는 이 기기에 기억한다(같은 로그인 동안만 — 끝나는 때가 바뀌면 = 다시 로그인했으면 잊는다). 새로 고칠 때마다 다시 뜨지 않게.
@@ -5553,7 +5554,7 @@ function saveLoginDismissed() {
   try { localStorage.setItem(LOGIN_DISMISS_KEY, JSON.stringify({ deadline: login.deadline, stage: login.dismissed })); } catch {}
 }
 function loginWarningBox(onRelogin) {
-  if (login.deadline == null) return null;
+  if (login.deadline == null && !login.lost) return null;
   const stage = login.stage === "expired" ? "expired" : loginStage(login.deadline);
   if (stage === "none") return null;
   const box = elx("div", "login-warn" + (stage === "expired" ? " expired" : ""));

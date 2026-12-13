@@ -1088,10 +1088,11 @@ body.select-mode .slide-row.primary:not(.sel) { box-shadow: none; }   /* 고르�
 #menu-add-templates .menu-item { padding-left: 36px; }
 /* 키보드로 닿으면 ✕도 보인다 */
 .slide-row .del:focus-visible, .tile .cap .del:focus-visible { opacity: 1; }
-/* 타일 머리: 마우스 데스크톱은 편집 = 아이콘만, ✕는 자리를 차지하지 않고 올렸을 때·키보드로 닿았을 때 이름 위에 뜬다 */
-body:not(.touch) .tile .cap { position: relative; }
+/* 타일 머리: 마우스 데스크톱은 편집 = 아이콘만, ✕는 자리를 차지하지 않고 올렸을 때·키보드로 닿았을 때 이름 위에 뜬다.
+   ✕의 기준은 단추 묶음(.cap-acts)의 **왼쪽 바깥** — 예전엔 머리 오른쪽 끝(right: 6px)이라 맨 끝 단추인 숨기기(눈) 바로 위에 떠서
+   올리면 숨기기를 덮었다(2026-12-13 오너 보고: 숨기기를 누를 수 없음). 지금은 [이름 … ✕][편집][숨기기] — 숨기기와 편집 하나만큼 떨어진다. */
 body:not(.touch) .tile .cap .edit-tile .lbl { display: none; }
-body:not(.touch) .tile .cap .del { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: var(--panel3); }
+body:not(.touch) .tile .cap .del { position: absolute; right: calc(100% + 6px); top: 50%; transform: translateY(-50%); background: var(--panel3); }
 
 .col-head .select-toggle, .tiles-head .select-toggle { align-items: center; gap: 5px; }
 
@@ -1134,13 +1135,16 @@ body:not(.touch) .tile .cap .del { position: absolute; right: 6px; top: 50%; tra
 /* 손가락 기기(휴대폰·아이패드)의 타일 머리: 1줄 [번호 종류 제목……] / 2줄 [편집 · 숨기기 · 지우기](아이콘만, 44px).
    한 줄에 다 넣으면 단추 셋(+ "편집" 글자)이 자리를 먹어 제목이 두 글자로 잘리고(아이패드), 종류가 세 줄로 접히고(휴대폰),
    ✕는 칸 밖으로 밀려 안 보였다. 마우스 데스크톱은 위의 한 줄 배치(✕는 올렸을 때) 그대로. */
-.tile .cap .cap-acts { display: contents; }   /* 마우스 데스크톱: 껍데기 없이 예전 한 줄 그대로 */
+/* 마우스 데스크톱: 예전 한 줄 그대로 — 묶음은 ✕를 띄울 기준(relative)일 뿐 */
+.tile .cap .cap-acts { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; position: relative; }
 body.touch .tile .cap { flex-wrap: wrap; row-gap: 2px; padding: 6px 4px 4px 10px; }
 body.touch .tile .cap .cap-acts { display: flex; flex: 0 0 100%; justify-content: flex-end; gap: 6px; }
 body.select-mode .tile .cap .cap-acts { display: none; }
 body.touch .tile .cap .edit-tile .lbl { display: none; }
 body.touch .tile .cap button { min-width: 44px; min-height: 44px; padding: 0; }
 body.touch .tile .cap .del { opacity: 1; }
+/* ✕: 손가락 기기에선 숨기기(눈)와 칸을 더 띄우고 테두리만 — 리스트의 ✕(v4.33)와 같은 모양. 눌러도 확인창이 먼저 뜬다 */
+body.touch .tile .cap .del { margin-left: 10px; border: 1px solid rgba(247,118,142,.55); }
 
 /* 로그인 끝나기 전 안내 띠(클라우드 · client/shared/login-expiry.js) — 상단바 바로 아래, 화면 가운데. 끝나기 6시간 전부터(✕로 닫으면 1시간 전에 한 번 더),
    끝났으면 닫을 수 없다. 발표 화면(출력)에는 없다 — 편집기만. */

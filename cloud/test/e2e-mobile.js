@@ -213,6 +213,13 @@ try {
       return { badgeMax, labelMax, labelMinW, btns, tabs, tvBottom: Math.round(tvb.bottom), vh: innerHeight, docW: document.documentElement.scrollWidth - innerWidth }; })()`);
     check("타일 머리: 종류·제목이 한 줄(22px 이하) · 제목 자리 60px 이상 · 가로 넘침 없음", tv.badgeMax <= 22 && tv.labelMax <= 22 && tv.labelMinW >= 60 && tv.docW <= 0, JSON.stringify({ b: tv.badgeMax, l: tv.labelMax, w: tv.labelMinW, docW: tv.docW }));
     if (d.touch) check("손가락 기기 타일 단추(편집·숨기기·✕) 44px · 타일 안 · ✕ 보임", tv.btns.length === 3 && tv.btns.every((b) => b.w >= 44 && b.h >= 44 && b.in) && tv.btns[2].op === "1", JSON.stringify(tv.btns));
+    // ✕가 숨기기(눈)를 덮지 않는다(2026-12-13 오너 보고) — 마우스는 타일에 올려 ✕를 띄운 뒤, 두 단추 가운데를 눌렀을 때 맞는 단추인지
+    { const t0 = await P.center(".tile", 0); if (!d.touch) { await P.hover(t0.x, t0.y); await sleep(200); }
+      const hd = await P.ev(`(() => { const cap = document.querySelector('.tile .cap'); const R = (s) => cap.querySelector(s).getBoundingClientRect();
+        const h = R('.hide'), x = R('.del'), e = R('.edit-tile'); const hit = (r) => document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)?.closest('button')?.className || '';
+        const ov = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+        return { ovHide: Math.round(ov(h, x)), ovEdit: Math.round(ov(e, x)), hitHide: hit(h), hitDel: hit(x), hitEdit: hit(e), gap: Math.round(x.left - h.right), delOp: getComputedStyle(cap.querySelector('.del')).opacity }; })()`);
+      check(`타일 ✕가 숨기기·편집을 덮지 않는다${d.touch ? " · 숨기기와 12px 이상 떨어짐" : "(올렸을 때)"}`, hd.ovHide === 0 && hd.ovEdit === 0 && /\bhide\b/.test(hd.hitHide) && /\bdel\b/.test(hd.hitDel) && /edit-tile/.test(hd.hitEdit) && hd.delOp === "1" && (!d.touch || hd.gap >= 12), JSON.stringify(hd)); }
     if (d.phone) {
       check("휴대폰 타일 보기: 아래 탭(순서·편집·속성) 감춤 · 타일이 화면 끝까지", tv.tabs === "none" && tv.tvBottom >= tv.vh - 1, JSON.stringify({ tabs: tv.tabs, bottom: tv.tvBottom, vh: tv.vh }));
       const before = await P.ev(`document.querySelector('.tile.primary')?.dataset.id`);

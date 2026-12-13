@@ -159,4 +159,17 @@ describe("v4.41 휴대폰 손보기(2026-12-07)", () => {
     expect(noComments).toMatch(/body\.touch \.tile \.cap \.cap-acts\s*\{[^}]*flex:\s*0 0 100%/);
     expect(js).toMatch(/<span class="cap-acts"><button class="edit-tile"/);
   });
+
+  test("타일 머리의 ✕가 숨기기(눈)를 덮지 않는다(2026-12-13) — 데스크톱은 단추 묶음 왼쪽 바깥에 뜨고, 손가락 기기는 숨기기와 더 띄운다", () => {
+    // 예전: ✕ = 머리 오른쪽 끝(right: 6px) = 맨 끝 단추인 숨기기 바로 위 → 올리면 숨기기를 누를 수 없었다
+    const del = noComments.match(/body:not\(\.touch\) \.tile \.cap \.del\s*\{([^}]*)\}/)?.[1] || "";
+    expect(del).toMatch(/position:\s*absolute/);
+    expect(del).toMatch(/right:\s*calc\(100% \+/);   // 기준 = .cap-acts의 왼쪽 바깥
+    expect(noComments).toMatch(/\.tile \.cap \.cap-acts\s*\{[^}]*position:\s*relative/);
+    expect(noComments).not.toMatch(/body:not\(\.touch\) \.tile \.cap\s*\{\s*position:\s*relative/);
+    // 손가락 기기: ✕는 숨기기와 떨어져 있고 테두리만(리스트의 ✕와 같은 모양)
+    expect(noComments).toMatch(/body\.touch \.tile \.cap \.del\s*\{[^}]*margin-left:\s*10px/);
+    // DOM 순서 그대로: 편집 · 숨기기 · 지우기
+    expect(js).toMatch(/<button class="edit-tile"[\s\S]*?<button class="hide[\s\S]*?<button class="del danger"/);
+  });
 });

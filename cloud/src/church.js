@@ -27,6 +27,7 @@ import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { scanMedia } from "./media-scan.js";
 import { migrateViewLinks, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
 import { MCP_LOG_SQL, createMcpGuard } from "./mcp-guard.js";
+import { EDIT_LOG_SQL, createEditLog } from "./edit-log.js";
 import { migrateLibrary, LIBRARY_TOOL_NAMES } from "./library.js";
 import { signDownload } from "./uploads.js";
 import { teamOrigin } from "./access.js";
@@ -95,6 +96,7 @@ export class Church extends DurableObject {
     this.db.exec(DO_SQL);
     this.db.exec(UPLOAD_SQL);
     this.db.exec(MCP_LOG_SQL);
+    this.db.exec(EDIT_LOG_SQL);   // 바꾼 기록 · 장의 예전 판(트리거) — 클라우드 전용(edit-log.js)
     migrateViewLinks(this.db);   // view_links (+ 예전 DO에 include_hidden — 예전 링크는 0 = 숨긴 장 빠짐)
     migrateLibrary(this.db);     // PPT 라이브러리(library_items + trigram 색인 — 못 만들면 instr 검색)
     await loadTools();
@@ -123,6 +125,11 @@ export class Church extends DurableObject {
     if (this.mediaScanNeeded()) await this.kickMediaScan();
     // 원격 MCP 쓰기의 안전장치(쓰기 속도 제한·mcp_log) — 읽기 전용이면 쓰기 자체가 없으므로 두지 않는다.
     this.mcpGuard = this.readonly ? null : createMcpGuard({ db: this.db });
+    // 바꾼 기록(edit_log) — 쓰기 호출마다 한 줄 + 하루 첫 고침 전·많이 지우기 전 자동 스냅샷. 읽기 전용이면 쓰기가 없으므로 두지 않는다.
+    this.editLog = this.readonly ? null : createEditLog({
+      db: this.db,
+      exportService: async (sid) => get("export_service").handler({ service_id: sid, assets: false }, this.ctx_(null, null)),
+    });
     this.mcp = createChurchMcp({
       makeCtx: (actor, origin, identity) => this.ctx_(actor, null, { publicOrigin: origin, identity }),
       readonly: this.readonly,
@@ -139,6 +146,7 @@ export class Church extends DurableObject {
     const secret = this.env.LYRA_UPLOAD_SECRET;
     return makeCtx({
       db: this.db, storage: this.storage, events: this.events, present: this.presentStore, local: false, readonly: this.readonly, actor, origin,
+      audit: this.editLog ?? null,   // 바꾼 기록(Registry execute가 쓰기 호출 바깥에서 한 번 부른다)
       // 클라우드 전용 도구(cloud.tools.js)가 쓰는 것 — 설치판 도구는 보지 않는다.
       cloud: {
         uploads: this.uploads, kickMediaScan: () => this.kickMediaScan(), publicOrigin, identity,

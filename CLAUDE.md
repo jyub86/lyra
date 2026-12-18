@@ -28,6 +28,29 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.45 (바꾼 기록 · 되돌리기 — 클라우드 편집기 오른쪽 패널 [속성 | 사운드 | 기록])** — 구현 기준(현행). 2026-12-18 오너 결정(C안: 예배마다 기록 목록 + 되돌리기)
+> - **편집자·관리자만**: 탭(`#ptab-history`)은 `applyCloudUi`가 whoami 역할로 보인다(검토자 · 방송실 PC 토큰 · 자동화 봇엔 없음). 도구 5개 `cloud/src/history.tools.js` = 모두 **`min_role: "editor"` + `remote: false`**
+>   (`list_edit_log` · `get_slide_versions` · `restore_slide_version` · `undelete_slides` · `restore_snapshot_as_service`) → 원격 MCP 목록 수 그대로. 기록 읽기는 "changed"를 내지 않는다. **설치판에는 없다**(클라우드 DO만).
+> - **`edit_log`**(DO, 한 줄 = 성공한 쓰기 한 번 — 편집기 HTTP·소켓 · 원격 MCP · 주보 자동화): 시각 · 예배 · 행위자(`actorLabel`) · 종류 person/ai(원격 MCP)/auto(봇) · 도구 · 장 id(100개까지)+수 · 받은 rev ·
+>   짧은 한국어 요약(`cloud/src/edit-summary.js` `summarizeEdit` — 순수 함수 하나, set_slide_elements는 예전/새 요소를 비교해 글자·위치·크기·색·글꼴·요소 더함/지움) · 따온 글 ≤40자.
+>   Registry `execute()`의 `ctx.audit`(before/after) 한 곳에서 남긴다 — 안쪽 도구 호출(`_inner`)은 세지 않는다 · 기록이 실패해도 쓰기는 그대로. 색인 하나(`service_id, id`).
+> - **`slide_versions`**(WITHOUT ROWID, PK slide_id+rev): 장 내용이 바뀌거나(rev가 바뀔 때) 지워지기 **직전의 행**을 SQLite 트리거가 같은 트랜잭션에서 복사(`INSERT…SELECT`) — 모든 쓰기 길을 잡는다.
+>   예배째 지우기(cascade)는 복사하지 않는다(그건 스냅샷이 맡는다). 둘 다 **90일** 뒤 정리(KST 하루 한 번, `do_meta edit_log_pruned`).
+> - **되돌리기**: "이 때로 되돌리기…" = 앱 안 창(고침 전 · 뒤 · 지금 썸네일) → `restore_slide_version`(내부는 `restore_slides`, base_rev = 창을 연 때의 rev — 그 사이 남이 고쳤으면 CONFLICT "그 사이 OO님이…", 아무것도 안 바뀜).
+>   "되살리기" = 지운 장을 원래 자리 가까이(`undelete_slides`). 되돌림·되살림도 한 줄이 되어 다시 되돌릴 수 있다. 이 예배를 발표 중인 세션이 있으면 먼저 위험 확인.
+> - **스냅샷**: 예배마다 **하루 첫 고침 전**(빈 예배 제외)과 **한 번에 10장 이상 지우기 전** 자동으로 `service_snapshots`(reason `auto-…`). **칸이 둘**(`takeSnapshot`, 오너 결정 2026-12-18):
+>   자동 = 예배마다 최근 **14개**(`SNAPSHOT_KEEP_AUTO`), 그 밖(주보 Base 등) = 최근 **30개** — 한 칸이 넘쳐도 다른 칸은 지우지 않는다(자동 스냅샷이 주보 Base 스냅샷을 밀어내지 못한다).
+>   "스냅샷…" 목록 → **새 예배로 되살리기**(`import_service` — 덮어쓰지 않는다).
+> - 들어가는 길: 탭 · **⚙예배 → 기록…**(`#history-open`, 편집자·관리자만 — 사운드…와 같은 길 `openHistoryTab`: 타일 보기면 리스트로 · 아이패드 서랍 열기 · 휴대폰 속성 화면) · 탭 줄 ←/→/Home/End(roving tabindex, aria-label) · 손가락 기기 탭·거르기·줄·단추 44px.
+> - 화면: 날짜 머리 · 거르기(전체 / N번 장만 / 사람 / AI·자동화) · 같은 사람·같은 장·같은 종류·5분 안은 한 줄로 묶음("3번 고침 · 묶음", 처음 글 → 마지막 글) · 100줄씩 "더 보기" · 줄을 누르면 그 장(휴대폰은 편집 화면) ·
+>   사람은 이메일 앞부분(전체는 풍선·길게 누르기) · AI 배지(+클라이언트) · `bot:weekly-bulletin` = "주보 자동화". 슬라이드 속성 맨 위 "마지막 수정 … · 이 장 기록 ›". 아이패드는 속성 서랍 안, 휴대폰은 속성 탭 안(줄·단추 44px).
+>   발표 화면(출력)·공개 보기 링크에는 아무것도 없다. CSS는 파일 끝 `@media only screen and (…)`(편집기 소스 가드가 첫·마지막 `@media (…)`/`@media screen and (…)` 블록을 읽는다).
+> - `migrate.js sync`·`rollback.js`는 표 목록이 명시라 두 표를 옮기지 않는다(시험이 지킨다) — 단 sync가 장을 고치거나 지우면 트리거가 판을 남긴다(무해).
+> - **Worker를 예전 버전으로 되돌리면** 표·트리거는 남는다 — 쓰기는 그대로 되고(시험) 바뀐 장마다 판 한 줄만 쌓인다(정리 없음, 주 500번 고침 ≈ 0.5~1.5MB). 자세히 = `docs/cloud-cutover.md` 6-1절.
+> - 비용(로컬 wrangler 실측 — 요청당 x-lyra-rows-*): 한 장 글자 고침 읽기 5 · 쓰기 5 · 배경 4장 읽기 21 · 쓰기 11 · 장 지우기 읽기 18 · 쓰기 11 · 기록 19줄 읽기 20 · 쓰기 0.
+> - 시험: `cloud/test/history.test.js` 20(요약 함수 · 스냅샷 두 칸 · 예전 Worker로 되돌림 · 줄 · 판 · 역할 · 원격 비노출 · 쪽 넘김 · 되돌리기 충돌/성공 · 되살리기 자리 · 스냅샷 · 정리 · 소스 가드 — 도구는 `_history-probe.js` 따로 띄운 프로세스),
+>   **`cloud/test/e2e-history.js`**(스스로 wrangler dev 8800 · CDP 9350 · 아이패드 820/휴대폰 390/데스크톱 1440 — 바꾸는 시험은 데스크톱에서 마지막).
+
 > ⚠️ **v4.44 (사운드 탭 — 사운드 트랙을 ⚙예배 메뉴에서 오른쪽 패널 탭으로 · 어디서 소리가 나는지 · 썸네일 스피커)** — 구현 기준(현행). 2026-12-18 오너 요청
 > - ⚙예배 → "사운드 트랙…" 창(`#sound-modal`)을 없앴다. 오른쪽 패널 머리 `.panel-head` = 탭 **[속성 | 사운드 N]**(`#ptab-props`·`#ptab-sound`, `setPanelTab`) — 모든 폭에서 맨 위(sticky).
 >   ✕ 닫기(`#props-close`)는 서랍(768~1200px)에서만 보인다(데스크톱·휴대폰은 `.panel-close { display: none }` — 예전엔 머리째 숨겼다). 휴대폰은 아래 탭 "속성" → 그 안의 [사운드].

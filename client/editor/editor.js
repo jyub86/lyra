@@ -306,7 +306,7 @@ function connectPresentWs() {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     // 다른 사람/다른 기기(또는 CLI·MCP)가 내용을 바꿈 → 새로고침 없이 반영.
     // 내가 만든 변경(origin === 내 탭)은 이미 화면에 반영돼 있으니 무시.
-    if (m.type === "changed") { if (m.origin !== CLIENT_ID) onRemoteChange(m); return; }
+    if (m.type === "changed") { historyChanged(m.service_id); if (m.origin !== CLIENT_ID) onRemoteChange(m); return; }
     if (m.type === "hello") {
       if (presenceWs === ws) wsToolNames = new Set(Array.isArray(m.ws_tools) ? m.ws_tools : []);
       if (login.stage === "expired") recheckLogin({ minGap: 10000 });   // 새 소켓이 붙었다 = 로그인이 살아 있을 수 있다 → 띠를 다시 본다
@@ -806,6 +806,7 @@ async function selectService(id) {
   undoLog.reset(slides());   // 새 예배 → 실행취소 기록 초기화(현재 상태를 기준으로)
   updateUndoButtons();
   render();
+  if (histVisible()) loadHistory();   // 기록 탭을 연 채 예배를 바꾸면 그 예배의 기록으로
   // ★ 예배를 열거나 바꾸는 것은 발표 화면에 아무 영향이 없다(설계 3.4 발표 세션 분리).
   //   예전엔 여기서 present_set_service를 불러, 여러 곳에서 편집하면 발표 화면이 엉뚱한 예배로 넘어갔다.
   //   발표할 예배는 ▶ 발표(present_start)로만 바뀐다 — 링크만 이 예배로 맞춰 둔다.
@@ -1136,6 +1137,7 @@ function render() {
   if (state.mode === "tiles") { renderTiles(); stopTrackPreview(); }   // 타일에선 오른쪽 패널(사운드 탭)이 안 보인다 — 미리듣기도 멈춘다
   else { renderList(); renderPreview(); renderInspector(); renderDesignPanel(); renderTemplatePanel(); }
   renderSoundList();                             // 사운드 탭(내용이 바뀌었을 때만 다시 그린다) + 탭의 수
+  if (histVisible()) renderHistory();            // 기록 탭(고른 장 표시 · 장 번호가 따라온다)
   updatePresentingBadge(presentingSlideId());   // 예배를 바꿔도 상단바 표시가 따라오게
   updatePeerMarkers();                           // 다시 그린 목록에 접속자 이름표를 다시 붙인다
   syncPresence();                                // 고른 슬라이드가 바뀌었으면 알린다(같으면 안 보낸다)
@@ -3084,6 +3086,7 @@ function renderInspector() {
   const empty = $("inspect-empty"), body = $("inspect-body");
   if (!slide) { empty.hidden = false; body.hidden = true; return; }
   empty.hidden = true; body.hidden = false;
+  renderLastEdit(slide);
   $("insp-bg-type").value = slide.background?.type || "theme";
   renderBgFields(slide.background);
   // 여러 장을 골라 뒀으면 배경은 그 전체에 함께 적용된다(가사 여러 장 = 같은 배경 영상).
@@ -3795,8 +3798,8 @@ function stopTrackPreview() {
 
 // 오른쪽 패널 탭 [속성 | 사운드]. 사운드는 예전 ⚙예배 → "사운드 트랙…" 창이었다(2026-12-18 오너 요청 — 탭으로 떼고, 어느 장에서 나는지 보이게).
 let panelTab = "props";
-function setPanelTab(tab) {
-  panelTab = tab === "sound" ? "sound" : "props";
+function setPanelTab(tab, { filter = null } = {}) {
+  panelTab = tab === "sound" ? "sound" : tab === "history" && canHistory() ? "history" : "props";
   for (const b of document.querySelectorAll(".panel-tab")) {
     const on = b.dataset.ptab === panelTab;
     b.classList.toggle("active", on);
@@ -3805,6 +3808,8 @@ function setPanelTab(tab) {
   }
   $("props-pane").hidden = panelTab !== "props";
   $("sound-pane").hidden = panelTab !== "sound";
+  $("history-pane").hidden = panelTab !== "history";
+  if (panelTab === "history") { if (filter) setHistFilter(filter); else loadHistory(); }
   if (panelTab === "sound") renderSoundList(true);
   else stopTrackPreview();   // 탭을 떠나면 미리듣기도 멈춘다(예전 창 닫기와 같다)
 }
@@ -4305,6 +4310,16 @@ function openSoundTab() {
   $("ptab-sound").focus({ preventScroll: true });
 }
 
+// ⚙예배 → 기록… — 사운드…와 같은 길(편집자·관리자만 — 메뉴 항목도 canHistory일 때만 보인다)
+function openHistoryTab() {
+  if (!canHistory()) return;
+  if (state.mode !== "list") { state.mode = "list"; render(); }
+  setPanelTab("history");
+  if (matchMedia("(max-width: 767px)").matches) setPane("props");
+  else if (matchMedia("(max-width: 1200px)").matches) togglePropsDrawer(true);
+  $("ptab-history").focus({ preventScroll: true });
+}
+
 // 탭 줄 키보드: ←/→/Home/End로 옮기며 바로 고른다(WAI-ARIA 탭 — 자동 선택). 다음에 붙을 탭(기록 등)도 .panel-tab이면 그대로 따라온다.
 function wirePanelTabs() {
   const strip = document.querySelector(".panel-tabs");
@@ -4322,6 +4337,357 @@ function wirePanelTabs() {
     b.focus();
     setPanelTab(b.dataset.ptab);
   });
+}
+
+// ===== 기록 탭 — 바꾼 기록 · 되돌리기(2026-12-18 오너 결정 C안 · 클라우드 편집자·관리자만) =====
+// 서버: cloud/src/edit-log.js(쓰기 호출마다 한 줄 · 장의 예전 판 · 자동 스냅샷) · history.tools.js(읽기·되돌리기).
+// 묶기는 여기서 그릴 때만 한다(같은 사람 · 같은 장 · 같은 종류 · 5분 안 — 서버 줄은 그대로). 발표 화면·보기 링크에는 없다.
+const HIST_GROUP_MS = 5 * 60_000;
+const hist = { filter: "all", slideId: null, entries: [], next: null, loading: false, service: null, seq: 0, reloadT: null };
+const canHistory = () => !!state.cloud && ["editor", "admin"].includes(state.role);
+const histVisible = () => panelTab === "history" && !$("history-pane").hidden;
+const presentingThisService = () => presentSessions.some((x) => x.live && x.service_id === state.serviceId);
+
+// 누가 — 이메일 앞부분(전체는 풍선 도움말) · AI(원격 MCP) · 주보 자동화
+const CLIENT_NAMES = { "claude-ai": "Claude", "claude-code": "Claude Code", "claude": "Claude" };
+function histWho(actor, kind, client) {
+  const id = String(actor || "");
+  if (id === "bot:weekly-bulletin") return { name: "주보 자동화", full: id, kind: "auto" };
+  if (id.startsWith("bot:")) return { name: `자동화 (${id.slice(4)})`, full: id, kind: "auto" };
+  return { name: id ? id.split("@")[0] : "알 수 없음", full: id + (client ? ` · ${client}` : ""), kind, client: client ? (CLIENT_NAMES[client] || client) : null };
+}
+// slides.updated_by 글자("kim@example.org (claude-ai)" · "bot:weekly-bulletin (…)" · "kim@example.org") → 이름
+function whoFromLabel(label) {
+  const m = /^(.*?)\s*\(([^)]*)\)$/.exec(String(label || ""));
+  const id = m ? m[1] : String(label || "");
+  return histWho(id, id.startsWith("bot:") ? "auto" : m ? "ai" : "person", m && !id.startsWith("bot:") ? m[2] : null);
+}
+const hhmm = (d) => d.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+function dayKey(d) { return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; }
+function dayLabel(d) {
+  const today = new Date(), y = new Date(Date.now() - 86400_000);
+  const base = d.toLocaleDateString("ko-KR", { month: "long", day: "numeric", weekday: "short" }).replace(/\s*\((.)\)$/, " ($1)");
+  if (dayKey(d) === dayKey(today)) return `오늘 · ${base}`;
+  if (dayKey(d) === dayKey(y)) return `어제 · ${base}`;
+  return base;
+}
+function whenText(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  return dayKey(d) === dayKey(new Date()) ? hhmm(d) : `${d.toLocaleDateString("ko-KR", { month: "long", day: "numeric" })} ${hhmm(d)}`;
+}
+// 장 id들 → 지금 번호("4번" · "4-7번" · "4번 외 2장" · "지운 장")
+function histSlideLabel(ids, count) {
+  const pos = new Map(slides().map((s, i) => [s.id, i + 1]));
+  const nums = ids.map((id) => pos.get(id)).filter(Boolean).sort((a, b) => a - b);
+  if (!ids.length) return count ? { text: `${count}장` } : null;
+  if (!nums.length) return { text: "지운 장", gone: true };
+  const run = nums.every((n, i) => i === 0 || n === nums[i - 1] + 1);
+  const more = Math.max(count, ids.length) - nums.length;
+  let text = nums.length === 1 ? `${nums[0]}번` : run ? `${nums[0]}-${nums[nums.length - 1]}번` : `${nums[0]}번 외 ${nums.length - 1}장`;
+  if (more > 0 && nums.length) text += ` (+${more})`;
+  return { text };
+}
+
+// 그릴 때 묶기: 같은 사람 · 같은 한 장 · 같은 종류 · 앞 줄과 5분 안
+function groupHistory(entries) {
+  const out = [];
+  for (const e of entries) {
+    const g = out[out.length - 1];
+    const one = e.slide_ids?.length === 1 && e.slide_count === 1 ? e.slide_ids[0] : null;
+    if (g && one && g.slide === one && g.actor === e.actor && g.cat === e.cat && e.cat !== "restore" && e.cat !== "delete"
+        && Date.parse(g.items[g.items.length - 1].at) - Date.parse(e.at) <= HIST_GROUP_MS) {
+      g.items.push(e);
+      continue;
+    }
+    out.push({ actor: e.actor, cat: e.cat, slide: one, items: [e] });
+  }
+  return out;
+}
+
+async function loadHistory({ more = false } = {}) {
+  if (!canHistory() || !state.serviceId) return;
+  const seq = ++hist.seq;
+  if (!more || hist.service !== state.serviceId) { hist.entries = []; hist.next = null; hist.service = state.serviceId; }
+  hist.loading = true;
+  renderHistory();
+  try {
+    const args = { service_id: state.serviceId };
+    if (hist.filter === "slide" && hist.slideId) args.slide_id = hist.slideId;
+    if (hist.filter === "person" || hist.filter === "machine") args.kind = hist.filter;
+    if (more && hist.next) args.before_id = hist.next;
+    const r = await callTool("list_edit_log", args);
+    if (seq !== hist.seq) return;
+    hist.entries = more ? [...hist.entries, ...r.entries] : r.entries;
+    hist.next = r.next_before;
+  } catch (e) {
+    if (seq === hist.seq) failed("기록을 읽지 못했습니다", e);
+  } finally {
+    if (seq === hist.seq) { hist.loading = false; renderHistory(); }
+  }
+}
+// 이 예배가 바뀌었다(남의 알림 · 내 쓰기) → 기록 탭이 보이면 잠시 뒤 첫 쪽을 다시 읽는다
+function historyChanged(serviceId) {
+  if (!canHistory() || !histVisible()) return;
+  if (serviceId && serviceId !== state.serviceId) return;
+  clearTimeout(hist.reloadT);
+  hist.reloadT = setTimeout(() => loadHistory(), 900);
+}
+
+function setHistFilter(f) {
+  hist.filter = f;
+  if (f === "slide") hist.slideId = state.selected;
+  for (const b of document.querySelectorAll(".hist-chip")) {
+    const on = b.dataset.hf === f;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  }
+  loadHistory();
+}
+// 슬라이드 속성의 "이 장 기록 ›" — 기록 탭을 그 장만으로
+function openSlideHistory() {
+  if (!state.selected) return;
+  setPanelTab("history", { filter: "slide" });
+}
+
+function renderHistory() {
+  const list = $("hist-list");
+  if (!list) return;
+  const sel = state.selected;
+  const chip = $("hist-chip-slide");
+  if (chip) {
+    const n = slides().findIndex((s) => s.id === sel) + 1;
+    chip.textContent = n ? `${n}번 장만` : "이 장만";
+    chip.disabled = !sel;
+  }
+  if (hist.filter === "slide" && sel && hist.slideId !== sel && histVisible()) { hist.slideId = sel; loadHistory(); return; }
+  list.replaceChildren();
+  $("hist-snaps").hidden = !!state.readonly;
+  if (!state.serviceId) { list.appendChild(elx("p", "muted hist-empty", "예배 순서를 먼저 선택하세요.")); $("hist-more").hidden = true; return; }
+  if (!hist.entries.length) {
+    list.appendChild(elx("p", "muted hist-empty", hist.loading ? "읽는 중…" : "아직 기록이 없습니다. 이 예배를 고치면 여기에 남습니다."));
+    $("hist-more").hidden = true;
+    return;
+  }
+  let day = null;
+  for (const g of groupHistory(hist.entries)) {
+    const top = g.items[0], first = g.items[g.items.length - 1];
+    const d = new Date(top.at);
+    if (dayKey(d) !== day) { day = dayKey(d); list.appendChild(elx("div", "hist-day", dayLabel(d))); }
+    list.appendChild(histRow(g, top, first));
+  }
+  const more = $("hist-more");
+  more.hidden = !hist.next;
+  more.disabled = hist.loading;
+  more.textContent = hist.loading ? "읽는 중…" : "더 보기";
+}
+
+function histRow(g, top, first) {
+  const ids = top.slide_ids || [];
+  const row = elx("div", "hist-row" + (state.selected && ids.includes(state.selected) ? " cur" : ""));
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.dataset.id = String(top.id);
+  const w = histWho(top.actor, top.kind, top.client);
+  const head = elx("div", "hr-top");
+  head.appendChild(elx("span", "hr-time", hhmm(new Date(top.at))));
+  if (w.kind !== "person") head.appendChild(elx("span", `hr-badge ${w.kind}`, w.kind === "ai" ? "AI" : "자동"));
+  const whoEl = elx("span", "hr-who");
+  if (w.kind === "person") whoEl.appendChild(elx("span", "hr-av", (w.name[0] || "?")));
+  whoEl.appendChild(document.createTextNode(w.name));
+  whoEl.title = w.full;                     // 마우스를 올리면 전체 이메일
+  whoEl.setAttribute("aria-label", w.full || w.name);
+  head.appendChild(whoEl);
+  if (w.client) head.appendChild(elx("span", "hr-client", `· ${w.client}`));
+  const lab = histSlideLabel(ids, top.slide_count);
+  if (lab) head.appendChild(elx("span", "hr-slides" + (lab.gone ? " gone" : ""), lab.text));
+  const sum = elx("div", "hr-sum");
+  sum.appendChild(elx("b", "", top.summary));
+  if (g.items.length > 1) sum.appendChild(elx("span", "hr-n", `${g.items.length}번 고침 · 묶음`));
+  row.append(head, sum);
+  // 따온 글: 묶음이면 처음 예전 글 → 마지막 새 글
+  const q0 = first.quote?.[0], q1 = top.quote?.[1];
+  const detail = (q0 != null && q1 != null) ? `“${q0}” → “${q1}”` : top.detail;
+  if (detail) row.appendChild(elx("div", "hr-detail", detail));
+  // 길게 누르기(손가락 기기) = 전체 이메일 · 무엇을 했나를 알림으로
+  let pressT = null;
+  row.addEventListener("touchstart", () => { pressT = setTimeout(() => { pressT = null; ui.toast(`${w.full || w.name} · ${whenText(top.at)} · ${top.summary}`); }, 600); }, { passive: true });
+  row.addEventListener("touchend", () => clearTimeout(pressT));
+  row.addEventListener("touchmove", () => clearTimeout(pressT), { passive: true });
+  const acts = histActions(g, top, first);
+  if (acts) row.appendChild(acts);
+  const go = () => {
+    const there = ids.find((id) => slides().some((s) => s.id === id));
+    if (there) jumpToSlide(there);   // 휴대폰은 그 장의 편집 화면으로(jumpToSlide)
+  };
+  row.onclick = (e) => { if (!e.target.closest("button")) go(); };
+  row.onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === row) { e.preventDefault(); go(); } };
+  return row;
+}
+
+// 줄의 단추: 이 때로 되돌리기(한 장) · 되살리기(지운 장)
+function histActions(g, top, first) {
+  if (state.readonly) return null;
+  const box = elx("div", "hr-acts");
+  const exist = new Set(slides().map((s) => s.id));
+  const ids = top.slide_ids || [];
+  if (top.cat === "delete") {
+    const gone = ids.filter((id) => !exist.has(id));
+    if (gone.length) {
+      const b = elx("button", "mini", gone.length > 1 ? `되살리기 (${gone.length}장)` : "되살리기");
+      b.type = "button";
+      b.onclick = (e) => { e.stopPropagation(); undeleteFromHistory(top, gone); };
+      box.appendChild(b);
+    }
+  } else {
+    // 한 장 줄이거나, "이 장만"으로 보고 있으면 그 장
+    const target = ids.length === 1 ? ids[0] : (hist.filter === "slide" && ids.includes(hist.slideId) ? hist.slideId : null);
+    const revAfter = target ? top.revs?.[target] : null;
+    if (target && exist.has(target) && Number.isInteger(revAfter)) {
+      const b = elx("button", "mini", "이 때로 되돌리기…");
+      b.type = "button";
+      b.onclick = (e) => { e.stopPropagation(); restoreFromHistory(target, top, first); };
+      box.appendChild(b);
+    }
+  }
+  return box.childNodes.length ? box : null;
+}
+
+// 판 → 썸네일용 장 객체
+const versionSlide = (v) => v && ({ id: `v-${v.slide_id}-${v.rev}`, background: v.background, elements: v.elements || [], hidden: v.hidden, transition: v.transition });
+
+async function restoreFromHistory(slideId, top, first) {
+  const n = slides().findIndex((s) => s.id === slideId) + 1;
+  const cur = slides().find((s) => s.id === slideId);
+  if (!cur) return;
+  const baseRev = cur.rev;   // 창을 연 때 본 판 — 창이 떠 있는 사이 누가 고치면 서버가 거절한다(실행 취소와 같은 규칙)
+  let after, before;
+  try {
+    const a = await callTool("get_slide_versions", { slide_id: slideId, rev: top.revs[slideId] });
+    after = a.after;
+    before = first === top ? a.before : (await callTool("get_slide_versions", { slide_id: slideId, rev: first.revs[slideId] })).before;
+  } catch (e) { failed("예전 판을 읽지 못했습니다", e); return; }
+  const w = histWho(top.actor, top.kind, top.client);
+  const when = whenText(top.at);
+  const pick = await ui.sheet({
+    title: `${n}번 장을 되돌릴까요?`,
+    message: `${when} · ${w.name} · ${top.summary}. 고른 모습으로 이 장의 내용(요소·배경·숨김)을 되돌립니다. 지금 모습도 기록에 남아 다시 되돌릴 수 있습니다.`,
+    wide: true,
+    build: (done) => {
+      const cards = elx("div", "hv-cards");
+      const card = (label, v, value, why) => {
+        const c = elx("div", "hv-card");
+        if (v) c.appendChild(buildThumb(versionSlide(v)));
+        else c.appendChild(elx("div", "muted hv-note", "남은 판이 없습니다"));
+        const cap = elx("div", "hv-cap");
+        cap.appendChild(elx("b", "", label));
+        if (v?.made_at) cap.appendChild(document.createTextNode(` · ${whenText(v.made_at)}`));
+        c.appendChild(cap);
+        if (value) {
+          const b = elx("button", "mini" + (value === "before" ? " accent" : ""), why || "이 모습으로 되돌리기");
+          b.type = "button";
+          b.disabled = !!why;
+          if (value === "before" && !why) b.dataset.autofocus = "";
+          b.onclick = () => done(value);
+          c.appendChild(b);
+        }
+        return c;
+      };
+      const same = (v) => v && v.rev === baseRev;
+      cards.append(
+        card(first === top ? "이 고침 전" : "묶음 전", before, "before", !before ? "되돌릴 판 없음" : same(before) ? "지금과 같음" : null),
+        card(first === top ? "이 고침 뒤" : "묶음 뒤", after, "after", !after ? "되돌릴 판 없음" : same(after) || after.current ? "지금과 같음" : null),
+        card("지금", { ...cur, slide_id: cur.id, made_at: cur.updated_at }, null),
+      );
+      return cards;
+    },
+  });
+  if (!pick) return;
+  const v = pick === "before" ? before : after;
+  const label = `${when} ${top.summary} — ${pick === "before" ? "고치기 전" : "고친 뒤"}으로`;
+  await doRestore(async () => {
+    await callTool("restore_slide_version", { service_id: state.serviceId, slide_id: slideId, rev: v.rev, base_rev: baseRev, label });
+    toast(`${n}번 장을 되돌렸습니다 — 기록에서 다시 되돌릴 수 있습니다`);
+  });
+}
+
+async function undeleteFromHistory(top, gone) {
+  const n = gone.length;
+  await doRestore(async () => {
+    const r = await callTool("undelete_slides", { service_id: state.serviceId, slide_ids: gone });
+    toast(`${r.restored.length}장을 되살렸습니다${r.skipped?.length ? ` · ${r.skipped.length}장은 건너뜀` : ""}`);
+  }, { ask: { title: `지운 장 ${n}장을 되살릴까요?`, message: `${whenText(top.at)}에 지운 ${top.detail || `${n}장`}을 원래 자리 가까이에 되살립니다.`, confirmText: "되살리기" } });
+}
+
+// 되돌리기 공통: 발표 중인 예배면 먼저 위험 확인(출력이 바뀐다) → 부르기 → 거절은 분명한 알림 → 최신으로
+async function doRestore(fn, { ask = null } = {}) {
+  if (presentingThisService()) {
+    const ok = await ui.confirm({ title: "발표 중인 예배입니다", danger: true, confirmText: "그래도 되돌리기",
+      message: "지금 발표 화면에 나가는 예배라, 되돌리면 출력 화면도 바로 바뀝니다. 계속할까요?" });
+    if (!ok) return;
+  } else if (ask && !(await ui.confirm(ask))) return;
+  try {
+    await fn();
+  } catch (e) {
+    await ui.alert({ title: e?.code === "CONFLICT" ? "되돌리지 못했습니다 — 그 사이 바뀌었습니다" : "되돌리지 못했습니다", message: e?.message || String(e) });
+  }
+  await refresh().catch(() => {});
+  loadHistory();
+}
+
+// 예배 스냅샷(그때 모습 통째로) → 새 예배로 되살리기(지금 예배는 그대로)
+const SNAP_REASON = (r) => (/^auto-daily/.test(r || "") ? "하루 첫 고침 전(자동)" : /^auto-before-delete/.test(r || "") ? "많이 지우기 전(자동)" : /^build_weekly_service/.test(r || "") ? "주보로 만들기 전" : r || "스냅샷");
+async function openSnapshots() {
+  if (!state.serviceId) return;
+  let snaps;
+  try { snaps = (await callTool("get_service_snapshots", { service_id: state.serviceId })).snapshots || []; }
+  catch (e) { failed("스냅샷을 읽지 못했습니다", e); return; }
+  const picked = await ui.sheet({
+    title: "예배 스냅샷",
+    message: "그때 예배를 통째로 떠 둔 것입니다(하루 첫 고침 전 · 10장 이상 지우기 전 · 주보 만들기 전 — 자동은 예배마다 최근 14개, 주보 만들기 전은 따로 30개). 되살리면 새 예배가 생기고 지금 예배는 그대로입니다.",
+    wide: true,
+    build: (done) => {
+      const box = elx("div", "snap-list");
+      if (!snaps.length) box.appendChild(elx("p", "muted", "아직 스냅샷이 없습니다."));
+      for (const s of snaps) {
+        const row = elx("div", "snap-row");
+        const meta = elx("div", "snap-meta");
+        meta.appendChild(elx("b", "", `${whenText(s.taken_at)} · ${SNAP_REASON(s.reason)}`));
+        meta.appendChild(document.createTextNode(`${s.title || ""} · ${s.slides}장 · ${histWho(s.taken_by, "person").name}`));
+        const b = elx("button", "mini", "새 예배로 되살리기");
+        b.type = "button";
+        b.onclick = () => done(s);
+        row.append(meta, b);
+        box.appendChild(row);
+      }
+      return box;
+    },
+  });
+  if (!picked) return;
+  const when = whenText(picked.taken_at);
+  const ok = await ui.confirm({ title: "새 예배로 되살릴까요?", confirmText: "새 예배로 되살리기",
+    message: `${when}의 “${picked.title || "예배"}”(${picked.slides}장)를 새 예배로 만듭니다. 지금 예배는 바뀌지 않습니다.` });
+  if (!ok) return;
+  let r;
+  try { r = await callTool("restore_snapshot_as_service", { snapshot_id: picked.id, label: `${when} · ${SNAP_REASON(picked.reason)}` }); }
+  catch (e) { await ui.alert({ title: "되살리지 못했습니다", message: e?.message || String(e) }); return; }
+  const open = await ui.confirm({ title: "새 예배를 만들었습니다", message: `“${r.title}” — 지금 열까요?`, confirmText: "열기", cancelText: "그대로" });
+  if (open) await loadServices(r.service_id);
+  else await loadServices(state.serviceId);
+}
+
+// 슬라이드 속성의 "마지막 수정 … · 이 장 기록 ›"(slides.updated_at · updated_by — 따로 읽지 않는다)
+function renderLastEdit(slide) {
+  const box = $("insp-last");
+  if (!box) return;
+  const show = !!state.cloud && !state.editingTemplate && !!slide?.updated_at;
+  box.hidden = !show;
+  if (!show) return;
+  const w = whoFromLabel(slide.updated_by);
+  const t = $("insp-last-text");
+  t.textContent = `마지막 수정 ${w.kind === "ai" ? "AI · " : ""}${w.name} · ${whenText(slide.updated_at)}`;
+  t.title = w.full;
+  $("insp-last-hist").hidden = !canHistory();
 }
 
 // 이 장으로 가기(사운드 탭의 장 번호) — 고르고 목록에서 보이게. 휴대폰은 그 장의 편집 화면으로.
@@ -5551,6 +5917,12 @@ function applyCloudUi(w = {}) {
   // 멤버 관리는 관리자만(서버도 같은 규칙 — 도구 min_role admin · 원격 MCP에는 없다). 읽기 전용이면 고칠 수 없으니 감춘다.
   const mb = $("members-btn");
   if (mb) mb.hidden = state.role !== "admin" || !!w.readonly;
+  // 기록 탭은 편집자·관리자만(서버도 같은 규칙 — 기록 도구 min_role editor · 원격 MCP에는 없다). 검토자·방송실 PC에는 탭이 없다.
+  const ht = $("ptab-history");
+  if (ht) ht.hidden = !canHistory();
+  const ho = $("history-open");
+  if (ho) ho.hidden = !canHistory();
+  if (!canHistory() && panelTab === "history") setPanelTab("props");
   const sub = $("import-ppt")?.querySelector(".mi-sub");
   if (sub) sub.textContent = "PDF · 이미지 (PPT는 PDF로 저장해서)";
   const net = $("net-addrs");
@@ -5933,6 +6305,7 @@ function init() {
   $("export-pkg-btn").onclick = exportService;
   $("viewlink-btn").onclick = openViewLinks;
   $("sound-open").onclick = openSoundTab;
+  $("history-open").onclick = openHistoryTab;
   $("viewlink-close").onclick = closeViewLinks;
   $("viewlink-create").onclick = createViewLink;
   $("viewlink-copy").onclick = copyViewLink;
@@ -5983,6 +6356,10 @@ function init() {
   wirePanelTabs();
   // 칸(이름·볼륨·고르기)을 만지는 동안 미룬 다시 그리기 — 칸을 떠나면 한다(다음 틱: change → saveTrack이 먼저)
   $("sound-pane").addEventListener("focusout", () => setTimeout(() => renderSoundList(), 0));
+  for (const b of document.querySelectorAll(".hist-chip")) b.onclick = () => setHistFilter(b.dataset.hf);
+  $("hist-more").onclick = () => loadHistory({ more: true });
+  $("hist-snaps").onclick = openSnapshots;
+  $("insp-last-hist").onclick = openSlideHistory;
   $("sound-add").onclick = () => $("sound-file").click();
   $("sound-file").onchange = (e) => { const f = e.target.files[0]; if (f) addTrackFile(f); e.target.value = ""; };
   // 상태 점검 모달

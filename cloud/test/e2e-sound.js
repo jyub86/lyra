@@ -267,7 +267,7 @@ try {
       await P.c.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
       await sleep(200);
       const kb = await P.ev(`({ props: !document.getElementById('props-pane').hidden, focus: document.activeElement?.id, ti: [...document.querySelectorAll('.panel-tab')].map((b) => b.tabIndex), sel: document.querySelector('.slide-row.primary')?.dataset.id })`);
-      check("탭 줄 ←: [속성]으로 · 포커스 따라감 · 고른 탭만 tabIndex 0 · 장은 안 넘어감", kb.props && kb.focus === "ptab-props" && kb.ti.join() === "0,-1" && kb.sel === ids[11], JSON.stringify(kb));
+      check("탭 줄 ←: [속성]으로 · 포커스 따라감 · 고른 탭만 tabIndex 0 · 장은 안 넘어감", kb.props && kb.focus === "ptab-props" && kb.ti[0] === 0 && kb.ti.slice(1).every((t) => t === -1) && kb.sel === ids[11], JSON.stringify(kb));
       await P.press("#ptab-sound");
       // 탭 바꾸기 = 속성으로 돌아오기
       await P.press("#ptab-props");

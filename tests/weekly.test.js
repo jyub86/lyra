@@ -160,4 +160,24 @@ describe("build_weekly_service", () => {
     expect(left).toEqual(ids.slice(-SNAPSHOT_KEEP));
     db.run("DELETE FROM service_snapshots WHERE service_id = 'zz-snap'");
   });
+
+  test("자동 스냅샷(auto-…)은 따로 14개 — 주보 Base 스냅샷을 밀어내지 않는다(거꾸로도)", async () => {
+    const { takeSnapshot, SNAPSHOT_KEEP, SNAPSHOT_KEEP_AUTO } = await import("../core/tools/snapshot.tools.js");
+    expect(SNAPSHOT_KEEP_AUTO).toBe(14);
+    const snap = (reason) => takeSnapshot(db, "zz-pool", { title: reason, slides: [] }, { reason });
+    const base = [snap("build_weekly_service 2030-12-01"), snap("build_weekly_service 2030-12-08"), snap(null)];
+    const autos = [];
+    for (let i = 0; i < 40; i++) autos.push(snap(i % 2 ? `auto-daily 2030-12-${10 + (i % 18)}` : "auto-before-delete remove_slide"));
+    const rows = () => db.all("SELECT id, reason FROM service_snapshots WHERE service_id = 'zz-pool' ORDER BY rowid");
+    const isAuto = (r) => (r.reason || "").startsWith("auto-");
+    expect(rows().filter((r) => !isAuto(r)).map((r) => r.id)).toEqual(base);          // Base는 하나도 안 빠졌다
+    expect(rows().filter(isAuto).map((r) => r.id)).toEqual(autos.slice(-SNAPSHOT_KEEP_AUTO));
+    // 거꾸로: 주보 스냅샷이 30개를 넘겨도 자동 14개는 그대로
+    const more = [];
+    for (let i = 0; i < SNAPSHOT_KEEP + 5; i++) more.push(snap(`build_weekly_service w${i}`));
+    expect(rows().filter((r) => !isAuto(r)).map((r) => r.id)).toEqual([...base, ...more].slice(-SNAPSHOT_KEEP));
+    expect(rows().filter(isAuto).map((r) => r.id)).toEqual(autos.slice(-SNAPSHOT_KEEP_AUTO));
+    expect(rows().length).toBe(SNAPSHOT_KEEP + SNAPSHOT_KEEP_AUTO);
+    db.run("DELETE FROM service_snapshots WHERE service_id = 'zz-pool'");
+  });
 });

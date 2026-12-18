@@ -25,10 +25,12 @@ const call = (actor, name, args = {}) => reg.execute(name, args, reg.makeCtx({ a
 // ── 설계 3.7.4 표(이 브랜치 기준). 원격 MCP에 무엇을 내놓는지의 계약이다 ───────────────
 const REMOTE_READ = [
   "get_bible_passage", "get_hymn", "get_presentation_state", "get_reading", "get_service", "get_service_outline",
-  "get_service_snapshots", "get_slides", "get_song", "get_song_text", "get_template", "list_backgrounds", "list_bible_books", "list_element_keys",
+  "get_slides", "get_song", "get_song_text", "get_template", "list_backgrounds", "list_bible_books", "list_element_keys",
   "list_services", "list_songs", "list_templates", "list_tracks", "parse_bible_refs", "search_bible", "search_hymn",
   "search_reading", "search_song", "whoami",
 ];
+// 자동화 이상만 읽는 것 — 스냅샷(자동 스냅샷은 기록이라 편집자·관리자만, 봇은 Base 비교용으로 그 밖의 것만 · 2026-12-18)
+const REMOTE_READ_AUTOMATION = ["get_service_snapshots"];
 const REMOTE_ADD = [
   "add_announcement_slide", "add_bible_ref_slides", "add_bible_slides", "add_element_to_slides", "add_hymn_slides",
   "add_image_slides", "add_praise_slides", "add_reading_slides", "add_slide", "add_song_slides", "add_track", "apply_template",
@@ -211,12 +213,13 @@ describe("mcp-core listTools (역할별 스냅샷)", () => {
     }
   });
 
-  test("원격: 검토자 = 읽기 24 · 자동화·편집자 = +쓰기 37 · 관리자 = +관리 4", () => {
+  test("원격: 검토자 = 읽기 23 · 자동화·편집자 = +스냅샷 1 +쓰기 37 · 관리자 = +관리 4", () => {
+    const AUTO = [...REMOTE_READ, ...REMOTE_READ_AUTOMATION, ...REMOTE_ADD, ...REMOTE_CHANGE];
     expect(names(remote("reviewer"))).toEqual(sorted(REMOTE_READ));
-    expect(names(remote("automation"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE]));
-    expect(names(remote("editor"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE]));
-    expect(names(remote("admin"))).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE, ...ADMIN]));
-    expect([REMOTE_READ.length, REMOTE_ADD.length + REMOTE_CHANGE.length]).toEqual([24, 37]);
+    expect(names(remote("automation"))).toEqual(sorted(AUTO));
+    expect(names(remote("editor"))).toEqual(sorted(AUTO));
+    expect(names(remote("admin"))).toEqual(sorted([...AUTO, ...ADMIN]));
+    expect([REMOTE_READ.length, REMOTE_ADD.length + REMOTE_CHANGE.length]).toEqual([23, 37]);
     // 역할 상한(기본 편집자)을 씌우면 관리자도 관리 도구가 안 보인다
     expect(names(remote(core.mcpActor({ kind: "user", id: "a", role: "admin" }).role))).not.toContain("delete_service");
   });
@@ -463,7 +466,7 @@ describe("stdio MCP (SDK 1.x, 메모리 전송)", () => {
   test("원격 표면 + 역할 상한: 목록·호출 모두 같은 규칙", async () => {
     const client = await connect({ surface: "remote", actor: core.mcpActor({ kind: "user", id: "kim@example.org", role: "admin" }) });
     const n = names((await client.listTools()).tools);
-    expect(n).toEqual(sorted([...REMOTE_READ, ...REMOTE_ADD, ...REMOTE_CHANGE]));
+    expect(n).toEqual(sorted([...REMOTE_READ, ...REMOTE_READ_AUTOMATION, ...REMOTE_ADD, ...REMOTE_CHANGE]));
     const p = await client.callTool({ name: "present_goto", arguments: { page_index: 0 } });
     expect(p.isError).toBe(true);
     expect(p.content[0].text).toContain("unknown tool");

@@ -139,7 +139,6 @@ exports[`mcp-core listTools (역할별 스냅샷) snapshot: 역할별 이름 · 
     "get_reading · 교독문 가져오기 · 읽기",
     "get_service · 예배 전체 보기(슬라이드 포함) · 읽기",
     "get_service_outline · 예배 장 목록(요약) · 읽기",
-    "get_service_snapshots · 예배 스냅샷 보기 · 읽기",
     "get_slides · 슬라이드 원본 나눠 읽기 · 읽기",
     "get_song · 찬양 가사 가져오기 · 읽기",
     "get_song_text · 찬양 가사 글자로 보기 · 읽기",

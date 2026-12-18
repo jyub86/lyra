@@ -269,6 +269,26 @@ register({
 
 // ===== 공유 (export/import) — 한 예배 순서 전체가 공유 단위 =====
 
+// 예배 → worship-service/v2(첨부 없이 · 크기 모름 bytes null) — **동기, 저장소를 부르지 않는다**.
+// 클라우드 기록의 자동 스냅샷(하루 첫 고침 전 · 많이 지우기 전)이 쓴다: 첨부마다 R2 HEAD를 기다리면
+// 그날 첫 저장이 첨부 수만큼 늦어졌다(리뷰 PR #33). export_service는 이 위에 크기·첨부를 채운다.
+export function servicePayload(db, service_id) {
+  const s = db.query("SELECT * FROM services WHERE id = ?").get(service_id);
+  if (!s) throw new Error(`unknown service: ${service_id}`);
+  const full = slidesOf(db, service_id);
+  const slides = full.map(({ background, elements, transition, hidden }) =>
+    ({ background, elements, transition, hidden }));
+  // 사운드 트랙은 구간을 슬라이드 순번으로 바꿔 내보낸다(가져온 쪽에서 새 id에 다시 연결).
+  const tracks = tracksToPortable(parseTracks(s.tracks), full);
+  return toNfc({
+    format: SHARE_FORMAT,
+    title: s.title, date: s.date, worship_part: s.worship_part, theme_id: s.theme_id,
+    theme_overrides: s.theme_overrides ? JSON.parse(s.theme_overrides) : null,
+    transition: s.transition || "none",
+    slides, tracks, assets: [], asset_refs: collectAssetUrls(slides, tracks).map((url) => ({ url, bytes: null })),
+  });
+}
+
 register({
   name: "export_service",
   title: "예배 JSON으로 내보내기",
@@ -285,35 +305,21 @@ register({
     required: ["service_id"],
   },
   handler: async ({ service_id, assets = true }, { db, storage }) => {
-    const s = db.query("SELECT * FROM services WHERE id = ?").get(service_id);
-    if (!s) throw new Error(`unknown service: ${service_id}`);
-    const full = slidesOf(db, service_id);
-    const slides = full.map(({ background, elements, transition, hidden }) =>
-      ({ background, elements, transition, hidden }));
-    // 사운드 트랙은 구간을 슬라이드 순번으로 바꿔 내보낸다(가져온 쪽에서 새 id에 다시 연결).
-    const tracks = tracksToPortable(parseTracks(s.tracks), full);
+    const payload = servicePayload(db, service_id);
     // 참조된 첨부 파일 목록 — assets=false 여도 항상 알려준다. 배경 영상은 수십~수백 MB가
     // 되기도 해서(base64는 1.33배로 커진다) 넣을지 말지 부르는 쪽이 판단할 수 있어야 한다.
-    const refs = [];
-    for (const url of collectAssetUrls(slides, tracks)) {
-      const head = await storage.head(assetKey(url));
-      refs.push({ url, bytes: head ? head.size : null });
+    for (const ref of payload.asset_refs) {
+      const head = await storage.head(assetKey(ref.url));
+      ref.bytes = head ? head.size : null;
     }
     // base64로 번들 (다른 머신에서도 이미지·영상·음악 유지). 같은 파일은 한 번만.
-    const bundled = [];
     if (assets) {
-      for (const { url } of refs) {
+      for (const { url } of payload.asset_refs) {
         const obj = await storage.get(assetKey(url));
-        if (obj) bundled.push({ url, data_base64: Buffer.from(await obj.arrayBuffer()).toString("base64") });
+        if (obj) payload.assets.push({ url, data_base64: Buffer.from(await obj.arrayBuffer()).toString("base64") });
       }
     }
-    return toNfc({
-      format: SHARE_FORMAT,
-      title: s.title, date: s.date, worship_part: s.worship_part, theme_id: s.theme_id,
-      theme_overrides: s.theme_overrides ? JSON.parse(s.theme_overrides) : null,
-      transition: s.transition || "none",
-      slides, tracks, assets: bundled, asset_refs: refs,
-    });
+    return payload;
   },
 });
 

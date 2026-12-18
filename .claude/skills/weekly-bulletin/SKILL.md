@@ -121,7 +121,7 @@ Base 백업은 `data/base-backups/` 파일이 아니라 DB의 스냅샷 표에 �
 
 `--dry-run`이 "Base에서 ... 못 찾음"으로 실패하면 Base 구조가 바뀐 것이다. 임의로 고치지 말고
 `get_service_snapshots({service_id: "<Base id>"})`(local = `bun run cli call get_service_snapshots --json '{"service_id":"<Base id>"}'`,
-cloud = `mcp__lyra__get_service_snapshots`)로 최근 스냅샷과 비교해 **사용자에게 물어본다**
+cloud = `mcp__lyra__get_service_snapshots` — 봇 토큰에는 Base 스냅샷 등만 보이고 기록의 자동 스냅샷 `auto-…`는 안 보인다)로 최근 스냅샷과 비교해 **사용자에게 물어본다**
 — 사용자가 직접 Base를 손보는 일이 잦다(장수는 고정이 아니다). (2026-12 이전 백업은 `data/base-backups/`에 남아 있다.)
 
 ## 5. 보고

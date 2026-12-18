@@ -181,6 +181,29 @@
 클라우드 안에서 잘못 지운 것 하나를 되살리는 일은 되돌리기가 아니다 — 예배 스냅샷(`get_service_snapshots` → `import_service`)이나 DO의
 시점 복구(PITR, 30일)를 쓴다.
 
+### 6-1. Worker만 예전 버전으로 되돌릴 때(`wrangler rollback`) — 바꾼 기록(v4.45)이 남기는 것
+
+v4.45는 교회 DO에 표 둘(`edit_log` · `slide_versions`)과 `slides`의 트리거 둘(`slide_versions_on_update` · `slide_versions_on_delete`)을 만든다.
+Worker를 그 전 버전으로 되돌려도 **표와 트리거는 DO에 남는다**(예전 코드는 지우지 않고, 예전 코드에는 지울 길도 없다).
+
+`slide_versions`에는 지울 때 바로 앞·뒤 장 id(`prev_id` · `next_id` — 되살리기가 원래 이웃 옆으로 돌아가게)가 있다. 이 열이 없던 첫 판(PR #33 a88150a — 스테이징에만 올라갔다)에서
+올라오면 `migrateEditLog`가 열을 `ALTER TABLE … ADD COLUMN`으로 더하고(비파괴) 지우기 트리거를 같은 이름의 새 것으로 바꾼다. 그 전 버전으로 되돌려도 예전 코드의
+`CREATE TRIGGER IF NOT EXISTS`는 이미 있는 새 트리거를 그대로 둔다(열도 남는다) → 지운 장마다 앞·뒤 id까지 계속 남는다. 이 열 없이 남은 예전 판은 되살릴 때 예전 번호로 간다.
+
+- **깨지지 않는다**: 트리거는 `INSERT OR REPLACE`로 한 줄 복사할 뿐이다 — 같은 (장, rev)가 다시 와도 충돌로 쓰기를 막지 않고, 예배째 지우기(cascade)는 건너뛴다.
+  예전 코드의 모든 쓰기 길(고치기 · 숨기기 · 지우기 · 되살리기 · 순서 · 가져오기 · 예배 지우기)이 그대로 된다 — `cloud/test/history.test.js` "예전 Worker로 되돌려도"가 지킨다.
+- **느려지지 않는다**: 내용이 바뀐 장마다 행 쓰기 +1(같은 문 안, CPU 밖으로 보이지 않는 수준 — 스테이징에서 쓰기 요청 DO CPU 0~3ms). `edit_log`에는 아무것도 안 쓴다(그건 새 코드의 `ctx.audit`).
+- **정리는 멈춘다**: 90일 정리는 새 코드가 한다 → 되돌린 동안 `slide_versions`가 쌓이기만 한다. 크기 = 바뀐 장 한 번에 그 장의 예전 행 하나(요소 JSON — 가사·안내 장 0.3~0.6KB,
+  성경·찬송 본문 장 1~3KB). 한 주에 고친 장이 500번이면 약 0.5~1.5MB · 행 쓰기 500(하루 한도 10만의 0.1%). 여러 달 되돌린 채 두어도 DO 한도(무료 5GB)에 비하면 작다.
+- **지워야 하나**: 몇 주 안이면 둘 필요 없다 — 다시 v4.45 이상을 배포하면 그날 첫 쓰기에서 90일 지난 판을 지운다. 기록 기능을 아예 접기로 하면 그때 새 코드에서
+  `DROP TRIGGER slide_versions_on_update; DROP TRIGGER slide_versions_on_delete; DROP TABLE slide_versions; DROP TABLE edit_log;`를 한 번 돌리는 손보기를 따로 만든다
+  (예전 Worker에는 SQL을 돌릴 입구가 없다 — 되돌린 상태에서는 못 지운다).
+- **`rollback.js`(클라우드 → 설치판)와는 상관없다**: 덤프 표 목록이 명시라 두 표를 옮기지 않고, 설치판 DB는 `core/db/schema.sql`로 새로 만들어 트리거가 없다.
+- 자동 스냅샷(`auto-…`)은 `service_snapshots`에 남는다 — 예전 코드의 `takeSnapshot`은 칸을 나누지 않아 예배마다 **합쳐서** 30개로 자른다
+  (되돌린 동안 주보 Base 스냅샷이 뜰 때 오래된 자동 스냅샷부터가 아니라 오래된 것부터 빠진다 — 자동은 최대 14개라 Base 30개 중 최근 16개 이상은 남는다).
+  또 예전 코드의 `get_service_snapshots`는 역할을 가리지 않아(읽기) **되돌린 동안은 검토자·자동화 봇도 자동 스냅샷을 읽는다** — v4.45는 자동 스냅샷을 편집자·관리자에게만,
+  봇에게는 Base 등 그 밖의 것만 준다(검토자는 이 도구를 못 부른다).
+
 ## 7. 시험(이 체크리스트가 실제로 도는지)
 
 | 시험 | 무엇을 |

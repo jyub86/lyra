@@ -128,12 +128,20 @@ export async function execute(name, args = {}, ctx = makeCtx()) {
   }
   // changes: true인 도구는 자기가 바꾼 장을 적는다(core/lib/changes.js) → 알림에 실어 다른 화면이 그 장만 다시 받는다.
   const changes = tool.changes ? createChangeLog() : null;
-  const result = await tool.handler(value, changes ? { ...ctx, changes } : ctx);
+  // 바꾼 기록(ctx.audit — 클라우드 DO만 준다, cloud/src/edit-log.js): 쓰기 호출 **바깥 한 번만** 남긴다.
+  // 도구 안에서 다시 부르는 execute(콘텐츠 도구 → apply_template 등)는 _inner로 건너뛴다(한 동작 = 한 줄).
+  const audit = !tool.read && !tool.live && ctx.audit && !ctx._inner ? ctx.audit : null;
+  const token = audit ? await audit.before(tool, value, ctx) : null;
+  const hctx = audit || changes ? { ...ctx, ...(changes ? { changes } : {}), ...(audit ? { _inner: true } : {}) } : ctx;
+  const result = await tool.handler(value, hctx);
+  const summary = changes?.summary() ?? null;
   // Broadcast a content-change signal so presenter/other clients live-refresh.
   // Skip read tools and live(present_*) tools (which emit their own "present" state events).
   // ctx.origin = 변경을 일으킨 클라이언트 id(HTTP 헤더 x-lyra-client). 그 탭은 이미
   // 자기 화면을 갱신했으므로 다시 불러오지 않도록 구분자로 실어보낸다.
-  if (!tool.read && !tool.live) ctx.events.publish("changed", { tool: name, origin: ctx?.origin ?? null, ...(changes?.summary() ?? {}) });
+  if (!tool.read && !tool.live) ctx.events.publish("changed", { tool: name, origin: ctx?.origin ?? null, ...(summary ?? {}) });
+  // 기록이 실패해도 이미 끝난 쓰기는 그대로 돌려준다(감사 기록 때문에 편집이 깨지면 안 된다).
+  if (audit) { try { audit.after(token, result, summary); } catch (e) { console.error("[edit_log]", e?.message || e); } }
   return result;
 }
 

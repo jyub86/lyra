@@ -84,7 +84,7 @@ _(입력 없음)_
 
 ### `get_service_snapshots` — 예배 스냅샷 보기  _(읽기)_
 
-예배 스냅샷(손대기 전에 떠 둔 사본) 목록을 최신순으로 돌려준다. build_weekly_service가 Base를 복제하기 전에 하나씩 뜬다(예배마다 최근 30개). snapshot_id를 주면 그 스냅샷의 payload(worship-service/v2)까지 준다 — import_service(payload)에 그대로 넘기면 그 시점의 예배가 새 예배로 되살아난다.
+예배 스냅샷(손대기 전에 떠 둔 사본) 목록을 최신순으로 돌려준다. build_weekly_service가 Base를 복제하기 전에 하나씩 뜬다(예배마다 최근 30개 — 클라우드 기록의 자동 스냅샷(reason "auto-…")은 따로 최근 14개). snapshot_id를 주면 그 스냅샷의 payload(worship-service/v2)까지 준다 — import_service(payload)에 그대로 넘기면 그 시점의 예배가 새 예배로 되살아난다. 자동 스냅샷은 편집자·관리자에게만 보인다(자동화 봇에겐 그 밖의 것만).
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
@@ -575,7 +575,7 @@ _(입력 없음)_
 
 ### `whoami` — 나는 누구로 보이나  _(읽기)_
 
-지금 이 도구를 부르는 쪽(actor)이 누구로 보이는지 돌려준다: 종류(local·user·bot)·id·역할·경로(http·cli·mcp)·클라이언트, 슬라이드에 남는 이름(updated_by), 읽기 전용 모드 여부, 클라우드면 로그인 서비스(Access 팀 주소 — 편집기 로그아웃이 쓴다). 무인 작업을 시작하기 전 점검용.
+지금 이 도구를 부르는 쪽(actor)이 누구로 보이는지 돌려준다: 종류(local·user·bot)·id·역할·경로(http·cli·mcp)·클라이언트, 슬라이드에 남는 이름(updated_by), 읽기 전용 모드 여부, 클라우드면 로그인 서비스(Access 팀 주소 — 편집기 로그아웃이 쓴다)와 사람의 로그인이 끝나는 때(auth_expires_at · auth_expires_in 초). 무인 작업을 시작하기 전 점검용.
 
 _(입력 없음)_
 

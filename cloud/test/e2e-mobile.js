@@ -127,7 +127,7 @@ try {
     check("페이지·상단바가 옆으로 넘치지 않고 상단바 단추가 모두 화면 안", base.docW <= base.winW && base.tbScroll <= base.tbW && base.off.length === 0, JSON.stringify(base));
 
     for (const [btn, panel, item, modal, close] of [
-      ["#menu-service-btn", "#menu-service", "#sound-btn", "#sound-modal", "#sound-close"],
+      ["#menu-service-btn", "#menu-service", "#tpl-btn", "#tpl-modal", "#tpl-close"],
       ["#menu-add-btn", "#menu-add", "#bibleref-btn", "#bibleref-modal", "#bibleref-close"]]) {
       await P.press(btn);
       const st = await P.ev(`(() => { const p = document.querySelector(${JSON.stringify(panel)}); const it = document.querySelector(${JSON.stringify(item)});
@@ -248,8 +248,8 @@ try {
     check("속성 패널이 화면 안에 열린다", pr.l >= 0 && pr.r <= pr.vw + 1 && pr.r - pr.l > 200, JSON.stringify(pr));
     await P.shot(join(SP, `${tag}-props.png`));
     if (d.phone) {
-      const ph = await P.ev(`({ top: Math.round(document.querySelector('.col.panel').getBoundingClientRect().top), head: getComputedStyle(document.querySelector('.panel-head')).display })`);
-      check("휴대폰: 속성 탭은 예전처럼 화면 전체(서랍 머리 없음 — 닫기는 아래 탭)", ph.top === 0 && ph.head === "none", JSON.stringify(ph));
+      const ph = await P.ev(`({ top: Math.round(document.querySelector('.col.panel').getBoundingClientRect().top), head: getComputedStyle(document.querySelector('.panel-close')).display })`);
+      check("휴대폰: 속성 탭은 예전처럼 화면 전체(✕ 닫기 없음 — 닫기는 아래 탭)", ph.top === 0 && ph.head === "none", JSON.stringify(ph));
       await P.press('#mobile-tabs button[data-pane="canvas"]');
     } else if (d.touch) {
       // v4.34: 아이패드 속성 서랍은 상단바 **아래**에서 시작한다(예전엔 top: 0이라 ⚙속성·▶발표까지 덮어 바깥 탭으로만 닫혔다)
@@ -281,7 +281,7 @@ try {
       await closeDrawer(P);
       check("속성 서랍 바깥(순서 머리)을 탭하면 닫힌다", !(await P.ev(`document.body.classList.contains('props-open')`)));
     } else {
-      check("데스크톱: 속성은 고정 칸 — 서랍 머리(✕ 닫기)가 없다", await P.ev(`getComputedStyle(document.querySelector('.panel-head')).display === 'none' && getComputedStyle(document.querySelector('.col.panel')).position !== 'fixed'`));
+      check("데스크톱: 속성은 고정 칸 — ✕ 닫기가 없다(머리엔 [속성|사운드] 탭만)", await P.ev(`getComputedStyle(document.querySelector('.panel-close')).display === 'none' && getComputedStyle(document.querySelector('.col.panel')).position !== 'fixed'`));
     }
 
     if (d.touch) {

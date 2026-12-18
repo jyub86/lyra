@@ -28,6 +28,15 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.44 (사운드 탭 — 사운드 트랙을 ⚙예배 메뉴에서 오른쪽 패널 탭으로 · 어디서 소리가 나는지 · 썸네일 스피커)** — 구현 기준(현행). 2026-12-18 오너 요청
+> - ⚙예배 → "사운드 트랙…" 창(`#sound-modal`)을 없앴다. 오른쪽 패널 머리 `.panel-head` = 탭 **[속성 | 사운드 N]**(`#ptab-props`·`#ptab-sound`, `setPanelTab`) — 모든 폭에서 맨 위(sticky).
+>   ✕ 닫기(`#props-close`)는 서랍(768~1200px)에서만 보인다(데스크톱·휴대폰은 `.panel-close { display: none }` — 예전엔 머리째 숨겼다). 휴대폰은 아래 탭 "속성" → 그 안의 [사운드].
+> - 사운드 탭(`#sound-pane`) = 예전 창이 하던 일 그대로(추가·이름·미리듣기·삭제(앱 안 확인)·시작/끝·반복·볼륨·시작 페이드) + 트랙마다 **재생 [3장] – [8장] · 6장**(장 번호 = 그 장으로 가기 `jumpToSlide`, 휴대폰은 편집 화면으로)
+>   + **소리 켠 영상** 묶음(영상 요소 `!muted` · 배경 영상 `muted: false` — 렌더러와 같은 규칙). 탭 옆 수 = 트랙 + 소리 켠 영상 장. 다시 그리기는 내용이 바뀔 때만(`soundSig` — 이름 칸 포커스·볼륨 끌기를 끊지 않게). 탭을 떠나면 미리듣기 멈춤.
+> - 규칙은 `client/shared/sound-usage.js` 하나(`trackWindow` = 발표 화면 presenter.js와 같은 구간 규칙 — 시험이 소스로 비교 · `slideSoundMap` · `soundVideos`).
+> - 썸네일 **오른쪽 위 작은 스피커**(`.sound-thumb`, 리스트 16px · 타일 22px, 풍선 = 트랙 이름 · "소리 켠 영상") — 예전 제목 옆 ♪ 대신. 편집기에만(발표 출력·보기 링크엔 없다).
+> - 시험: `tests/sound-usage.test.js`(규칙·소스 가드) · `tests/editor-mobile.test.js`(✕ 닫기 가드 갱신) · **`cloud/test/e2e-sound.js` 44개**(스스로 wrangler dev 8799 · CDP 9349 · 데스크톱 1440/아이패드 820/휴대폰 390 · `--before`는 main에서 비교 사진만).
+
 > ⚠️ **v4.43 (로그인 끝나기 전 알리기 — 클라우드 편집기)** — 구현 기준(현행). 2026-12-08 오너 결정: Access 세션(24시간)·설정은 그대로, **알리기만**
 > - 왜: Access 토큰의 끝나는 때는 로그인할 때 정해지고 새로 고쳐도 늘지 않는다. 예배 중에 끝나면 이미 띄운 발표 창은 자기 키·같은 브라우저 직통으로 넘어가지만,
 >   편집기·휴대폰 리모컨의 넘기기는 소켓 `AUTH_EXPIRED` → HTTP는 Access가 다른 출처 로그인 화면으로 돌려 **조용히 실패**했다(다른 화면이 따라오지 않는다). 새로 고치면 로그인 화면.

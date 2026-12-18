@@ -68,7 +68,7 @@
         </label>
         <button id="theme-reset" class="mini">커스텀 색 초기화</button>
         <div class="menu-label">이 예배</div>
-        <button id="sound-btn" class="menu-item"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-audio-lines"/></svg>사운드 트랙… <span class="mi-sub">발표 중 배경 음악</span></button>
+        <button id="sound-open" class="menu-item" title="오른쪽 패널의 사운드 탭을 엽니다(타일 보기면 리스트로)"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-volume-2"/></svg>사운드… <span class="mi-sub">트랙 · 소리 켠 영상</span></button>
         <button id="tpl-btn" class="menu-item"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-palette"/></svg>디자인 템플릿…</button>
         <button id="viewlink-btn" class="menu-item" hidden title="로그인 없이 이 예배를 넘겨 보기만 하는 주소(클라우드 · 편집자)"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-link"/></svg>보기 링크… <span class="mi-sub">로그인 없이 보기만</span></button>
         <div id="menu-file-label" class="menu-label">파일</div>
@@ -174,8 +174,29 @@
     <!-- 우측 = 속성(인스펙터) 전용. 선택 상태에 따라 슬라이드/요소 속성이 바뀐다. -->
     <aside class="col panel">
       <!-- 서랍 머리(768~1200px에서만 보인다) — 닫는 길을 눈에 보이게. 바깥 탭·⚙ 속성 다시 누르기도 그대로 닫는다 -->
-      <div class="panel-head"><span class="panel-title">속성</span><button id="props-close" class="panel-close" type="button" title="속성 서랍 닫기"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-x"/></svg><span>닫기</span></button></div>
-      <div class="pane">
+      <!-- 패널 탭 [속성 | 사운드] — 모든 폭에서 맨 위에 붙어 있다. ✕ 닫기는 서랍(768~1200px)에서만 보인다 -->
+      <div class="panel-head">
+        <div class="panel-tabs" role="tablist" aria-label="오른쪽 패널">
+          <button id="ptab-props" class="panel-tab active" type="button" role="tab" aria-selected="true" aria-controls="props-pane" data-ptab="props">속성</button>
+          <button id="ptab-sound" class="panel-tab" type="button" role="tab" aria-selected="false" aria-controls="sound-pane" data-ptab="sound" title="이 예배의 사운드 트랙 · 소리 켠 영상"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-volume-2"/></svg>사운드<span id="ptab-sound-n" class="ptab-n" hidden></span></button>
+        </div>
+        <button id="props-close" class="panel-close" type="button" title="속성 서랍 닫기"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-x"/></svg><span>닫기</span></button>
+      </div>
+      <!-- 사운드 탭: 예전 ⚙예배 → "사운드 트랙…" 창이 하던 일 전부 + 어디서 소리가 나는지 -->
+      <div id="sound-pane" class="sound-pane" role="tabpanel" aria-labelledby="ptab-sound" hidden>
+        <div class="sound-bar">
+          <button id="sound-add" class="mini accent">＋ 음악 파일 추가</button>
+          <span id="sound-status" class="muted"></span>
+        </div>
+        <p class="muted sound-hint">
+          <b>시작 ~ 끝 슬라이드</b> 동안 <b>발표 화면</b>에서 재생됩니다. 넘겨도 소리가 이어지고, 구간이 겹치면 함께 납니다.
+          편집 화면은 조용해요 — ▶ 미리듣기로 확인하세요.
+        </p>
+        <div id="sound-list" class="sound-list"></div>
+        <div id="sound-videos" class="sound-videos" hidden></div>
+        <input id="sound-file" type="file" accept="audio/*" hidden />
+      </div>
+      <div id="props-pane" class="pane" role="tabpanel" aria-labelledby="ptab-props">
         <details class="pgroup" data-gkey="slide-props" open>
           <summary>슬라이드</summary>
           <div class="pgroup-body">
@@ -393,27 +414,6 @@
       <button id="tpl-save" class="primary">현재 슬라이드 디자인을 템플릿으로 저장</button>
       <p id="tpl-msg" class="msg"></p>
       <div id="tpl-list" class="tpl-list"></div>
-    </div>
-  </div>
-
-  <!-- ===== 사운드 트랙 모달 ===== -->
-  <div id="sound-modal" class="modal-overlay" hidden>
-    <div class="modal">
-      <div class="modal-head">
-        <strong>사운드 트랙</strong>
-        <span class="spacer"></span>
-        <button id="sound-close" class="mini icon-btn" aria-label="닫기" title="닫기"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-x"/></svg></button>
-      </div>
-      <p class="muted sound-hint">
-        지정한 <b>시작 ~ 끝 슬라이드 구간</b> 동안 <b>발표 화면</b>에서 재생됩니다. 슬라이드를 넘겨도 소리가 이어지고,
-        구간이 겹치면 여러 트랙이 함께 납니다. 편집 화면에서는 소리가 나지 않아요 — ▶ 미리듣기로 확인하세요.
-      </p>
-      <div class="sound-bar">
-        <button id="sound-add" class="mini accent">＋ 음악 파일 추가</button>
-        <span id="sound-status" class="muted"></span>
-      </div>
-      <div id="sound-list" class="sound-list"></div>
-      <input id="sound-file" type="file" accept="audio/*" hidden />
     </div>
   </div>
 

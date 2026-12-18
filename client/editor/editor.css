@@ -333,7 +333,55 @@ body.touch .slide-row .del { opacity: 1; }
 .slide-row, .tile { touch-action: manipulation; }
 
 /* 순서/타일에서 사운드가 재생되는 슬라이드 표시 */
-.sound-mark { color: var(--accent-text); font-size: 11px; }
+/* 썸네일 오른쪽 위 작은 스피커 = 이 장에서 소리가 난다(트랙 구간 · 소리 켠 영상). 왼쪽 위는 "● 발표중", 오른쪽 아래는 접속자 이름표 */
+.sound-thumb {
+  position: absolute; top: 3px; right: 3px; z-index: 2; pointer-events: auto;
+  display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 999px;
+  background: rgba(20, 24, 36, .85); color: var(--accent-text); border: 1px solid rgba(122, 162, 247, .6);
+}
+.sound-thumb .ic { width: 10px; height: 10px; stroke-width: 2.2; vertical-align: 0; }
+.tile .sound-thumb { top: 6px; right: 6px; width: 22px; height: 22px; }
+.tile .sound-thumb .ic { width: 13px; height: 13px; }
+/* 같은 스피커를 순서 줄의 종류 글자 앞에도 — 아이패드 폭(768~1200px, 썸네일 52px)에서만 보인다(아래 끝 덩어리) */
+.sound-meta { display: none; align-items: center; justify-content: center; flex: 0 0 auto; width: 16px; height: 16px; border-radius: 999px;
+  color: var(--accent-text); border: 1px solid rgba(122, 162, 247, .6); }
+.sound-meta .ic { width: 10px; height: 10px; stroke-width: 2.2; vertical-align: 0; }
+
+/* 오른쪽 패널 머리 = 탭 [속성 | 사운드] (+ 서랍에서만 ✕ 닫기). 패널 여백 12px만큼 끌어올려 가장자리까지 덮고 위에 붙는다 */
+.panel-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  position: sticky; top: -12px; z-index: 4; margin: -12px -12px 8px; padding: 6px 8px;
+  background: var(--panel); border-bottom: 1px solid var(--line-soft); border-radius: var(--radius) var(--radius) 0 0;
+}
+.panel-tabs { display: flex; gap: 2px; min-width: 0; }
+.panel-tab { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; background: transparent; border: 0; border-radius: 8px; color: var(--muted); font-weight: 600; }
+.panel-tab .ic { width: 14px; height: 14px; }
+.panel-tab:hover { color: var(--fg); background: var(--panel3); }
+.panel-tab.active { color: var(--fg); background: var(--panel3); }
+.ptab-n { font-size: 11px; font-weight: 700; color: var(--accent-text); }
+/* 사운드 탭 — 예전 모달의 줄(.sound-row)을 좁은 칸에 맞게 접는다 */
+.sound-pane { display: flex; flex-direction: column; gap: 10px; }
+.sound-pane[hidden] { display: none; }
+.sound-pane .sound-list { overflow: visible; min-height: 0; }
+.sound-pane .sound-row { padding: 9px 10px; }
+.sound-pane .sound-row .sd-name { min-width: 0; }
+.sound-pane .sound-row .sd-play { white-space: nowrap; }
+.sound-pane .sound-row .sd-range select { min-width: 0; width: 100%; flex: 1 1 100%; }
+.sound-pane .sound-row .sd-range { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 8px; }
+.sound-pane .sound-row .sd-opts { flex-wrap: wrap; gap: 8px 12px; }
+.sd-where { display: flex; align-items: center; gap: 6px; font-size: 12px; flex-wrap: wrap; }
+.sd-where .sd-span { margin-left: auto; }
+.sd-dash { color: var(--muted); }
+.sd-warn { color: #f2c15b; }
+.sd-jumpwrap { display: inline-flex; align-items: center; gap: 4px; }
+.sd-hidden { font-size: 10px; padding: 0 5px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); line-height: 1.5; }
+.sd-jump { font-variant-numeric: tabular-nums; color: var(--accent-text); padding: 0 8px; }
+.sound-videos { display: flex; flex-direction: column; gap: 6px; }
+.sound-videos[hidden] { display: none; }
+.sd-group { font-size: 12px; font-weight: 600; color: var(--fg); margin-top: 4px; }
+.sd-video { display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
+.sd-video .sd-vlabel { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-video .sd-vkind { white-space: nowrap; }
 
 /* 🩺 상태 점검 목록 — 한 줄에 "상태 · 이름 · 왜 필요한지/왜 안 되는지" */
 .diag-list { display: flex; flex-direction: column; gap: 6px; }
@@ -640,7 +688,7 @@ button:disabled:hover { border-color: var(--line); }
    반응형 — 아이패드 세로(768px)·휴대폰까지. 데스크톱(1201px~)은 기존 그대로.
    기본 3열은 좌우 패널만 600px이라 좁은 화면에선 캔버스 자리가 안 남는다.
    ===================================================================== */
-.props-toggle, .mobile-tabs, .panel-head { display: none; }   /* 데스크톱(1201px~): 속성은 고정 칸이라 서랍 머리가 없다 */
+.props-toggle, .mobile-tabs, .panel-close { display: none; }   /* 데스크톱(1201px~): 속성은 고정 칸이라 ✕ 닫기가 없다(머리엔 탭만) */
 
 /* --- 태블릿·좁은 데스크톱: 2열 + 속성은 오른쪽 서랍 --- */
 @media (max-width: 1200px) {
@@ -680,8 +728,7 @@ button:disabled:hover { border-color: var(--line); }
     position: sticky; top: -12px; z-index: 4; margin: -12px -12px 8px; padding: 8px 10px 8px 14px;
     background: var(--panel); border-bottom: 1px solid var(--line);
   }
-  .panel-title { font-weight: 700; color: var(--fg); }
-  .panel-close { min-height: 36px; padding: 0 12px; white-space: nowrap; }
+  .panel-close { display: inline-flex; min-height: 36px; padding: 0 12px; white-space: nowrap; }
 }
 
 /* --- 휴대폰: 한 번에 한 화면. 아래 탭으로 순서/편집/속성 전환 --- */
@@ -700,7 +747,7 @@ button:disabled:hover { border-color: var(--line); }
   /* 속성은 이 화면에서도 서랍을 그대로 쓴다(탭이 서랍을 연다). 휴대폰에선 "속성" 탭 = 화면 하나라
      예전처럼 위까지 덮고, 닫기는 아래 탭이 한다(서랍 머리 숨김). */
   .col.panel { width: 100vw; top: 0; clip-path: none; }
-  .panel-head { display: none; }
+  .panel-close { display: none; }
 
   .mobile-tabs {
     display: grid; grid-template-columns: repeat(3, 1fr);
@@ -1043,13 +1090,13 @@ body.select-mode .slide-row.primary:not(.sel) { box-shadow: none; }   /* 고르�
 @media (max-width: 1200px) {
   /* 서랍도 카드처럼 — 왼쪽 모서리만 둥글게(오른쪽은 화면 끝에 붙는다) */
   .col.panel { border-radius: var(--radius) 0 0 var(--radius); border: 1px solid var(--line); border-right: 0; }
-  .panel-title { font-weight: 600; }
   .panel-close { display: inline-flex; align-items: center; gap: 6px; background: transparent; }
 }
 @media (max-width: 767px) {
   .topbar .crumb-sep { display: none; }
   .layout { gap: 0; padding-left: 4px; padding-right: 4px; }
   .col.panel { border-radius: 0; border: 0; }
+  .panel-close { display: none; }   /* 휴대폰: 닫기는 아래 탭이 한다 */
   /* 상단바 2줄: [예배 …… ▶ 발표 (계정)] / [리스트|타일 ……] [＋ 추가] [⚙ 예배] — 큰 단추 대신 조용한 단추 */
   .topbar { gap: 6px; padding: 6px 8px 8px; }
   .topbar .seg { flex: 1 1 auto; }
@@ -1180,4 +1227,27 @@ body.touch .tile .cap .del { margin-left: 10px; border: 1px solid rgba(247,118,1
 @media screen and (pointer: coarse) {
   .login-relogin, .login-x { min-height: 44px; }
   .login-x { min-width: 44px; }
+}
+
+/* =====================================================================
+   v4.44 사운드 탭 손보기(PR #32 리뷰)
+   ===================================================================== */
+/* 아이패드 폭: 52px 썸네일엔 왼쪽 위 "● 발표중"·아래 접속자 이름표가 스피커를 덮는다 → 썸네일 대신 줄의 종류 글자 앞에.
+   (휴대폰 ≤767px는 썸네일이 크다 — 썸네일 스피커 그대로, 데스크톱 84px도 그대로) */
+@media (min-width: 768px) and (max-width: 1200px) {
+  .slide-row .sound-thumb { display: none; }
+  .slide-row .row-meta:has(> .sound-meta) { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 4px; }
+  .slide-row .row-meta:has(> .sound-meta) > .label { flex: 1 0 100%; }
+  .slide-row .sound-meta { display: inline-flex; }
+}
+/* 손가락 기기: 사운드 탭과 탭 줄도 44px(예전 탭 40 · 장 번호 39×40 · 삭제 43×40 · 이름·고르기 33 · 반복 체크 13px) */
+@media (pointer: coarse) {
+  /* .col.panel을 붙인다 — 위의 ".col.panel button:not(.swatch) { min-height: 40px }"가 더 무거워 이겼다 */
+  .col.panel button.panel-tab { height: auto; min-height: 44px; padding: 0 14px; }
+  .col.panel .sound-pane button { min-height: 44px; }
+  .col.panel .sound-pane .sd-jump, .col.panel .sound-pane .sd-del { min-width: 44px; }
+  .sound-pane input[type="text"], .sound-pane input[type="number"], .sound-pane select { min-height: 44px; }
+  .sound-pane input[type="range"] { min-height: 44px; }
+  .sound-pane input[type="checkbox"] { width: 24px; height: 24px; }
+  .sound-pane .sd-check { min-height: 44px; min-width: 44px; }
 }

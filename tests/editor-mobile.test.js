@@ -118,13 +118,14 @@ describe("아이패드 속성 서랍(v4.34)", () => {
     expect(wire).toMatch(/addEventListener\("resize", syncTopbarHeight\)/);
     expect(fnBody("togglePropsDrawer")).toMatch(/if \(on\) syncTopbarHeight\(\)/);
   });
-  test("서랍 머리에 ✕ 닫기 — 서랍 안 맨 위(sticky), 데스크톱 고정 칸·휴대폰 탭 화면에서는 감춘다", () => {
+  test("패널 머리(탭 [속성|사운드]) 맨 위(sticky) · ✕ 닫기는 서랍에서만 — 데스크톱 고정 칸·휴대폰 탭 화면에서는 감춘다", () => {
     expect(html).toMatch(/<aside class="col panel">\s*(<!--[\s\S]*?-->\s*)?<div class="panel-head">[\s\S]*?<button id="props-close"/);
     expect(fnBody("wireResponsive")).toMatch(/\$\("props-close"\)\.onclick = \(\) => togglePropsDrawer\(false\)/);
     const tablet = mediaBody("@media (max-width: 1200px)");
     expect(tablet).toMatch(/\.panel-head\s*\{[^}]*display:\s*flex[^}]*position:\s*sticky/);
-    expect(noComments).toMatch(/\.panel-head\s*\{\s*display:\s*none|,\s*\.panel-head\s*\{\s*display:\s*none/);
-    expect(mediaBody("@media (max-width: 767px)")).toMatch(/\.panel-head\s*\{\s*display:\s*none/);
+    expect(tablet).toMatch(/\.panel-close\s*\{[^}]*display:\s*inline-flex/);
+    expect(noComments).toMatch(/\.panel-close\s*\{\s*display:\s*none|,\s*\.panel-close\s*\{\s*display:\s*none/);
+    expect(mediaBody("@media (max-width: 767px)")).toMatch(/\.panel-close\s*\{\s*display:\s*none/);
   });
   test("⚙ 속성을 다시 누르면 닫힌다(바깥 탭 닫기가 ⚙ 속성은 빼 둔다) · aria-expanded", () => {
     expect(js).toMatch(/e\.target\.closest\("#props-toggle"\)\) return;\s*togglePropsDrawer\(false\)/);

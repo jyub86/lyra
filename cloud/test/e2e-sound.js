@@ -4,7 +4,10 @@
 //   (wrangler dev를 스스로 띄운다 — 포트 8799 · CDP 9349 · 임시 저장 폴더)
 //
 // 보는 것(데스크톱 1440 · 아이패드 820 · 휴대폰 390):
-//   · ⚙예배 메뉴에 "사운드 트랙…"이 없다 · 오른쪽 패널 머리 = [속성 | 사운드 N]
+//   · ⚙예배 메뉴엔 창 대신 "사운드…"(타일 보기에서도 탭으로 간다) · 오른쪽 패널 머리 = [속성 | 사운드 N] · ←/→로 탭 옮기기
+//   · 장 번호를 누른 뒤(포커스가 단추에 남은 채) 남이 트랙을 더해도 목록이 따라온다(리뷰 1)
+//   · 끝이 시작보다 앞인 트랙 = "구간 없음 — 끝이 시작보다 앞" · 숨긴 장 번호엔 "숨김"
+//   · 아이패드 폭: 스피커는 썸네일 대신 줄의 종류 글자 앞(52px 썸네일은 발표중 배지·이름표가 덮는다) · 손가락 기기 44px
 //   · 사운드 탭: 트랙마다 이름·재생 장(“3장 – 8장”)·시작/끝·반복·볼륨·시작 페이드 · 소리 켠 영상 묶음(영상 요소 · 배경 영상)
 //   · 장 번호를 누르면 그 장이 골라진다(휴대폰은 편집 화면으로)
 //   · 썸네일 스피커: 트랙 구간 · 소리 켠 영상인 장에만, 리스트·타일 둘 다 — 타일 단추(편집·숨기기·지우기)와 겹치지 않는다
@@ -132,6 +135,7 @@ try {
     if (i === 10) background = { type: "video", url: "/uploads/synthetic-bg.mp4", loop: true, muted: false };
     ids.push((await api("add_slide", { service_id: S, background, elements })).slide_id);
   }
+  await api("set_slide_hidden", { slide_id: ids[6], hidden: true });   // 7장 숨김 — 사운드 탭의 "숨김" 표시
   await api("add_track", { service_id: S, url: "/uploads/synthetic-prelude.mp3", name: "합성 전주곡", start_slide_id: ids[2], end_slide_id: ids[7] });
   await api("add_track", { service_id: S, url: "/uploads/synthetic-postlude.mp3", name: "합성 후주곡", start_slide_id: ids[6] });
   const EDITOR = `${BASE}/editor/?service=${S}`;
@@ -150,7 +154,7 @@ try {
     // ⚙예배 메뉴
     await P.press("#menu-service-btn");
     await P.shot(`${pre}${d.tag}-service-menu.png`);
-    check("⚙예배 메뉴에 사운드 트랙 항목이 없다", await P.ev(`!document.getElementById('sound-btn') && !document.getElementById('sound-modal')`));
+    check("⚙예배 메뉴: 예전 창 없음 · “사운드…” 항목(탭으로 간다)", await P.ev(`!document.getElementById('sound-btn') && !document.getElementById('sound-modal') && !!document.getElementById('sound-open')?.getClientRects().length`));
     await P.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     await sleep(200);
 
@@ -159,14 +163,29 @@ try {
     await P.ev(`document.querySelector('.slide-row[data-id="${ids[1]}"]')?.scrollIntoView({ block: "start" })`);
     await sleep(200);
     await P.shot(`${pre}${d.tag}-list.png`);
-    const marked = await P.ev(`[...document.querySelectorAll('.slide-row')].filter((r) => r.querySelector('.thumb .sound-thumb')).map((r) => r.dataset.id)`);
+    const IPAD = !d.phone && d.w <= 1200;   // 768~1200px: 스피커는 줄의 종류 글자 앞(.sound-meta)
+    const vis = (sel) => `[...document.querySelectorAll('.slide-row')].filter((r) => [...r.querySelectorAll('${sel}')].some((m) => m.getClientRects().length)).map((r) => r.dataset.id)`;
+    const marked = await P.ev(vis(IPAD ? ".row-meta .sound-meta" : ".thumb .sound-thumb"));
+    if (IPAD) check("아이패드 폭: 썸네일 스피커는 숨기고 줄에만", (await P.ev(vis(".thumb .sound-thumb"))).length === 0);
     check("리스트: 소리 나는 장에만 스피커(2장 영상 · 3~12장 트랙 · 1장 없음)", marked && marked.length === 11 && !marked.includes(ids[0]), `${marked?.length}장`);
     const tip = await P.ev(`document.querySelector('.slide-row[data-id="${ids[6]}"] .sound-thumb')?.title`);
     check("스피커 풍선 = 트랙 이름(겹치면 둘 다)", /합성 전주곡/.test(tip || "") && /합성 후주곡/.test(tip || ""), tip);
     const tip2 = await P.ev(`document.querySelector('.slide-row[data-id="${ids[1]}"] .sound-thumb')?.title`);
     check("영상 장 스피커 풍선 = 소리 켠 영상", /소리 켠 영상/.test(tip2 || ""), tip2);
-    const fit = await P.ev(`(() => { const m = document.querySelector('.slide-row[data-id="${ids[2]}"] .sound-thumb'), t = m?.closest('.thumb'); if (!m) return null; const a = m.getBoundingClientRect(), b = t.getBoundingClientRect(); return { inside: a.left >= b.left && a.right <= b.right + 0.5 && a.top >= b.top && a.bottom <= b.bottom + 0.5, w: Math.round(a.width) }; })()`);
-    check("리스트 스피커는 썸네일 안(작게)", fit?.inside && fit.w <= 24, JSON.stringify(fit));
+    if (IPAD) {
+      // 발표중 배지(왼쪽 위)·접속자 이름표(아래)가 52px 썸네일을 덮어도 스피커·제목이 보인다
+      await P.ev(`(() => { const r = document.querySelector('.slide-row[data-id="${ids[2]}"]'); r.classList.add('presenting'); const p = document.createElement('span'); p.className = 'peer-mark'; p.textContent = '합성 편집자'; r.querySelector('.thumb').appendChild(p); })()`);
+      const fit = await P.ev(`(() => { const r = document.querySelector('.slide-row[data-id="${ids[2]}"]'); const m = r.querySelector('.sound-meta').getBoundingClientRect(), t = r.querySelector('.thumb').getBoundingClientRect(), l = r.querySelector('.label').getBoundingClientRect(), b = r.querySelector('.badge').getBoundingClientRect();
+        const apart = (a, c) => a.right <= c.left || a.left >= c.right || a.bottom <= c.top || a.top >= c.bottom;
+        return { outThumb: apart(m, t), offLabel: apart(m, l), offBadge: apart(m, b), w: Math.round(m.width), labelW: Math.round(l.width) }; })()`);
+      await P.ev(`document.querySelector('.slide-row[data-id="${ids[2]}"]').scrollIntoView({ block: "center" })`);
+      await P.shot(`${pre}${d.tag}-list-presenting.png`);
+      check("아이패드: 발표중·이름표가 있어도 스피커는 썸네일 밖 · 종류·제목과 안 겹침", fit.outThumb && fit.offLabel && fit.offBadge && fit.w <= 24 && fit.labelW >= 80, JSON.stringify(fit));
+      await P.ev(`(() => { const r = document.querySelector('.slide-row[data-id="${ids[2]}"]'); r.classList.remove('presenting'); r.querySelector('.peer-mark')?.remove(); })()`);
+    } else {
+      const fit = await P.ev(`(() => { const m = document.querySelector('.slide-row[data-id="${ids[2]}"] .sound-thumb'), t = m?.closest('.thumb'); if (!m) return null; const a = m.getBoundingClientRect(), b = t.getBoundingClientRect(); return { inside: a.left >= b.left && a.right <= b.right + 0.5 && a.top >= b.top && a.bottom <= b.bottom + 0.5, w: Math.round(a.width) }; })()`);
+      check("리스트 스피커는 썸네일 안(작게)", fit?.inside && fit.w <= 24, JSON.stringify(fit));
+    }
 
     if (BEFORE) {   // 예전: ⚙예배 → 사운드 트랙… 창
       await P.press("#menu-service-btn");
@@ -190,23 +209,35 @@ try {
     const tab = await P.ev(`({ n: document.getElementById('ptab-sound-n').textContent, props: document.getElementById('props-pane').hidden,
       rows: [...document.querySelectorAll('#sound-list .sound-row')].map((r) => ({ name: r.querySelector('.sd-name').value, where: r.querySelector('.sd-where').innerText.replace(/\\s+/g, ' ') })),
       videos: [...document.querySelectorAll('#sound-videos .sd-video')].map((r) => r.innerText.replace(/\\s+/g, ' ')) })`);
-    check("탭 수 = 트랙 2 + 소리 켠 영상 장 2 = 4 · 속성은 숨김", tab.n === "4" && tab.props, JSON.stringify(tab.n));
-    check("트랙마다 재생 장: 전주곡 3–8장(6장) · 후주곡 7–12장(6장)",
-      /3장 – 8장 6장/.test(tab.rows[0]?.where) && /7장 – 12장 6장/.test(tab.rows[1]?.where), JSON.stringify(tab.rows));
+    const aria = await P.ev(`document.getElementById('ptab-sound').getAttribute('aria-label')`);
+    check("탭 수 = 트랙 2 + 소리 켠 영상 장 2 = 4 · 읽는 이름 “사운드 4개” · 속성은 숨김", tab.n === "4" && aria === "사운드 4개" && tab.props, JSON.stringify([tab.n, aria]));
+    check("트랙마다 재생 장: 전주곡 3–8장(6장) · 후주곡 7장(숨김)–12장(6장)",
+      /3장 – 8장 6장/.test(tab.rows[0]?.where) && /7장 숨김 – 12장 6장/.test(tab.rows[1]?.where), JSON.stringify(tab.rows));
     check("소리 켠 영상 묶음: 2장(영상) · 11장(배경 영상) — 음소거 영상(10장)은 없다",
       tab.videos.length === 2 && /^2장/.test(tab.videos[0]) && /영상/.test(tab.videos[0]) && /^11장/.test(tab.videos[1]) && /배경 영상/.test(tab.videos[1]), JSON.stringify(tab.videos));
     const inside = await P.ev(`(() => { const p = document.querySelector('.col.panel').getBoundingClientRect(); const bad = [...document.querySelectorAll('#sound-pane button, #sound-pane input, #sound-pane select')].filter((e) => e.getClientRects().length && e.type !== 'file').filter((e) => { const r = e.getBoundingClientRect(); return r.left < p.left - 0.5 || r.right > p.right + 0.5; }).map((e) => e.className || e.tagName); return { bad, docW: document.documentElement.scrollWidth, vw: innerWidth }; })()`);
     check("사운드 탭의 단추·입력칸이 패널 안 · 페이지가 옆으로 넘치지 않는다", inside.bad.length === 0 && inside.docW <= inside.vw, JSON.stringify(inside));
     if (d.touch) {
-      const small = await P.ev(`[...document.querySelectorAll('#sound-pane button, .panel-tab')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)).filter((h) => h < 40)`);
-      check("손가락 기기: 사운드 탭 단추 40px 이상", small.length === 0, JSON.stringify(small));
+      const small = await P.ev(`[...document.querySelectorAll('#sound-pane button, .panel-tab, #sound-pane select, #sound-pane input:not([type=file]):not([type=checkbox]), #sound-pane .sd-check')]
+        .filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return { c: (e.className || e.tagName) + "", h: Math.round(r.height), w: Math.round(r.width) }; })
+        .filter((x) => x.h < 44 || (/sd-jump|panel-tab|danger|sd-check/.test(x.c) && x.w < 44))`);
+      const cb = await P.ev(`Math.round(document.querySelector('#sound-pane input[type=checkbox]').getBoundingClientRect().width)`);
+      check("손가락 기기: 탭·장 번호·삭제·이름·고르기·반복 44px(체크 상자 24px)", small.length === 0 && cb >= 24, JSON.stringify({ small, cb }));
     }
 
     // 장 번호 → 그 장으로
-    await P.press("#sound-list .sound-row:nth-child(2) .sd-jump:last-of-type");
+    const lastJump = `#sound-list .sound-row:nth-child(2) [data-fkey$=":e"]`;
+    await P.press(lastJump);
     await sleep(300);
-    const sel = await P.ev(`({ sel: document.querySelector('.slide-row.primary')?.dataset.id, pane: document.body.dataset.pane || null })`);
+    const sel = await P.ev(`({ sel: document.querySelector('.slide-row.primary')?.dataset.id, pane: document.body.dataset.pane || null, fk: document.activeElement?.dataset?.fkey || null })`);
     check(`장 번호(12장)를 누르면 그 장이 골라진다${d.phone ? " · 휴대폰은 편집 화면으로" : ""}`, sel.sel === ids[11] && (!d.phone || sel.pane === "canvas"), JSON.stringify(sel));
+    // 리뷰 1: 단추에 포커스가 남은 채 남이 트랙을 더한다 → 목록이 따라온다(예전: 탭을 바꿀 때까지 2줄 그대로)
+    const extra = (await api("add_track", { service_id: S, url: "/uploads/synthetic-extra.mp3", name: "합성 남이 더한 곡", start_slide_id: ids[3], end_slide_id: ids[4] })).track_id;
+    const follow = await waitFor(() => P.ev(`document.querySelectorAll('#sound-list .sound-row').length === 3 && document.getElementById('ptab-sound-n').textContent === "5"`));
+    const fk2 = await P.ev(`document.activeElement?.dataset?.fkey || null`);
+    check("장 번호를 누른 뒤 남이 트랙을 더해도 사운드 탭이 따라온다(3줄 · 수 5)" + (sel.fk ? " · 포커스는 같은 단추" : ""), follow && (!sel.fk || fk2 === sel.fk), JSON.stringify({ before: sel.fk, after: fk2 }));
+    await api("remove_track", { service_id: S, track_id: extra });
+    await waitFor(() => P.ev(`document.querySelectorAll('#sound-list .sound-row').length === 2`));
 
     if (d.tag === "desktop-1440") {
       // 이름 고치기 · 구간 바꾸기 → 저장 + 썸네일 따라옴
@@ -224,6 +255,20 @@ try {
       await sleep(400);
       check("트랙 빼기는 앱 안 확인창(취소하면 그대로)", P.dialogs.some((x) => /후주곡/.test(x.text || x)) && (await api("get_service", { service_id: S })).tracks.length === 2, JSON.stringify(P.dialogs.slice(-1)));
       P.dlg.accept = true;
+      // 끝이 시작보다 앞(전주곡 3장 → 끝 2장) — 음수 장 수 대신 안내 · 썸네일 표시도 없다
+      await api("update_track", { service_id: S, track_id: svc.tracks[0].id, fields: { end_slide_id: ids[1] } });
+      const backOk = await waitFor(() => P.ev(`/구간 없음 — 끝이 시작보다 앞\\(발표에서 재생 안 됨\\)/.test(document.querySelector('#sound-list .sd-where')?.innerText || "")`));
+      const backTxt = await P.ev(`document.querySelector('#sound-list .sd-where')?.innerText`);
+      check("끝이 시작보다 앞인 트랙 = “구간 없음 — 끝이 시작보다 앞” (음수 장 수 없음)", backOk && !/-\d+장/.test(backTxt || ""), backTxt);
+      await api("update_track", { service_id: S, track_id: svc.tracks[0].id, fields: { end_slide_id: ids[7] } });
+      // 탭 줄 키보드: [사운드]에서 ← = [속성]
+      await P.ev(`document.getElementById('ptab-sound').focus()`);
+      await P.c.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+      await P.c.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+      await sleep(200);
+      const kb = await P.ev(`({ props: !document.getElementById('props-pane').hidden, focus: document.activeElement?.id, ti: [...document.querySelectorAll('.panel-tab')].map((b) => b.tabIndex), sel: document.querySelector('.slide-row.primary')?.dataset.id })`);
+      check("탭 줄 ←: [속성]으로 · 포커스 따라감 · 고른 탭만 tabIndex 0 · 장은 안 넘어감", kb.props && kb.focus === "ptab-props" && kb.ti.join() === "0,-1" && kb.sel === ids[11], JSON.stringify(kb));
+      await P.press("#ptab-sound");
       // 탭 바꾸기 = 속성으로 돌아오기
       await P.press("#ptab-props");
       check("[속성] 탭으로 돌아온다", await P.ev(`!document.getElementById('props-pane').hidden && document.getElementById('sound-pane').hidden`));
@@ -251,7 +296,17 @@ try {
       return { marked, overlap };
     })()`);
     check("타일: 소리 나는 11장에 스피커 · 편집·숨기기·지우기 단추와 겹치지 않는다", tiles.marked === 11 && !tiles.overlap, JSON.stringify(tiles));
-    await P.press("#view-list");
+    // 타일 보기에서 ⚙예배 → 사운드… = 리스트로 돌아와 사운드 탭(아이패드는 서랍, 휴대폰은 속성 화면)
+    await P.press("#menu-service-btn");
+    await P.press("#sound-open");
+    await sleep(400);
+    const via = await P.ev(`({ list: !document.getElementById('edit-view').hidden, sound: !document.getElementById('sound-pane').hidden,
+      shown: (() => { const r = document.getElementById('sound-pane').getBoundingClientRect(); return r.width > 100 && r.left < innerWidth && r.right > 0; })(),
+      open: document.body.classList.contains('props-open'), pane: document.body.dataset.pane || null })`);
+    check("타일에서 ⚙예배 → 사운드… = 리스트 + 사운드 탭이 보인다" + (d.phone ? "(휴대폰 속성 화면)" : d.touch ? "(아이패드 서랍)" : ""),
+      via.list && via.sound && via.shown && (!d.touch || via.open) && (!d.phone || via.pane === "props"), JSON.stringify(via));
+    if (d.phone) await P.press('#mobile-tabs button[data-pane="list"]');
+    else if (d.touch) await P.press("#props-close");
 
     check("페이지 오류 없음", P.errors.length === 0, P.errors.join(" | ").slice(0, 300));
     await P.close();

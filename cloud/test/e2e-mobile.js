@@ -30,7 +30,7 @@ const BASE = (process.argv.find((a) => a.startsWith("http")) || "http://127.0.0.
 const CHROME = process.argv.slice(2).find((a) => !a.startsWith("http")) || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(BASE)) { console.error("로컬 주소에만 돌립니다"); process.exit(2); }
 const SP = mkdtempSync(join(tmpdir(), "lyra-e2e-mobile-"));
-const PORT = 9337;
+const PORT = Number(process.env.E2E_CDP_PORT || 9337);   // 다른 작업이 같은 CDP 포트를 쓰면 비켜 간다
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = "") => { results.push(!!ok); console.log(`${ok ? "✅" : "❌"} ${name}${detail ? ` — ${detail}` : ""}`); };

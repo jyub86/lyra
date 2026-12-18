@@ -342,6 +342,10 @@ body.touch .slide-row .del { opacity: 1; }
 .sound-thumb .ic { width: 10px; height: 10px; stroke-width: 2.2; vertical-align: 0; }
 .tile .sound-thumb { top: 6px; right: 6px; width: 22px; height: 22px; }
 .tile .sound-thumb .ic { width: 13px; height: 13px; }
+/* 같은 스피커를 순서 줄의 종류 글자 앞에도 — 아이패드 폭(768~1200px, 썸네일 52px)에서만 보인다(아래 끝 덩어리) */
+.sound-meta { display: none; align-items: center; justify-content: center; flex: 0 0 auto; width: 16px; height: 16px; border-radius: 999px;
+  color: var(--accent-text); border: 1px solid rgba(122, 162, 247, .6); }
+.sound-meta .ic { width: 10px; height: 10px; stroke-width: 2.2; vertical-align: 0; }
 
 /* 오른쪽 패널 머리 = 탭 [속성 | 사운드] (+ 서랍에서만 ✕ 닫기). 패널 여백 12px만큼 끌어올려 가장자리까지 덮고 위에 붙는다 */
 .panel-head {
@@ -368,6 +372,9 @@ body.touch .slide-row .del { opacity: 1; }
 .sd-where { display: flex; align-items: center; gap: 6px; font-size: 12px; flex-wrap: wrap; }
 .sd-where .sd-span { margin-left: auto; }
 .sd-dash { color: var(--muted); }
+.sd-warn { color: #f2c15b; }
+.sd-jumpwrap { display: inline-flex; align-items: center; gap: 4px; }
+.sd-hidden { font-size: 10px; padding: 0 5px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); line-height: 1.5; }
 .sd-jump { font-variant-numeric: tabular-nums; color: var(--accent-text); padding: 0 8px; }
 .sound-videos { display: flex; flex-direction: column; gap: 6px; }
 .sound-videos[hidden] { display: none; }
@@ -1220,4 +1227,27 @@ body.touch .tile .cap .del { margin-left: 10px; border: 1px solid rgba(247,118,1
 @media screen and (pointer: coarse) {
   .login-relogin, .login-x { min-height: 44px; }
   .login-x { min-width: 44px; }
+}
+
+/* =====================================================================
+   v4.44 사운드 탭 손보기(PR #32 리뷰)
+   ===================================================================== */
+/* 아이패드 폭: 52px 썸네일엔 왼쪽 위 "● 발표중"·아래 접속자 이름표가 스피커를 덮는다 → 썸네일 대신 줄의 종류 글자 앞에.
+   (휴대폰 ≤767px는 썸네일이 크다 — 썸네일 스피커 그대로, 데스크톱 84px도 그대로) */
+@media (min-width: 768px) and (max-width: 1200px) {
+  .slide-row .sound-thumb { display: none; }
+  .slide-row .row-meta:has(> .sound-meta) { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 4px; }
+  .slide-row .row-meta:has(> .sound-meta) > .label { flex: 1 0 100%; }
+  .slide-row .sound-meta { display: inline-flex; }
+}
+/* 손가락 기기: 사운드 탭과 탭 줄도 44px(예전 탭 40 · 장 번호 39×40 · 삭제 43×40 · 이름·고르기 33 · 반복 체크 13px) */
+@media (pointer: coarse) {
+  /* .col.panel을 붙인다 — 위의 ".col.panel button:not(.swatch) { min-height: 40px }"가 더 무거워 이겼다 */
+  .col.panel button.panel-tab { height: auto; min-height: 44px; padding: 0 14px; }
+  .col.panel .sound-pane button { min-height: 44px; }
+  .col.panel .sound-pane .sd-jump, .col.panel .sound-pane .sd-del { min-width: 44px; }
+  .sound-pane input[type="text"], .sound-pane input[type="number"], .sound-pane select { min-height: 44px; }
+  .sound-pane input[type="range"] { min-height: 44px; }
+  .sound-pane input[type="checkbox"] { width: 24px; height: 24px; }
+  .sound-pane .sd-check { min-height: 44px; min-width: 44px; }
 }

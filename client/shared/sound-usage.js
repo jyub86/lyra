@@ -3,7 +3,8 @@
 //
 // 소리 두 가지:
 //   ① 사운드 트랙(services.tracks) — 시작~끝 슬라이드 구간. 규칙은 발표 화면(presenter.js trackWindow)과 같다:
-//      시작 슬라이드가 없거나 지워졌으면 구간 없음, 끝이 없거나 지워졌으면 예배 끝까지. 숨긴 장도 구간 안이면 센다.
+//      시작 슬라이드가 없거나 지워졌으면 구간 없음, 끝이 없거나 지워졌으면 예배 끝까지, 끝이 시작보다 앞이면 아무 장도 없다.
+//      파일(url)이 없는 트랙은 발표가 건너뛰므로 표시하지 않는다. 숨긴 장도 구간 안이면 센다(번호로 가면 보일 수 있다 — 사운드 탭엔 "숨김").
 //   ② 소리를 켠 영상 — 영상 요소(muted가 아니면 발표에서 소리가 난다 · layer-renderer `!!e.muted`)
 //      또는 배경 영상(muted: false일 때만 소리 · layer-renderer `bg.muted !== false`).
 
@@ -31,6 +32,7 @@ export function slideSoundMap(slides, tracks) {
   const map = new Map();
   const at = (id) => { let v = map.get(id); if (!v) { v = { tracks: [], videos: [] }; map.set(id, v); } return v; };
   for (const t of tracks || []) {
+    if (!t?.url) continue;   // 파일 없는 트랙 — 발표(syncTracks)도 건너뛴다
     const w = trackWindow(t, slides);
     if (!w) continue;
     for (let i = w.start; i <= w.end; i++) at(slides[i].id).tracks.push(t);

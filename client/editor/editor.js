@@ -599,15 +599,24 @@ function buildThumb(s, sound) {
   t.appendChild(stage);
   renderSlideWithLayers(stage, thumbSlide(s), state.theme);
   // 소리가 나는 장(사운드 트랙 구간 · 소리 켠 영상) — 썸네일 오른쪽 위 작은 스피커. 편집기에만(발표·보기 링크엔 없다).
-  if (sound) {
-    const m = elx("span", "sound-thumb");
-    m.innerHTML = ico("volume-2");
-    m.title = soundTitle(sound);
-    m.setAttribute("role", "img");
-    m.setAttribute("aria-label", m.title);
-    t.appendChild(m);
-  }
+  if (sound) t.appendChild(speakerMark("sound-thumb", sound));
   return t;
+}
+let previewAudio = null;   // 사운드 탭의 미리듣기(위에 둔다 — render·setPane이 시작할 때 이미 stopTrackPreview를 부를 수 있다)
+// 스피커 표시 하나. 아이콘은 미리 만든 노드를 복제한다(장마다 innerHTML로 SVG를 파싱하면 190장 예배에서 고르기가 5~10ms 느려졌다).
+let speakerIcon = null;
+function speakerMark(cls, sound) {
+  if (!speakerIcon) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = ico("volume-2");
+    speakerIcon = tpl.content.firstElementChild;
+  }
+  const m = elx("span", cls);
+  m.appendChild(speakerIcon.cloneNode(true));
+  m.title = soundTitle(sound);
+  m.setAttribute("role", "img");
+  m.setAttribute("aria-label", m.title);
+  return m;
 }
 
 // Compute the new id order when the dragged item (and, if it's part of a
@@ -669,6 +678,7 @@ function setPane(pane) {
   for (const b of document.querySelectorAll("#mobile-tabs button")) b.classList.toggle("active", b.dataset.pane === pane);
   // 속성은 서랍으로 띄운다(휴대폰에선 화면 전체를 덮음)
   document.body.classList.toggle("props-open", pane === "props");
+  if (pane !== "props") stopTrackPreview();   // 휴대폰: 속성(사운드 탭) 화면을 떠나면 미리듣기도 멈춘다
   if (pane === "canvas") renderPreview();   // 숨어 있던 캔버스는 크기가 0이었으므로 다시 그린다
 }
 function togglePropsDrawer(open) {
@@ -676,6 +686,7 @@ function togglePropsDrawer(open) {
   if (on) syncTopbarHeight();   // 열기 직전에 한 번 더 — 상단바가 움직였는데 크기는 그대로면 ResizeObserver가 모른다
   document.body.classList.toggle("props-open", on);
   $("props-toggle")?.setAttribute("aria-expanded", String(on));
+  if (!on) stopTrackPreview();   // 아이패드 서랍을 닫으면 미리듣기도 멈춘다(■ 단추가 안 보이게 된다)
 }
 // 속성 서랍(768~1200px)은 상단바 바로 아래에서 시작한다(CSS --topbar-h). 상단바 높이는 손가락 기기(44px 단추)·
 // 줄바꿈 등으로 달라지므로 고정값 대신 잰다. 예전엔 top: 0이라 서랍이 상단바 오른쪽(⚙속성·▶발표)을 덮었다.
@@ -786,6 +797,7 @@ async function loadServices(selectId) {
 }
 
 async function selectService(id) {
+  stopTrackPreview();   // 다른 예배로 — 앞 예배의 미리듣기가 ■ 단추 없이 남지 않게
   state.serviceId = id;
   state.service = await callTool("get_service", { service_id: id });
   state.theme = await loadServiceTheme(state.service);
@@ -1121,7 +1133,7 @@ function render() {
   $("tpl-edit-bar").hidden = !editing;
   $("canvas-bar").hidden = editing;
   if (editing) $("tpl-edit-name").textContent = state.editingTemplate.name;
-  if (state.mode === "tiles") renderTiles();
+  if (state.mode === "tiles") { renderTiles(); stopTrackPreview(); }   // 타일에선 오른쪽 패널(사운드 탭)이 안 보인다 — 미리듣기도 멈춘다
   else { renderList(); renderPreview(); renderInspector(); renderDesignPanel(); renderTemplatePanel(); }
   renderSoundList();                             // 사운드 탭(내용이 바뀌었을 때만 다시 그린다) + 탭의 수
   updatePresentingBadge(presentingSlideId());   // 예배를 바꿔도 상단바 표시가 따라오게
@@ -1153,6 +1165,10 @@ function renderList() {
     row.draggable = true;
     row.dataset.id = s.id;
     const meta = elx("div", "row-meta");
+    // 아이패드 폭(768~1200px)의 52px 썸네일엔 스피커 자리가 없다(왼쪽 위 "● 발표중" · 아래 접속자 이름표가 덮는다) →
+    // 그 폭에서만 CSS가 썸네일 스피커 대신 이 줄(종류 글자 앞)의 스피커를 보인다.
+    const snd = sound.get(s.id);
+    if (snd) meta.append(speakerMark("sound-meta", snd));
     meta.append(elx("span", "badge", slideKind(s)), elx("span", "label", slideLabel(s)));
     const hide = icoBtn("hide" + (s.hidden ? " on" : ""), s.hidden ? "eye-off" : "eye", s.hidden ? "발표에 다시 보이기" : "발표에서 숨기기");
     hide.onclick = (e) => { e.stopPropagation(); toggleHidden(s.id); };
@@ -3769,7 +3785,6 @@ async function importSlidesFileCloud(file, ext, position) {
 // ---- 사운드 트랙 모달 (여러 슬라이드 구간에 걸쳐 재생되는 배경 음악) ----
 // 트랙은 예배에 속하고 구간(시작~끝 슬라이드)을 가진다. 실제 재생은 발표 화면에서만.
 const tracks = () => state.service?.tracks || [];
-let previewAudio = null;
 
 function stopTrackPreview() {
   if (!previewAudio) return;
@@ -3786,6 +3801,7 @@ function setPanelTab(tab) {
     const on = b.dataset.ptab === panelTab;
     b.classList.toggle("active", on);
     b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;   // 탭 줄 = Tab 한 번(고른 탭), 그 안에선 ←/→(wirePanelTabs)
   }
   $("props-pane").hidden = panelTab !== "props";
   $("sound-pane").hidden = panelTab !== "sound";
@@ -4279,6 +4295,35 @@ function slideSelect(value, blankLabel, onPick) {
   return sel;
 }
 
+// ⚙예배 → 사운드… — 사운드 탭은 오른쪽 패널(리스트 보기) 안에 있어 타일 보기에선 닿을 길이 없었다(예전 창은 어디서나 열렸다).
+// 리스트로 돌리고 탭을 연다: 아이패드(768~1200px)는 서랍을 열고, 휴대폰은 "속성" 화면으로.
+function openSoundTab() {
+  if (state.mode !== "list") { state.mode = "list"; render(); }
+  setPanelTab("sound");
+  if (matchMedia("(max-width: 767px)").matches) setPane("props");
+  else if (matchMedia("(max-width: 1200px)").matches) togglePropsDrawer(true);
+  $("ptab-sound").focus({ preventScroll: true });
+}
+
+// 탭 줄 키보드: ←/→/Home/End로 옮기며 바로 고른다(WAI-ARIA 탭 — 자동 선택). 다음에 붙을 탭(기록 등)도 .panel-tab이면 그대로 따라온다.
+function wirePanelTabs() {
+  const strip = document.querySelector(".panel-tabs");
+  if (!strip) return;
+  for (const b of strip.querySelectorAll(".panel-tab")) b.onclick = () => setPanelTab(b.dataset.ptab);
+  strip.addEventListener("keydown", (e) => {
+    const tabs = [...strip.querySelectorAll(".panel-tab")].filter((b) => !b.hidden);
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (to == null) return;
+    e.preventDefault();
+    e.stopPropagation();   // 편집기 ←/→(장 넘기기)로 새지 않게
+    const b = tabs[(to + tabs.length) % tabs.length];
+    b.focus();
+    setPanelTab(b.dataset.ptab);
+  });
+}
+
 // 이 장으로 가기(사운드 탭의 장 번호) — 고르고 목록에서 보이게. 휴대폰은 그 장의 편집 화면으로.
 function jumpToSlide(id) {
   if (!slides().some((s) => s.id === id)) return;
@@ -4288,13 +4333,19 @@ function jumpToSlide(id) {
   render();
   document.querySelector(`.slide-row[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
 }
-function slideJump(i) {
+// fkey = 다시 그린 뒤 포커스를 같은 단추로 돌려놓을 이름. 숨긴 장이면 작은 "숨김"을 붙인다
+// (발표의 ←/→는 숨긴 장을 건너뛴다 — 그래도 번호로 가면 보일 수 있어 목록엔 남긴다).
+function slideJump(i, fkey) {
   const s = slides()[i];
   const b = elx("button", "mini sd-jump", `${i + 1}장`);
   b.type = "button";
-  b.title = `${i + 1}. ${slideLabel(s) || ""} — 이 장으로 가기`;
+  b.dataset.fkey = fkey;
+  b.title = `${i + 1}. ${slideLabel(s) || ""}${s.hidden ? " (숨김)" : ""} — 이 장으로 가기`;
   b.onclick = () => jumpToSlide(s.id);
-  return b;
+  if (!s.hidden) return b;
+  const w = elx("span", "sd-jumpwrap");
+  w.append(b, elx("span", "sd-hidden", "숨김"));
+  return w;
 }
 
 // 사운드 탭. 다시 그리면 이름 칸 포커스·볼륨 끌기가 끊기므로 **내용이 바뀌었을 때만** 다시 그린다
@@ -4306,15 +4357,22 @@ function renderSoundList(force) {
   const arr = slides();
   const items = tracks();
   const videoSlides = arr.map((s, i) => ({ s, i, v: soundVideos(s) })).filter((x) => x.v.length);
-  // 탭 글자 옆 수 = 트랙 + 소리 켠 영상이 있는 장
-  const n = items.length + videoSlides.length;
+  // 탭 글자 옆 수 = 소리가 나는 것: 파일이 있는 트랙 + 소리 켠 영상이 있는 장(파일 없는 트랙은 발표가 건너뛴다)
+  const n = items.filter((t) => t.url).length + videoSlides.length;
   $("ptab-sound-n").hidden = !n;
   $("ptab-sound-n").textContent = n ? String(n) : "";
-  const sig = JSON.stringify([state.serviceId, items, arr.map((s) => [s.id, slideLabel(s)]), videoSlides.map((x) => [x.i, x.v])]);
+  $("ptab-sound").setAttribute("aria-label", n ? `사운드 ${n}개` : "사운드");
+  const sig = JSON.stringify([state.serviceId, items, arr.map((s) => [s.id, slideLabel(s), !!s.hidden]), videoSlides.map((x) => [x.i, x.v])]);
   if (!force && sig === soundSig) return;
+  if (!force && $("sound-pane").hidden) { soundSig = ""; return; }   // 안 보이는 동안엔 수만 — 열 때 그린다
+  // 이름·볼륨·고르기 칸을 만지는 중이면 미룬다 — 서명을 **남기지 않으므로** 칸을 떠날 때(focusout) 다시 그린다.
+  // 단추(장 번호 · 미리듣기 · 삭제)에 포커스가 있을 땐 미루지 않는다: 예전엔 여기서 서명만 남기고 돌아가
+  // 단추를 한 번 누른 뒤엔 남이 더한 트랙·바뀐 장 번호가 탭을 바꿀 때까지 안 보였다(리뷰 재현).
+  const fe = document.activeElement;
+  const typing = fe && $("sound-pane").contains(fe) && /^(INPUT|SELECT|TEXTAREA)$/.test(fe.tagName);
+  if (!force && typing) return;
   soundSig = sig;
-  if (!force && $("sound-pane").hidden) return;   // 안 보이는 동안엔 수만 — 열 때 그린다
-  if (list.contains(document.activeElement) && !force) return;   // 이름을 고치는 중이면 다 쓰고 나서(change → saveTrack → 다시 그림)
+  const refocus = fe && $("sound-pane").contains(fe) ? fe.dataset.fkey : null;
   list.replaceChildren();
   $("sound-add").disabled = !state.serviceId;
   if (!state.serviceId) { list.appendChild(elx("p", "muted", "예배 순서를 먼저 선택하세요.")); $("sound-videos").hidden = true; return; }
@@ -4328,34 +4386,46 @@ function renderSoundList(force) {
     const name = document.createElement("input");
     name.type = "text"; name.className = "sd-name"; name.value = t.name || "";
     name.setAttribute("aria-label", "트랙 이름");
+    name.dataset.fkey = `name:${t.id}`;
     name.onchange = () => saveTrack(t.id, { name: name.value });
     const playing = previewAudio?.dataset.trackId === t.id && !previewAudio.paused;
     const play = elx("button", "mini sd-play", playing ? "■ 정지" : "▶ 미리듣기");
+    play.dataset.fkey = `play:${t.id}`;
+    play.disabled = !t.url;
     play.onclick = () => toggleTrackPreview(t, play);
-    const del = elx("button", "mini danger", "삭제");
+    const del = elx("button", "mini danger sd-del", "삭제");
+    del.dataset.fkey = `del:${t.id}`;
     del.onclick = () => removeTrack(t.id, t.name);
     head.append(name, play, del);
 
     // 쓰는 곳 — 장 번호를 누르면 그 장으로 간다
     const where = elx("div", "sd-where");
     const w = trackWindow(t, arr);
-    if (!w) where.append(elx("span", "muted", "구간 없음 — 시작 슬라이드를 고르세요"));
+    if (!t.url) where.append(elx("span", "sd-warn", "음악 파일 없음 — 발표에서 재생 안 됨"));
+    else if (!w) where.append(elx("span", "muted", "구간 없음 — 시작 슬라이드를 고르세요"));
+    // 끝이 시작보다 앞(끝 고르기는 모든 장을 보여 주고, 순서를 바꿔도 뒤집힌다) — 발표는 이 트랙을 틀지 않는다.
+    // trackWindow는 발표와 똑같이 두고(시험이 소스로 비교) 여기서만 가른다.
+    else if (w.end < w.start) where.append(elx("span", "sd-warn", "구간 없음 — 끝이 시작보다 앞(발표에서 재생 안 됨)"));
     else {
-      where.append(elx("span", "sd-lab", "재생"), slideJump(w.start));
-      if (w.end !== w.start) where.append(elx("span", "sd-dash", "–"), slideJump(w.end));
+      where.append(elx("span", "sd-lab", "재생"), slideJump(w.start, `jump:${t.id}:s`));
+      if (w.end !== w.start) where.append(elx("span", "sd-dash", "–"), slideJump(w.end, `jump:${t.id}:e`));
       where.append(elx("span", "sd-span muted", `${w.end - w.start + 1}장`));
     }
 
     const range = elx("div", "sd-range");
-    range.append(elx("span", "sd-lab", "시작"), slideSelect(t.start_slide_id, null, (v) => saveTrack(t.id, { start_slide_id: v })));
-    range.append(elx("span", "sd-lab", "끝"), slideSelect(t.end_slide_id, "예배 끝까지", (v) => saveTrack(t.id, { end_slide_id: v })));
+    const ss = slideSelect(t.start_slide_id, null, (v) => saveTrack(t.id, { start_slide_id: v }));
+    const es = slideSelect(t.end_slide_id, "예배 끝까지", (v) => saveTrack(t.id, { end_slide_id: v }));
+    ss.dataset.fkey = `start:${t.id}`; ss.setAttribute("aria-label", "시작 슬라이드");
+    es.dataset.fkey = `end:${t.id}`; es.setAttribute("aria-label", "끝 슬라이드");
+    range.append(elx("span", "sd-lab", "시작"), ss, elx("span", "sd-lab", "끝"), es);
     const opts = elx("div", "sd-opts");
     { const lab = elx("label", "sd-check", "반복");
-      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = t.loop !== false;
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = t.loop !== false; cb.dataset.fkey = `loop:${t.id}`;
       cb.onchange = () => saveTrack(t.id, { loop: cb.checked });
       lab.prepend(cb); opts.appendChild(lab); }
     { const lab = elx("label", "sd-vol", "볼륨");
       const r = document.createElement("input");
+      r.dataset.fkey = `vol:${t.id}`;
       r.type = "range"; r.min = 0; r.max = 1; r.step = 0.05; r.value = t.volume == null ? 0.8 : t.volume;
       r.onchange = () => saveTrack(t.id, { volume: Number(r.value) });
       r.oninput = () => { if (previewAudio?.dataset.trackId === t.id) previewAudio.volume = Number(r.value); };
@@ -4363,7 +4433,7 @@ function renderSoundList(force) {
     // 시작 페이드: 0.15초면 귀에는 바로 들린다(임팩트 유지). 크게 주면 서서히 스며든다.
     { const lab = elx("label", "sd-fade", "시작 페이드");
       const n = document.createElement("input");
-      n.type = "number"; n.min = 0; n.max = 10; n.step = 0.05;
+      n.type = "number"; n.min = 0; n.max = 10; n.step = 0.05; n.dataset.fkey = `fade:${t.id}`;
       n.value = t.fade_in == null ? 0.15 : t.fade_in;
       n.title = "0 = 바로 최대 음량 · 0.15 = 즉시 느낌(기본) · 1~3 = 서서히 커짐";
       n.onchange = () => saveTrack(t.id, { fade_in: Number(n.value) });
@@ -4382,10 +4452,12 @@ function renderSoundList(force) {
     for (const { s, i, v } of videoSlides) {
       const row = elx("div", "sd-video");
       const kinds = [...new Set(v.map((x) => (x.kind === "background" ? "배경 영상" : "영상")))].join(" · ");
-      row.append(slideJump(i), elx("span", "sd-vlabel", slideLabel(s) || ""), elx("span", "muted sd-vkind", kinds));
+      row.append(slideJump(i, `vjump:${s.id}`), elx("span", "sd-vlabel", slideLabel(s) || ""), elx("span", "muted sd-vkind", kinds));
       vbox.appendChild(row);
     }
   }
+  // 다시 그리기 전에 단추에 있던 포커스를 같은 단추로(키보드 사용자가 자리를 잃지 않게)
+  if (refocus) $("sound-pane").querySelector(`[data-fkey="${CSS.escape(refocus)}"]`)?.focus({ preventScroll: true });
 }
 
 function toggleTrackPreview(t, btn) {
@@ -5860,6 +5932,7 @@ function init() {
   $("export-img-btn").onclick = exportImages;
   $("export-pkg-btn").onclick = exportService;
   $("viewlink-btn").onclick = openViewLinks;
+  $("sound-open").onclick = openSoundTab;
   $("viewlink-close").onclick = closeViewLinks;
   $("viewlink-create").onclick = createViewLink;
   $("viewlink-copy").onclick = copyViewLink;
@@ -5907,7 +5980,9 @@ function init() {
   $("clib-up-form").addEventListener("submit", clibUpload);
   $("clib-modal").addEventListener("pointerdown", (e) => { if (e.target === $("clib-modal")) closeCloudLibrary(); });
   // 오른쪽 패널 탭 [속성 | 사운드] + 사운드 탭
-  for (const b of document.querySelectorAll(".panel-tab")) b.onclick = () => setPanelTab(b.dataset.ptab);
+  wirePanelTabs();
+  // 칸(이름·볼륨·고르기)을 만지는 동안 미룬 다시 그리기 — 칸을 떠나면 한다(다음 틱: change → saveTrack이 먼저)
+  $("sound-pane").addEventListener("focusout", () => setTimeout(() => renderSoundList(), 0));
   $("sound-add").onclick = () => $("sound-file").click();
   $("sound-file").onchange = (e) => { const f = e.target.files[0]; if (f) addTrackFile(f); e.target.value = ""; };
   // 상태 점검 모달

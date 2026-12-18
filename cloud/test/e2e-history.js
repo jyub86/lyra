@@ -426,6 +426,33 @@ try {
       check("보던 자리 그대로(맨 위로 튀지 않음 · 보던 줄이 같은 높이)", post.scrollTop > 1000 && post.drift != null && Math.abs(post.drift) <= 2, JSON.stringify({ before: pre.scrollTop, after: post.scrollTop, drift: post.drift }));
       await P.shot(`${d.tag}-history-after-refresh.png`);
 
+      // "더 보기"가 가는 중에 남이 고치면: 다시 읽기(900ms)가 그 답을 버려 단추가 "읽는 중…"에 멈추던 것(리뷰 PR #33 재검토)
+      await P.press('.hist-chip[data-hf="person"]');
+      await P.press('.hist-chip[data-hf="all"]');
+      await waitFor(() => P.ev(`!document.getElementById('hist-more').hidden && !document.getElementById('hist-more').disabled && document.querySelectorAll('#hist-list .hist-row').length <= 100`));
+      const rowsBefore = await P.ev(`document.querySelectorAll('#hist-list .hist-row').length`);
+      const held = [];
+      P.c.on((m) => {
+        if (m.method !== "Fetch.requestPaused") return;
+        if (/before_id/.test(m.params.request.postData || "")) held.push(m.params.requestId);
+        else P.c.send("Fetch.continueRequest", { requestId: m.params.requestId });
+      });
+      await P.c.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/tools/list_edit_log*", requestStage: "Request" }] });
+      await P.press("#hist-more");
+      await waitFor(() => held.length > 0, 5000);
+      const stuckText = await P.ev(`document.getElementById('hist-more').textContent`);
+      await api("set_slide_elements", { slide_id: ids[11], elements: [txt("합성 더 보기 중 남의 고침")], base_rev: (await api("get_slides", { service_id: S, slide_ids: [ids[11]] }, ED)).slides[0].rev }, AD);
+      await sleep(2200);   // 다시 읽기(900ms)가 붙을 시간 — 예전엔 여기서 seq가 올라 "더 보기" 답이 버려졌다
+      for (const requestId of held.splice(0)) await P.c.send("Fetch.continueRequest", { requestId });
+      await waitFor(() => P.ev(`document.querySelectorAll('#hist-list .hist-row').length > ${rowsBefore}`), 6000).catch(() => {});
+      await waitFor(() => P.ev(`/합성 더 보기 중 남의 고침/.test(document.querySelector('#hist-list .hist-row .hr-detail')?.textContent || '')`), 6000).catch(() => {});
+      await P.c.send("Fetch.disable");
+      const after = await P.ev(`(() => { const b = document.getElementById('hist-more'); return { rows: document.querySelectorAll('#hist-list .hist-row').length, text: b.textContent, disabled: b.disabled, hidden: b.hidden, first: document.querySelector('#hist-list .hist-row .hr-detail')?.textContent }; })()`);
+      check("“더 보기”가 가는 중엔 “읽는 중…”", stuckText === "읽는 중…", stuckText);
+      check("그 사이 남이 고쳐도 “더 보기” 답이 붙는다(예전 줄이 더해짐)", after.rows > rowsBefore + 1, JSON.stringify({ rowsBefore, after }));
+      check("단추가 돌아온다(“읽는 중…” 아님 · 눌림 가능 또는 끝이라 숨김)", after.text !== "읽는 중…" && (after.hidden || !after.disabled), JSON.stringify(after));
+      check("미룬 다시 읽기로 남의 새 줄이 맨 위", /합성 더 보기 중 남의 고침/.test(after.first || ""), after.first);
+
       // 발표 중인 예배면 위험 확인
       const PR = await openPage(DESKTOP, `${BASE}/presenter/?start=${S}`, AD);
       await waitFor(async () => (await api("get_presentation_state", { sessions: true }, ED)).sessions?.some((x) => x.live && x.service_id === S), 10000);

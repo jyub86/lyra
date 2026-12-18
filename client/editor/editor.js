@@ -4343,7 +4343,7 @@ function wirePanelTabs() {
 // 서버: cloud/src/edit-log.js(쓰기 호출마다 한 줄 · 장의 예전 판 · 자동 스냅샷) · history.tools.js(읽기·되돌리기).
 // 묶기는 여기서 그릴 때만 한다(같은 사람 · 같은 장 · 같은 종류 · 5분 안 — 서버 줄은 그대로). 발표 화면·보기 링크에는 없다.
 const HIST_GROUP_MS = 5 * 60_000;
-const hist = { filter: "all", slideId: null, entries: [], next: null, loading: false, service: null, seq: 0, reloadT: null };
+const hist = { filter: "all", slideId: null, entries: [], next: null, loading: false, service: null, seq: 0, loadSeq: 0, reloadT: null };
 const canHistory = () => !!state.cloud && ["editor", "admin"].includes(state.role);
 const histVisible = () => panelTab === "history" && !$("history-pane").hidden;
 const presentingThisService = () => presentSessions.some((x) => x.live && x.service_id === state.serviceId);
@@ -4410,7 +4410,11 @@ function groupHistory(entries) {
 async function loadHistory({ more = false, refresh = false } = {}) {
   if (!canHistory() || !state.serviceId) return;
   if (refresh && (hist.service !== state.serviceId || !hist.entries.length)) refresh = false;
+  // "더 보기"·처음 읽기가 가는 중이면 다시 읽기는 미룬다 — 예전엔 다시 읽기가 seq를 올려 그 답을 버리고
+  // loading이 풀리지 않아 단추가 "읽는 중…"에 멈췄다(리뷰 PR #33).
+  if (refresh && hist.loading) { clearTimeout(hist.reloadT); hist.reloadT = setTimeout(() => loadHistory({ refresh: true }), 900); return; }
   const seq = ++hist.seq;
+  if (!refresh) hist.loadSeq = seq;
   if (!refresh && (!more || hist.service !== state.serviceId)) { hist.entries = []; hist.next = null; hist.service = state.serviceId; }
   if (!refresh) { hist.loading = true; renderHistory(); }
   try {
@@ -4419,7 +4423,11 @@ async function loadHistory({ more = false, refresh = false } = {}) {
     if (hist.filter === "person" || hist.filter === "machine") args.kind = hist.filter;
     if (more && hist.next) args.before_id = hist.next;
     const r = await callTool("list_edit_log", args);
-    if (seq !== hist.seq) return;
+    if (seq !== hist.seq) {
+      // 버린 다시 읽기(그 사이 "더 보기"가 나갔다) — 새 줄을 놓치지 않게 한 번 더
+      if (refresh) historyChanged(hist.service);
+      return;
+    }
     if (refresh) {
       const fresh = r.entries;
       const oldest = fresh.length ? fresh[fresh.length - 1].id : Infinity;
@@ -4436,7 +4444,8 @@ async function loadHistory({ more = false, refresh = false } = {}) {
   } catch (e) {
     if (seq === hist.seq && !refresh) failed("기록을 읽지 못했습니다", e);
   } finally {
-    if (seq === hist.seq && !refresh) { hist.loading = false; renderHistory(); }
+    // 버린 답이라도 마지막 읽기(다시 읽기 말고)면 loading을 푼다 — 단추가 "읽는 중…"에 남지 않게
+    if (!refresh && seq === hist.loadSeq) { hist.loading = false; renderHistory(); }
   }
 }
 // 이 예배가 바뀌었다(남의 알림 · 내 쓰기) → 기록 탭이 보이면 잠시 뒤 첫 쪽을 다시 읽어 앞에 붙인다(보던 자리 유지)

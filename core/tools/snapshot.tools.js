@@ -8,7 +8,7 @@
 import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
 import { nowIso } from "./_helpers.js";
-import { actorLabel } from "./access.js";
+import { actorLabel, roleAtLeast } from "./access.js";
 
 export const SNAPSHOT_KEEP = 30;
 export const SNAPSHOT_KEEP_AUTO = 14;
@@ -37,9 +37,13 @@ register({
   name: "get_service_snapshots",
   title: "예배 스냅샷 보기",
   access: "read",
+  // 자동 스냅샷(클라우드 기록)은 기록이다 → 편집자·관리자만(오너 결정 2026-12-18 "기록은 편집자·관리자만").
+  // 자동화 봇은 주보 스킬이 Base가 바뀌었을 때 최근 Base 스냅샷과 비교하느라 이 도구를 원격 MCP로 부른다 →
+  // 봇에게는 그 밖의 스냅샷(build_weekly_service의 Base 등)만 남긴다. 검토자(방송실 PC 토큰 포함)는 부를 수 없다.
+  min_role: "automation",
   description: "예배 스냅샷(손대기 전에 떠 둔 사본) 목록을 최신순으로 돌려준다. build_weekly_service가 Base를 복제하기 전에 " +
     `하나씩 뜬다(예배마다 최근 ${SNAPSHOT_KEEP}개 — 클라우드 기록의 자동 스냅샷(reason "auto-…")은 따로 최근 ${SNAPSHOT_KEEP_AUTO}개). snapshot_id를 주면 그 스냅샷의 payload(worship-service/v2)까지 준다 — ` +
-    "import_service(payload)에 그대로 넘기면 그 시점의 예배가 새 예배로 되살아난다.",
+    "import_service(payload)에 그대로 넘기면 그 시점의 예배가 새 예배로 되살아난다. 자동 스냅샷은 편집자·관리자에게만 보인다(자동화 봇에겐 그 밖의 것만).",
   input_schema: {
     type: "object",
     properties: {
@@ -47,16 +51,19 @@ register({
       snapshot_id: { type: "string", description: "이 스냅샷 하나를 payload까지" },
     },
   },
-  handler: ({ service_id, snapshot_id }, { db }) => {
+  handler: ({ service_id, snapshot_id }, { db, actor }) => {
+    // 설치판(actor 없음 · 로컬 관리자)·편집자·관리자 = 전부, 자동화 봇 = 자동 스냅샷 빼고
+    const all = !actor?.role || roleAtLeast(actor.role, "editor");
+    const only = all ? "" : ` AND ${OTHER_WHERE}`;
     if (snapshot_id) {
-      const r = db.query("SELECT * FROM service_snapshots WHERE id = ?").get(snapshot_id);
+      const r = db.query(`SELECT * FROM service_snapshots WHERE id = ?${only}`).get(snapshot_id);
       if (!r) throw new Error(`unknown snapshot: ${snapshot_id}`);
       return { ...r, payload: JSON.parse(r.payload) };
     }
     const cols = "id, service_id, title, slides, reason, taken_at, taken_by, length(payload) AS bytes";
     const rows = service_id
-      ? db.query(`SELECT ${cols} FROM service_snapshots WHERE service_id = ? ORDER BY rowid DESC`).all(service_id)
-      : db.query(`SELECT ${cols} FROM service_snapshots ORDER BY rowid DESC`).all();
+      ? db.query(`SELECT ${cols} FROM service_snapshots WHERE service_id = ?${only} ORDER BY rowid DESC`).all(service_id)
+      : db.query(`SELECT ${cols} FROM service_snapshots WHERE 1 = 1${only} ORDER BY rowid DESC`).all();
     return { snapshots: rows };
   },
 });

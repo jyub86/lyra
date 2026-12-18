@@ -27,7 +27,8 @@ import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { scanMedia } from "./media-scan.js";
 import { migrateViewLinks, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
 import { MCP_LOG_SQL, createMcpGuard } from "./mcp-guard.js";
-import { EDIT_LOG_SQL, createEditLog } from "./edit-log.js";
+import { migrateEditLog, createEditLog } from "./edit-log.js";
+import { servicePayload } from "../../core/tools/service.tools.js";
 import { migrateLibrary, LIBRARY_TOOL_NAMES } from "./library.js";
 import { signDownload } from "./uploads.js";
 import { teamOrigin } from "./access.js";
@@ -96,7 +97,7 @@ export class Church extends DurableObject {
     this.db.exec(DO_SQL);
     this.db.exec(UPLOAD_SQL);
     this.db.exec(MCP_LOG_SQL);
-    this.db.exec(EDIT_LOG_SQL);   // 바꾼 기록 · 장의 예전 판(트리거) — 클라우드 전용(edit-log.js)
+    migrateEditLog(this.db);   // 바꾼 기록 · 장의 예전 판(트리거) — 클라우드 전용(edit-log.js · 예전 DO엔 앞·뒤 장 열을 더한다)
     migrateViewLinks(this.db);   // view_links (+ 예전 DO에 include_hidden — 예전 링크는 0 = 숨긴 장 빠짐)
     migrateLibrary(this.db);     // PPT 라이브러리(library_items + trigram 색인 — 못 만들면 instr 검색)
     await loadTools();
@@ -128,7 +129,7 @@ export class Church extends DurableObject {
     // 바꾼 기록(edit_log) — 쓰기 호출마다 한 줄 + 하루 첫 고침 전·많이 지우기 전 자동 스냅샷. 읽기 전용이면 쓰기가 없으므로 두지 않는다.
     this.editLog = this.readonly ? null : createEditLog({
       db: this.db,
-      exportService: async (sid) => get("export_service").handler({ service_id: sid, assets: false }, this.ctx_(null, null)),
+      exportService: (sid) => servicePayload(this.db, sid),   // 동기 · R2 HEAD 없음(첨부 크기는 스냅샷에 필요 없다)
     });
     this.mcp = createChurchMcp({
       makeCtx: (actor, origin, identity) => this.ctx_(actor, null, { publicOrigin: origin, identity }),

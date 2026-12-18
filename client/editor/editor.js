@@ -1137,7 +1137,7 @@ function render() {
   if (state.mode === "tiles") { renderTiles(); stopTrackPreview(); }   // 타일에선 오른쪽 패널(사운드 탭)이 안 보인다 — 미리듣기도 멈춘다
   else { renderList(); renderPreview(); renderInspector(); renderDesignPanel(); renderTemplatePanel(); }
   renderSoundList();                             // 사운드 탭(내용이 바뀌었을 때만 다시 그린다) + 탭의 수
-  if (histVisible()) renderHistory();            // 기록 탭(고른 장 표시 · 장 번호가 따라온다)
+  if (histVisible()) renderHistory({ keepScroll: true });   // 기록 탭(고른 장 표시 · 장 번호가 따라온다 — 보던 자리 그대로)
   updatePresentingBadge(presentingSlideId());   // 예배를 바꿔도 상단바 표시가 따라오게
   updatePeerMarkers();                           // 다시 그린 목록에 접속자 이름표를 다시 붙인다
   syncPresence();                                // 고른 슬라이드가 바뀌었으면 알린다(같으면 안 보낸다)
@@ -4405,12 +4405,14 @@ function groupHistory(entries) {
   return out;
 }
 
-async function loadHistory({ more = false } = {}) {
+// refresh = 남의·내 고침 뒤 다시 읽기: 지금 줄을 비우지 않고(읽는 중… 없음) 첫 쪽만 새로 받아 앞에 붙인다 —
+// "더 보기"로 늘린 쪽과 보던 자리는 그대로(예전엔 고칠 때마다 100줄로 줄고 맨 위로 튀었다 — 리뷰 PR #33).
+async function loadHistory({ more = false, refresh = false } = {}) {
   if (!canHistory() || !state.serviceId) return;
+  if (refresh && (hist.service !== state.serviceId || !hist.entries.length)) refresh = false;
   const seq = ++hist.seq;
-  if (!more || hist.service !== state.serviceId) { hist.entries = []; hist.next = null; hist.service = state.serviceId; }
-  hist.loading = true;
-  renderHistory();
+  if (!refresh && (!more || hist.service !== state.serviceId)) { hist.entries = []; hist.next = null; hist.service = state.serviceId; }
+  if (!refresh) { hist.loading = true; renderHistory(); }
   try {
     const args = { service_id: state.serviceId };
     if (hist.filter === "slide" && hist.slideId) args.slide_id = hist.slideId;
@@ -4418,20 +4420,58 @@ async function loadHistory({ more = false } = {}) {
     if (more && hist.next) args.before_id = hist.next;
     const r = await callTool("list_edit_log", args);
     if (seq !== hist.seq) return;
+    if (refresh) {
+      const fresh = r.entries;
+      const oldest = fresh.length ? fresh[fresh.length - 1].id : Infinity;
+      const kept = hist.entries.filter((e) => e.id < oldest);
+      // 새 쪽이 예전 줄과 겹치거나(사이가 비지 않음) 새 쪽이 끝까지 읽혔으면 이어 붙인다. 사이에 100줄 넘게 쌓였으면 새 쪽만.
+      const joined = !r.next_before || (kept.length && hist.entries.some((e) => e.id >= oldest));
+      hist.entries = joined ? [...fresh, ...kept] : fresh;
+      hist.next = joined ? (kept.length ? hist.next : r.next_before) : r.next_before;
+      renderHistory({ keepScroll: true });
+      return;
+    }
     hist.entries = more ? [...hist.entries, ...r.entries] : r.entries;
     hist.next = r.next_before;
   } catch (e) {
-    if (seq === hist.seq) failed("기록을 읽지 못했습니다", e);
+    if (seq === hist.seq && !refresh) failed("기록을 읽지 못했습니다", e);
   } finally {
-    if (seq === hist.seq) { hist.loading = false; renderHistory(); }
+    if (seq === hist.seq && !refresh) { hist.loading = false; renderHistory(); }
   }
 }
-// 이 예배가 바뀌었다(남의 알림 · 내 쓰기) → 기록 탭이 보이면 잠시 뒤 첫 쪽을 다시 읽는다
+// 이 예배가 바뀌었다(남의 알림 · 내 쓰기) → 기록 탭이 보이면 잠시 뒤 첫 쪽을 다시 읽어 앞에 붙인다(보던 자리 유지)
 function historyChanged(serviceId) {
   if (!canHistory() || !histVisible()) return;
   if (serviceId && serviceId !== state.serviceId) return;
   clearTimeout(hist.reloadT);
-  hist.reloadT = setTimeout(() => loadHistory(), 900);
+  hist.reloadT = setTimeout(() => loadHistory({ refresh: true }), 900);
+}
+
+// 기록 목록을 다시 그려도 보던 줄이 화면의 같은 높이에 남게 — 스크롤하는 상자(패널 · 휴대폰 속성 화면)를 찾아
+// 맨 위에 보이던 줄(묶음의 가장 오래된 줄 id — 새 줄이 묶음에 붙어도 그대로)을 기억했다가 되돌린다. 맨 위를 보던 중이면 새 줄이 보이게 맨 위.
+function scrollBox(el) {
+  for (let p = el?.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return document.scrollingElement;
+}
+function histAnchor(list) {
+  const box = scrollBox(list);
+  if (!box || box.scrollTop < 4) return null;
+  const top = box === document.scrollingElement ? 0 : box.getBoundingClientRect().top;
+  for (const row of list.querySelectorAll(".hist-row")) {
+    const r = row.getBoundingClientRect();
+    if (r.bottom > top + 1) return { box, key: row.dataset.anchor, off: r.top - top, scrollTop: box.scrollTop };
+  }
+  return { box, key: null, scrollTop: box.scrollTop };
+}
+function restoreHistAnchor(list, a) {
+  if (!a) return;
+  const row = a.key && list.querySelector(`.hist-row[data-anchor="${CSS.escape(a.key)}"]`);
+  if (!row) { a.box.scrollTop = a.scrollTop; return; }
+  const top = a.box === document.scrollingElement ? 0 : a.box.getBoundingClientRect().top;
+  a.box.scrollTop += row.getBoundingClientRect().top - top - a.off;
 }
 
 function setHistFilter(f) {
@@ -4450,9 +4490,10 @@ function openSlideHistory() {
   setPanelTab("history", { filter: "slide" });
 }
 
-function renderHistory() {
+function renderHistory({ keepScroll = false } = {}) {
   const list = $("hist-list");
   if (!list) return;
+  const anchor = keepScroll ? histAnchor(list) : null;
   const sel = state.selected;
   const chip = $("hist-chip-slide");
   if (chip) {
@@ -4480,6 +4521,7 @@ function renderHistory() {
   more.hidden = !hist.next;
   more.disabled = hist.loading;
   more.textContent = hist.loading ? "읽는 중…" : "더 보기";
+  restoreHistAnchor(list, anchor);
 }
 
 function histRow(g, top, first) {
@@ -4488,6 +4530,7 @@ function histRow(g, top, first) {
   row.tabIndex = 0;
   row.setAttribute("role", "button");
   row.dataset.id = String(top.id);
+  row.dataset.anchor = String(first.id);   // 묶음의 가장 오래된 줄 — 새 줄이 이 묶음에 붙어도 바뀌지 않는다(다시 그릴 때 보던 자리)
   const w = histWho(top.actor, top.kind, top.client);
   const head = elx("div", "hr-top");
   head.appendChild(elx("span", "hr-time", hhmm(new Date(top.at))));
@@ -4581,8 +4624,13 @@ async function restoreFromHistory(slideId, top, first) {
         else c.appendChild(elx("div", "muted hv-note", "남은 판이 없습니다"));
         const cap = elx("div", "hv-cap");
         cap.appendChild(elx("b", "", label));
+        if (v?.hidden) cap.appendChild(elx("span", "hv-hidden", "숨김"));
         if (v?.made_at) cap.appendChild(document.createTextNode(` · ${whenText(v.made_at)}`));
         c.appendChild(cap);
+        // 판에는 숨김도 들어 있다 — 되돌리면 숨김도 바뀐다는 것을 눈에 띄게(예배 중 몰래 다시 보이지 않게 · 리뷰 PR #33)
+        if (value && v && !why && !!v.hidden !== !!cur.hidden) {
+          c.appendChild(elx("div", "hv-warn", v.hidden ? "⚠ 되돌리면 이 장이 숨겨집니다(발표에서 빠짐)" : "⚠ 되돌리면 숨긴 이 장이 다시 보입니다(발표에 나옴)"));
+        }
         if (value) {
           const b = elx("button", "mini" + (value === "before" ? " accent" : ""), why || "이 모습으로 되돌리기");
           b.type = "button";
@@ -4632,7 +4680,7 @@ async function doRestore(fn, { ask = null } = {}) {
     await ui.alert({ title: e?.code === "CONFLICT" ? "되돌리지 못했습니다 — 그 사이 바뀌었습니다" : "되돌리지 못했습니다", message: e?.message || String(e) });
   }
   await refresh().catch(() => {});
-  loadHistory();
+  loadHistory({ refresh: true });   // 보던 줄·자리 그대로 새 줄만 앞에
 }
 
 // 예배 스냅샷(그때 모습 통째로) → 새 예배로 되살리기(지금 예배는 그대로)

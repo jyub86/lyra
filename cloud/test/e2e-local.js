@@ -71,13 +71,15 @@ check("멀티파트 특례(업로드)는 501", mp.status === 501, String(mp.stat
 
 // ── 원격 MCP ───────────────────────────────────────────────────────────────────
 const expected = ["content_status", "get_bible_passage", "get_hymn", "get_presentation_state", "get_reading", "get_service",
-  "get_service_outline", "get_service_snapshots", "get_slides", "get_song", "get_song_text", "get_template", "list_backgrounds",
+  "get_service_outline", "get_slides", "get_song", "get_song_text", "get_template", "list_backgrounds",
   "list_bible_books", "list_element_keys", "list_fonts", "list_services", "list_songs", "list_templates", "list_tracks",
   "parse_bible_refs", "search_bible", "search_hymn", "search_reading", "search_song", "whoami"];
 // 2단계 ③: get_download_link(미디어 서명 링크 — 읽기). 2단계 ⑤: list_view_links(읽기지만 편집자 이상 — 검토자·봇에게는 없다).
 expected.push("get_download_link");
+// 스냅샷(2026-12-18): 자동 스냅샷이 기록이라 검토자는 못 본다 — 자동화 봇(Base 비교)·편집자 이상만.
+const forBot = [...expected, "get_service_snapshots"].sort();
 expected.sort();
-const forEditor = [...expected, "list_view_links"].sort();
+const forEditor = [...forBot, "list_view_links"].sort();
 for (const role of ["reviewer", "editor", "admin"]) {
   const l = await mcp(`${role}@example.org`, "tools/list");
   const names = (l.data.result?.tools ?? []).map((t) => t.name);
@@ -85,7 +87,7 @@ for (const role of ["reviewer", "editor", "admin"]) {
   check(`MCP tools/list(${role}) = 읽기 ${want.length}개, 이름순`, JSON.stringify(names) === JSON.stringify(want), `${names.length}개 · ${l.bytes}자`);
 }
 const lb = await mcp("dev-bot-client.access", "tools/list");
-check("MCP tools/list(서비스 토큰)", (lb.data.result?.tools ?? []).length === expected.length, `${lb.data.result?.tools?.length}개`);
+check("MCP tools/list(서비스 토큰)", (lb.data.result?.tools ?? []).length === forBot.length, `${lb.data.result?.tools?.length}개`);
 const nmm = await mcp("stranger@example.org", "tools/list");
 check("MCP 멤버 아님 → 403", nmm.status === 403, String(nmm.status));
 const ini = await mcp("editor@example.org", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });

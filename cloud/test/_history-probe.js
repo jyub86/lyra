@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { fakeDoStorage } from "./_fake-do.js";
 import { fakeR2 } from "./_fake-r2.js";
 import { createDoDb, DO_SQL, createR2Storage } from "../src/do-runtime.js";
-import { EDIT_LOG_SQL, createEditLog, KEEP_DAYS } from "../src/edit-log.js";
+import { EDIT_LOG_SQL, migrateEditLog, createEditLog, KEEP_DAYS } from "../src/edit-log.js";
 
 const { setRuntime } = await import("../../core/runtime/index.js");
 const { createEventBus } = await import("../../core/runtime/events.js");
@@ -19,13 +19,18 @@ const storage = createR2Storage(fakeR2());
 setRuntime({ name: "history-probe", local: false, readonly: false, db, storage, events, loadRuntimeTools: () => import("../src/cloud.tools.js") });
 migrate(db, readFileSync(new URL("../../core/db/schema.sql", import.meta.url), "utf8"));
 db.exec(DO_SQL);
-db.exec(EDIT_LOG_SQL);
-db.exec(EDIT_LOG_SQL);   // 두 번 돌려도 같다(IF NOT EXISTS)
+migrateEditLog(db);
+migrateEditLog(db);   // 두 번 돌려도 같다(IF NOT EXISTS · 트리거는 이미 새 것)
 await reg.loadTools();
 
 let clock = Date.parse("2026-12-18T03:00:00Z");   // KST 낮 12시
 const now = () => clock;
-const audit = createEditLog({ db, now, exportService: (sid) => reg.get("export_service").handler({ service_id: sid, assets: false }, reg.makeCtx({ db, storage, events, local: false })) });
+const { servicePayload } = await import("../../core/tools/service.tools.js");
+// 교회 DO와 같게: 스냅샷은 SQL만(R2 HEAD 없음) — 저장소 head를 세어 0인지 본다
+let heads = 0;
+const realHead = storage.head.bind(storage);
+storage.head = (...a) => { heads++; return realHead(...a); };
+const audit = createEditLog({ db, now, exportService: (sid) => servicePayload(db, sid) });
 const changed = [];
 events.subscribe("changed", (i) => changed.push(i.tool));
 const who = (role, via = "http") => ({ kind: role === "automation" ? "bot" : "user", id: role === "automation" ? "bot:weekly-bulletin" : `${role}.kim@example.org`, role, via, client: via === "mcp" ? "claude-ai" : null });
@@ -118,8 +123,92 @@ out.del_versions = db.all("SELECT slide_id, deleted, position FROM slide_version
 await run("add_slide", { service_id: S, elements: [txt("합성 새 장")], position: 0 });   // 그 사이 자리가 밀려도
 const und = await run("undelete_slides", { service_id: S, slide_ids: [ids[1], ids[2]] });
 const afterIds = db.all("SELECT id FROM slides WHERE service_id = ? ORDER BY position", S).map((r) => r.id);
-out.undelete = { restored: und.restored.length, pos: [afterIds.indexOf(ids[1]), afterIds.indexOf(ids[2])], text: JSON.parse(db.get("SELECT elements FROM slides WHERE id = ?", ids[1]).elements)[0].text, row: last(S) };
+out.undelete = { restored: und.restored.length, pos: [afterIds.indexOf(ids[1]), afterIds.indexOf(ids[2])], prev_pos: afterIds.indexOf(ids[0]),
+  order_kept: afterIds.slice(1).join() === before.join(), text: JSON.parse(db.get("SELECT elements FROM slides WHERE id = ?", ids[1]).elements)[0].text, row: last(S) };
 out.undelete_again = await code(run("undelete_slides", { service_id: S, slide_ids: [ids[1]] }));
+
+// ── 되살리기 자리: 원래 이웃 옆으로(예전 번호가 아니라) ─────────────────────
+{
+  const mk = async (n, tag) => {
+    const { service_id } = await run("create_service", { title: `합성 이웃 ${tag}`, date: "2026-12-27", worship_part: "1부" });
+    const xs = [];
+    for (let i = 0; i < n; i++) xs.push((await run("add_slide", { service_id, elements: [txt(`합성 ${tag}${i}`)] })).slide_id);
+    return { sid: service_id, xs };
+  };
+  const order = (sid, xs) => db.all("SELECT id FROM slides WHERE service_id = ? ORDER BY position", sid).map((r) => { const k = xs.indexOf(r.id); return k >= 0 ? `s${k}` : "new"; }).join(" ");
+  const N = {};
+  // 1) 지운 뒤 위에 장이 셋 더해져도 → 예전 앞 장(s4) 뒤
+  { const { sid, xs } = await mk(10, "a");
+    await run("remove_slide", { slide_id: xs[5] });
+    for (let i = 0; i < 3; i++) await run("add_slide", { service_id: sid, elements: [txt("합성 위에 더함")], position: 0 });
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[5]] });
+    N.added_above = order(sid, xs);
+    N.prev_next = (({ prev_id, next_id }) => [xs.indexOf(prev_id), xs.indexOf(next_id)])(db.get("SELECT prev_id, next_id FROM slide_versions WHERE slide_id = ? AND deleted = 1", xs[5])); }
+  // 2) 이웃도 지웠다: s5 지움 → s4 지움 → s5만 되살림 = 뒤 장(s6) 앞 · 둘 다 되살림 = 원래 순서
+  { const { sid, xs } = await mk(10, "b");
+    await run("remove_slide", { slide_id: xs[5] });
+    await run("remove_slide", { slide_id: xs[4] });
+    await run("add_slide", { service_id: sid, elements: [txt("합성 위에 더함")], position: 0 });
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[5]] });
+    N.neighbour_gone = order(sid, xs);
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[4]] });
+    N.neighbour_back = order(sid, xs); }
+  { const { sid, xs } = await mk(10, "c");
+    await run("remove_slide", { slide_id: xs[5] });
+    await run("remove_slide", { slide_id: xs[4] });
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[5], xs[4]] });
+    N.both_together = order(sid, xs); }
+  // 3) 앞·뒤 장 모두 없다: s5 지움 → s4 · s6 지움 → 위에 둘 더함 → s5 = 예전 번호(5)
+  { const { sid, xs } = await mk(10, "d");
+    await run("remove_slide", { slide_id: xs[5] });
+    await run("remove_slide", { slide_ids: [xs[4], xs[6]] });
+    for (let i = 0; i < 2; i++) await run("add_slide", { service_id: sid, elements: [txt("합성 위에 더함")], position: 0 });
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[5]] });
+    N.both_gone = order(sid, xs); }
+  // 4) 한 번에 지운 묶음(s3 s4 s5): s5만 되살림 → s2 뒤 · 나머지 둘 → 원래 순서로 이어짐
+  { const { sid, xs } = await mk(10, "e");
+    await run("remove_slide", { slide_ids: [xs[3], xs[4], xs[5]] });
+    await run("add_slide", { service_id: sid, elements: [txt("합성 위에 더함")], position: 0 });
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[5]] });
+    N.batch_one = order(sid, xs);
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[4], xs[3]] });
+    N.batch_rest = order(sid, xs); }
+  { const { sid, xs } = await mk(8, "f");
+    await run("remove_slide", { slide_ids: [xs[2], xs[3], xs[4]] });
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[4], xs[2], xs[3]] });
+    N.batch_all = order(sid, xs); }
+  // 5) 맨 앞·맨 끝 장
+  { const { sid, xs } = await mk(5, "g");
+    await run("remove_slide", { slide_ids: [xs[0], xs[4]] });
+    await run("add_slide", { service_id: sid, elements: [txt("합성 끝에 더함")] });
+    await run("undelete_slides", { service_id: sid, slide_ids: [xs[0], xs[4]] });
+    N.edges = order(sid, xs); }
+  out.neighbours = N;
+}
+
+// ── 예전 DO(앞·뒤 장 열이 없던 첫 판)에 새 코드가 올라오면: 열을 더하고 지우기 트리거를 바꾼다(비파괴) ──
+{
+  const odb = createDoDb(fakeDoStorage());
+  migrate(odb, readFileSync(new URL("../../core/db/schema.sql", import.meta.url), "utf8"));
+  // 첫 판(a88150a)의 표·트리거 그대로
+  odb.exec(`CREATE TABLE slide_versions (slide_id TEXT NOT NULL, rev INTEGER NOT NULL, service_id TEXT NOT NULL, position INTEGER, background TEXT, elements TEXT, transition TEXT, hidden INTEGER,
+    made_at TEXT, made_by TEXT, replaced_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (slide_id, rev)) WITHOUT ROWID;
+  CREATE TRIGGER slide_versions_on_delete BEFORE DELETE ON slides WHEN EXISTS (SELECT 1 FROM services WHERE id = old.service_id)
+  BEGIN INSERT OR REPLACE INTO slide_versions (slide_id, rev, service_id, position, background, elements, transition, hidden, made_at, made_by, replaced_at, deleted)
+    VALUES (old.id, old.rev, old.service_id, old.position, old.background, old.elements, old.transition, old.hidden, old.updated_at, old.updated_by, 'x', 1); END;`);
+  odb.run("INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at) VALUES ('svc', '합성', '2026-12-20', '1부', 'dark-blue', 'x', 'x')");
+  for (let i = 0; i < 3; i++) odb.run("INSERT INTO slides (id, service_id, position, background, elements) VALUES (?, 'svc', ?, NULL, '[]')", `o${i}`, i);
+  odb.run("DELETE FROM slides WHERE id = 'o0'");   // 예전 트리거로 남은 판(앞·뒤 없음)
+  migrateEditLog(odb);
+  migrateEditLog(odb);
+  odb.run("DELETE FROM slides WHERE id = 'o2'");
+  const cols = odb.all("PRAGMA table_info(slide_versions)").map((c) => c.name);
+  out.old_do = { cols: cols.includes("prev_id") && cols.includes("next_id"), old_row: odb.get("SELECT prev_id FROM slide_versions WHERE slide_id = 'o0'"),
+    new_row: odb.get("SELECT prev_id, next_id FROM slide_versions WHERE slide_id = 'o2'"), triggers: odb.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'slides'").map((r) => r.name).sort() };
+  // 예전 Worker로 되돌려 예전 EDIT_LOG_SQL(IF NOT EXISTS)이 다시 돌아도 새 트리거가 남는다
+  odb.exec(EDIT_LOG_SQL.replace(/,\n  prev_id[\s\S]*?next_id     TEXT,/, ","));
+  out.old_do.trigger_kept = String(odb.get("SELECT sql FROM sqlite_master WHERE name = 'slide_versions_on_delete'").sql).includes("prev_id");
+}
 
 // ── 스냅샷: 하루 한 번 · 많이 지우기 전 · 새 예배로 되살리기 ─────────────────
 out.daily_snaps = db.get("SELECT COUNT(*) AS n FROM service_snapshots WHERE service_id = ? AND reason LIKE 'auto-daily%'", S).n;
@@ -147,6 +236,32 @@ const vBefore = db.get("SELECT COUNT(*) AS n FROM slide_versions").n;
 await run("delete_service", { service_id: T }, ctx("admin"));
 out.cascade_versions = db.get("SELECT COUNT(*) AS n FROM slide_versions").n - vBefore;
 
+// ── 하루 첫 저장의 스냅샷: 첨부마다 R2 HEAD를 하지 않는다 · 동시에 온 두 첫 저장도 스냅샷은 하나 ──────────
+{
+  const H = (await run("create_service", { title: "합성 첨부 많은 예배", date: "2030-12-29", worship_part: "1부" })).service_id;
+  const hs = [];
+  for (let i = 0; i < 40; i++) hs.push((await run("add_slide", { service_id: H, elements: [{ type: "image", url: `/uploads/${String(i).padStart(64, "a")}.webp`, x: 0, y: 0, w: 1, h: 1 }] })).slide_id);
+  clock += 86400_000;
+  heads = 0;
+  await run("set_slide_hidden", { slide_id: hs[0], hidden: true });
+  const snapH = db.all("SELECT payload FROM service_snapshots WHERE service_id = ? AND reason LIKE 'auto-daily%'", H);
+  const today = new Date(clock + 9 * 3600_000).toISOString().slice(0, 10);
+  out.snap_heads = { heads, snaps: db.get("SELECT COUNT(*) AS n FROM service_snapshots WHERE service_id = ? AND reason = ?", H, `auto-daily ${today}`).n, refs: JSON.parse(snapH.at(-1).payload).asset_refs.length, slides: JSON.parse(snapH.at(-1).payload).slides.length };
+  // 비동기 exportService(느린 것)를 기다리는 사이 같은 예배의 두 번째 첫 저장 → 날 표시를 먼저 했으니 한 번만
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const slow = createEditLog({ db, now, exportService: async (sid) => { await gate; return servicePayload(db, sid); } });
+  const sctx = () => reg.makeCtx({ db, storage, events, local: false, readonly: false, actor: who("editor"), audit: slow });
+  clock += 86400_000;
+  const p1 = reg.execute("set_slide_hidden", { slide_id: hs[1], hidden: true }, sctx());
+  const p2 = reg.execute("set_slide_hidden", { slide_id: hs[2], hidden: true }, sctx());
+  await new Promise((r) => setTimeout(r, 20));
+  release();
+  await Promise.all([p1, p2]);
+  const day = new Date(clock + 9 * 3600_000).toISOString().slice(0, 10);
+  out.snap_race = db.get("SELECT COUNT(*) AS n FROM service_snapshots WHERE service_id = ? AND reason = ?", H, `auto-daily ${day}`).n;
+}
+
 // ── 자동 스냅샷 칸(14) ≠ 주보 Base 칸(30) — 날마다 고쳐도 Base 스냅샷은 그대로 ─────────
 {
   const { takeSnapshot } = await import("../../core/tools/snapshot.tools.js");
@@ -158,6 +273,22 @@ out.cascade_versions = db.get("SELECT COUNT(*) AS n FROM slide_versions").n - vB
   for (let d = 0; d < 20; d++) { clock += 86400_000; await run("set_slide_hidden", { slide_id: b1, hidden: d % 2 === 0 }); }
   const left = db.all("SELECT id, reason FROM service_snapshots WHERE service_id = ? ORDER BY rowid", B);
   out.pools = { base: left.filter((r) => !r.reason.startsWith("auto-")).map((r) => r.id).join() === baseIds.join(), auto: left.filter((r) => r.reason.startsWith("auto-daily")).length };
+  // 스냅샷 읽기: 자동 스냅샷은 기록 → 편집자·관리자만. 자동화 봇은 Base 스냅샷만(주보 스킬이 Base 비교에 쓴다). 검토자는 못 부른다.
+  const kinds = async (role, via = "http") => {
+    const c = via === "mcp" ? reg.makeCtx({ db, storage, events, local: false, readonly: false, actor: mcpActor(who(role, via)) }) : ctx(role);
+    const r = await reg.execute("get_service_snapshots", { service_id: B }, c);
+    return { auto: r.snapshots.filter((x) => x.reason.startsWith("auto-")).length, other: r.snapshots.filter((x) => !x.reason.startsWith("auto-")).length };
+  };
+  const autoId = left.find((r) => r.reason.startsWith("auto-")).id;
+  out.snap_read = {
+    editor: await kinds("editor"), admin: await kinds("admin"), automation: await kinds("automation"), automation_mcp: await kinds("automation", "mcp"), editor_mcp: await kinds("editor", "mcp"),
+    reviewer: await code(run("get_service_snapshots", { service_id: B }, ctx("reviewer"))),
+    reviewer_one: await code(run("get_service_snapshots", { snapshot_id: baseIds[0] }, ctx("reviewer"))),
+    automation_auto_one: await code(run("get_service_snapshots", { snapshot_id: autoId }, ctx("automation"))),
+    automation_base_one: (await run("get_service_snapshots", { snapshot_id: baseIds[0] }, ctx("automation"))).reason,
+    automation_all: (await run("get_service_snapshots", {}, ctx("automation"))).snapshots.filter((x) => x.reason?.startsWith("auto-")).length,
+    remote: Object.fromEntries(["reviewer", "automation", "editor"].map((r) => [r, listTools({ role: r, surface: "remote", local: false, readonly: false }).some((t) => t.name === "get_service_snapshots")])),
+  };
 }
 
 // ── 예전 Worker로 되돌린 뒤(ctx.audit 없음 · 표·트리거는 남음): 쓰기는 그대로 되고 slide_versions만 장마다 한 줄 는다 ──

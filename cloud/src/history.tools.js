@@ -99,6 +99,28 @@ register({
   },
 });
 
+// 되살릴 장들을 지금 순서(now: id 배열)에 끼운 최종 순서. vs = deletedVersion들(position · prev_id · next_id).
+// 예전 자리 순으로 하나씩: 앞 장(prev_id)이 지금 있으면 그 뒤 — 단 그 바로 뒤에 이번에 먼저 되살린 장(예전 자리가 더 앞)이 이어져 있으면
+// 그 끝까지 건너간다(한 번에 지운 묶음은 트리거가 앞 장을 "남은 장 중 가장 가까운 앞"으로 적었을 수 있다 — 그래도 원래 순서로 이어진다).
+// 앞 장이 없으면 뒤 장(next_id) 앞, 둘 다 없으면 예전 번호(지금 길이로 자름).
+export function undeletePlacement(now, vs) {
+  const list = [...now];
+  const placed = new Map();   // id → 예전 자리(이번에 되살린 장)
+  for (const v of [...vs].sort((a, b) => (a.position ?? 1e9) - (b.position ?? 1e9))) {
+    let i = v.prev_id ? list.indexOf(v.prev_id) : -1;
+    if (i >= 0) {
+      i++;
+      while (i < list.length && placed.has(list[i]) && (placed.get(list[i]) ?? -1) < (v.position ?? 1e9)) i++;
+    } else {
+      const j = v.next_id ? list.indexOf(v.next_id) : -1;
+      i = j >= 0 ? j : Math.max(0, Math.min(v.position ?? list.length, list.length));
+    }
+    list.splice(i, 0, v.slide_id);
+    placed.set(v.slide_id, v.position ?? 1e9);
+  }
+  return list;
+}
+
 register({
   name: "undelete_slides",
   title: "지운 장 되살리기",
@@ -106,7 +128,7 @@ register({
   min_role: "editor",
   remote: false,
   changes: true,
-  description: "지운 장을 지워지기 직전 내용으로 되살린다 — 원래 자리(그 사이 장 수가 바뀌었으면 가장 가까운 자리)에, 같은 id로. " +
+  description: "지운 장을 지워지기 직전 내용으로 되살린다 — 지울 때 바로 앞에 있던 장 뒤(그 장이 없으면 바로 뒤 장 앞, 둘 다 없으면 예전 번호)에, 같은 id로. " +
     "이미 다시 있는 장은 건너뛴다. 90일이 지나 판이 없는 장도 건너뛴다(skipped에 이유).",
   input_schema: {
     type: "object",
@@ -119,14 +141,21 @@ register({
   handler: ({ service_id, slide_ids }, ctx) => {
     const { db } = ctx;
     if (!db.get("SELECT id FROM services WHERE id = ?", service_id)) throw fail("NOT_FOUND", `unknown service: ${service_id}`);
-    const ops = [], skipped = [];
+    const found = [], skipped = [];
     for (const id of [...new Set(slide_ids)]) {
       if (db.get("SELECT id FROM slides WHERE id = ?", id)) { skipped.push({ id, reason: "이미 있음" }); continue; }
       const v = deletedVersion(db, id);
       if (!v) { skipped.push({ id, reason: "남은 판 없음" }); continue; }
       if (v.service_id !== service_id) { skipped.push({ id, reason: "다른 예배" }); continue; }
-      ops.push({ op: "insert", slide: { id, elements: v.elements, background: v.background, transition: v.transition, hidden: v.hidden }, position: v.position, prev_rev: v.rev });
+      found.push(v);
     }
+    // 자리: 지울 때 바로 앞 장 뒤로 → 그 장이 없으면 바로 뒤 장 앞으로 → 둘 다 없으면 예전 번호(지금 장 수로 자름).
+    // 그 사이 위에 장이 더해지거나 빠져도 원래 이웃 옆으로 돌아온다(예전 번호만 쓰면 엉뚱한 순서 칸에 들어갔다).
+    const now = db.all("SELECT id FROM slides WHERE service_id = ? ORDER BY position", service_id).map((r) => r.id);
+    const list = undeletePlacement(now, found);
+    const at = new Map(list.map((id, i) => [id, i]));
+    // restore_slides는 position 오름차순으로 끼운다 → 최종 자리를 주면 그대로 이 순서가 된다
+    const ops = found.map((v) => ({ op: "insert", slide: { id: v.slide_id, elements: v.elements, background: v.background, transition: v.transition, hidden: v.hidden }, position: at.get(v.slide_id), prev_rev: v.rev }));
     if (!ops.length) throw fail("NOT_FOUND", skipped.length && skipped.every((s) => s.reason === "이미 있음") ? "이미 모두 되살아나 있습니다" : "되살릴 장이 없습니다(판이 남아 있지 않습니다)", { skipped });
     const r = get("restore_slides").handler({ service_id, ops }, ctx);
     return { ok: true, restored: ops.map((o) => o.slide.id), revs: r.revs, skipped };

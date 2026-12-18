@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS slide_versions (
   made_by     TEXT,
   replaced_at TEXT NOT NULL,        -- 바뀌거나 지워진 때(정리 기준)
   deleted     INTEGER NOT NULL DEFAULT 0,
+  prev_id     TEXT,                 -- 지울 때 바로 앞 · 뒤 장(되살릴 때 그 옆으로) — 예전 DO엔 migrateEditLog가 더한다
+  next_id     TEXT,
   PRIMARY KEY (slide_id, rev)
 ) WITHOUT ROWID;
 CREATE TRIGGER IF NOT EXISTS slide_versions_on_update BEFORE UPDATE ON slides
@@ -58,13 +60,29 @@ CREATE TRIGGER IF NOT EXISTS slide_versions_on_update BEFORE UPDATE ON slides
     INSERT OR REPLACE INTO slide_versions (slide_id, rev, service_id, position, background, elements, transition, hidden, made_at, made_by, replaced_at, deleted)
     VALUES (old.id, old.rev, old.service_id, old.position, old.background, old.elements, old.transition, old.hidden, old.updated_at, old.updated_by, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 0);
   END;
-CREATE TRIGGER IF NOT EXISTS slide_versions_on_delete BEFORE DELETE ON slides
+`;
+
+// 지울 때 남기는 트리거 — 바로 앞·뒤 장 id도 같이(색인 idx_slides_service로 두 번 찾기 = 행 읽기 +2/지운 장).
+// 여러 장을 한 번에 지우면 앞서 지운 장은 이미 없다 → 앞 장이 "남은 장 중 가장 가까운 앞"이 될 수 있다(undelete가 묶음으로 이어 붙인다).
+export const DELETE_TRIGGER_SQL = `CREATE TRIGGER IF NOT EXISTS slide_versions_on_delete BEFORE DELETE ON slides
   WHEN EXISTS (SELECT 1 FROM services WHERE id = old.service_id)
   BEGIN
-    INSERT OR REPLACE INTO slide_versions (slide_id, rev, service_id, position, background, elements, transition, hidden, made_at, made_by, replaced_at, deleted)
-    VALUES (old.id, old.rev, old.service_id, old.position, old.background, old.elements, old.transition, old.hidden, old.updated_at, old.updated_by, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1);
-  END;
-`;
+    INSERT OR REPLACE INTO slide_versions (slide_id, rev, service_id, position, background, elements, transition, hidden, made_at, made_by, replaced_at, deleted, prev_id, next_id)
+    VALUES (old.id, old.rev, old.service_id, old.position, old.background, old.elements, old.transition, old.hidden, old.updated_at, old.updated_by, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1,
+      (SELECT id FROM slides WHERE service_id = old.service_id AND position < old.position ORDER BY position DESC LIMIT 1),
+      (SELECT id FROM slides WHERE service_id = old.service_id AND position > old.position ORDER BY position LIMIT 1));
+  END;`;
+
+// 표·트리거 만들기 + 예전 DO(이 열이 없던 첫 판 — 스테이징)에 prev_id·next_id 열을 비파괴로 더하고 지우기 트리거를 새 것으로.
+// 트리거 이름은 그대로 둔다 — Worker를 예전 판으로 되돌려도 예전 코드의 "CREATE TRIGGER IF NOT EXISTS"는 이 새 트리거를 그대로 둔다(열도 남아 있다).
+export function migrateEditLog(db) {
+  db.exec(EDIT_LOG_SQL);
+  const cols = new Set(db.all("PRAGMA table_info(slide_versions)").map((c) => c.name));
+  for (const c of ["prev_id", "next_id"]) if (!cols.has(c)) db.exec(`ALTER TABLE slide_versions ADD COLUMN ${c} TEXT`);
+  const trig = db.get("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'slide_versions_on_delete'");
+  if (trig && !String(trig.sql).includes("prev_id")) db.exec("DROP TRIGGER slide_versions_on_delete");
+  db.exec(DELETE_TRIGGER_SQL);
+}
 
 export const HISTORY_TABLES = ["edit_log", "slide_versions"];
 
@@ -99,7 +117,8 @@ function deleteCount(db, tool, args, before) {
   return 0;
 }
 
-// db = DO 어댑터. exportService(serviceId) → worship-service/v2(첨부 없이) — 스냅샷용(교회 DO가 export_service 도구로 준다).
+// db = DO 어댑터. exportService(serviceId) → worship-service/v2(첨부 없이) — 스냅샷용.
+// 교회 DO는 servicePayload(동기 · SQL만 — 첨부마다 R2 HEAD를 하지 않는다)를 준다 → 그날 첫 저장이 첨부 수만큼 늦지 않는다.
 export function createEditLog({ db, exportService = null, now = () => Date.now() } = {}) {
   const snappedDay = new Map();   // 예배 → 오늘 스냅샷을 이미 떴나(KST 날짜) — 메모리(DO가 내려가면 표를 한 번 다시 본다)
   let prunedDay = null;
@@ -107,7 +126,7 @@ export function createEditLog({ db, exportService = null, now = () => Date.now()
 
   async function snapshot(serviceId, reason, actor) {
     if (!exportService) return null;
-    const payload = await exportService(serviceId);
+    const payload = await exportService(serviceId);   // 교회 DO에선 동기(기다리는 틈이 없다 — 다른 요청이 끼지 않는다)
     if (!payload) return null;
     return takeSnapshot(db, serviceId, payload, { reason, actor });
   }
@@ -121,8 +140,10 @@ export function createEditLog({ db, exportService = null, now = () => Date.now()
     if (!db.get("SELECT id FROM services WHERE id = ?", serviceId)) return false;
     // 빈 예배(막 만든 예배의 첫 장 더하기)는 떠 둘 것이 없다 — 날을 표시하지 않고 장이 생긴 뒤 첫 고침에서 뜬다
     if (!db.get("SELECT 1 AS x FROM slides WHERE service_id = ? LIMIT 1", serviceId)) return false;
-    await snapshot(serviceId, `auto-daily ${today}`, actor);
+    // 기다리기 **전에** 표시한다 — 비동기 exportService(시험 등)를 기다리는 사이 같은 예배의 다른 첫 저장이 또 뜨지 않게
     snappedDay.set(serviceId, today);
+    try { await snapshot(serviceId, `auto-daily ${today}`, actor); }
+    catch (e) { snappedDay.delete(serviceId); throw e; }
     return true;
   }
 
@@ -224,6 +245,7 @@ const versionOut = (r) => r && ({
   slide_id: r.slide_id, rev: r.rev, service_id: r.service_id, position: r.position,
   background: parseJson(r.background), elements: parseJson(r.elements, []), transition: r.transition, hidden: !!r.hidden,
   made_at: r.made_at, made_by: r.made_by, replaced_at: r.replaced_at, deleted: !!r.deleted,
+  prev_id: r.prev_id ?? null, next_id: r.next_id ?? null,
 });
 
 // 그 장의 rev 판(바뀌기 전에 남긴 것). 지금 장이 그 rev면 지금 행을 준다(current: true).

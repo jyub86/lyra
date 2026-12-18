@@ -105,9 +105,50 @@ describe("도구(따로 뜬 프로세스)", () => {
     expect(Object.values(out.del.revs)).toEqual([null, null]);
     expect(out.del_versions).toEqual([[1, 1], [2, 2]]);
     expect(out.undelete).toMatchObject({ restored: 2, text: "합성 가사 2째 줄" });
-    expect(out.undelete.pos).toEqual([1, 2]);
+    // 위에 한 장이 더해진 뒤에도 원래 앞 장(ids[0]) 바로 뒤로 — 예전 번호(1, 2)가 아니라
+    expect(out.undelete.pos).toEqual([out.undelete.prev_pos + 1, out.undelete.prev_pos + 2]);
+    expect(out.undelete.order_kept).toBe(true);
     expect(out.undelete.row.summary).toBe("지운 장 되살림 2장");
     expect(out.undelete_again).toBe("NOT_FOUND");
+  });
+
+  test("되살리기 자리 = 지울 때 앞 장 뒤 → 뒤 장 앞 → 예전 번호(위에 장이 더해져도 · 이웃도 지웠어도 · 한 번에 지운 묶음)", () => {
+    const n = out.neighbours;
+    expect(n.prev_next).toEqual([4, 6]);                                              // 트리거가 앞·뒤 장 id를 남긴다
+    expect(n.added_above).toBe("new new new s0 s1 s2 s3 s4 s5 s6 s7 s8 s9");          // 위에 셋 더해도 s4 뒤
+    expect(n.neighbour_gone).toBe("new s0 s1 s2 s3 s5 s6 s7 s8 s9");                 // 앞 장(s4)도 지움 → 뒤 장(s6) 앞
+    expect(n.neighbour_back).toBe("new s0 s1 s2 s3 s4 s5 s6 s7 s8 s9");               // 그 뒤 s4도 되살리면 제자리
+    expect(n.both_together).toBe("s0 s1 s2 s3 s4 s5 s6 s7 s8 s9");
+    expect(n.both_gone).toBe("new new s0 s1 s2 s5 s3 s7 s8 s9");                       // 앞·뒤 둘 다 없음 → 예전 번호 5
+    expect(n.batch_one).toBe("new s0 s1 s2 s5 s6 s7 s8 s9");                          // 묶음 중 하나만
+    expect(n.batch_rest).toBe("new s0 s1 s2 s3 s4 s5 s6 s7 s8 s9");
+    expect(n.batch_all).toBe("s0 s1 s2 s3 s4 s5 s6 s7");                               // 고른 순서와 무관
+    expect(n.edges).toBe("s0 s1 s2 s3 s4 new");
+  });
+
+  test("하루 첫 저장의 스냅샷은 SQL만(첨부 40개에도 R2 HEAD 0) · 동시에 온 두 첫 저장도 스냅샷 하나", () => {
+    expect(out.snap_heads).toEqual({ heads: 0, snaps: 1, refs: 40, slides: 40 });
+    expect(out.snap_race).toBe(1);
+  });
+
+  test("스냅샷 읽기: 자동 스냅샷은 편집자·관리자만 · 자동화 봇은 Base 등 그 밖의 것만 · 검토자는 못 부른다(원격 MCP 목록에도 없다)", () => {
+    const r = out.snap_read;
+    expect(r.editor).toEqual({ auto: 14, other: 30 });
+    expect(r.admin).toEqual({ auto: 14, other: 30 });
+    expect(r.editor_mcp).toEqual({ auto: 14, other: 30 });
+    expect(r.automation).toEqual({ auto: 0, other: 30 });
+    expect(r.automation_mcp).toEqual({ auto: 0, other: 30 });
+    expect(r.automation_all).toBe(0);
+    expect(r.automation_auto_one).toContain("unknown snapshot");
+    expect(r.automation_base_one).toBe("build_weekly_service 2030-w0");
+    expect(r.reviewer).toBe("FORBIDDEN");
+    expect(r.reviewer_one).toBe("FORBIDDEN");
+    expect(r.remote).toEqual({ reviewer: false, automation: true, editor: true });
+  });
+
+  test("예전 DO(앞·뒤 열 없던 첫 판)에 올려도 비파괴로 열·트리거를 바꾸고, 예전 Worker의 IF NOT EXISTS가 되돌리지 않는다", () => {
+    expect(out.old_do).toEqual({ cols: true, old_row: { prev_id: null }, new_row: { prev_id: "o1", next_id: null },
+      triggers: ["slide_versions_on_delete", "slide_versions_on_update"], trigger_kept: true });
   });
 
   test("자동 스냅샷: 하루 첫 고침 전 한 번 · 10장 이상 지우기 전 · 새 예배로 되살리기(지금 예배는 그대로)", () => {
@@ -143,7 +184,7 @@ describe("소스 가드", () => {
   const editLog = read("../src/edit-log.js");
   const hist = read("../src/history.tools.js");
   test("교회 DO가 표·트리거를 만들고 쓰기 문맥에 audit를 준다(읽기 전용이면 없음)", () => {
-    expect(church).toContain("this.db.exec(EDIT_LOG_SQL)");
+    expect(church).toContain("migrateEditLog(this.db)");
     expect(church).toMatch(/this\.editLog = this\.readonly \? null : createEditLog/);
     expect(church).toMatch(/audit: this\.editLog \?\? null/);
   });

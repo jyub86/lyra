@@ -257,6 +257,35 @@ try {
     const sel = await P.ev(`({ sel: document.querySelector('.slide-row.primary')?.dataset.id, pane: document.body.dataset.pane || null, histOpen: !document.getElementById('history-pane').hidden })`);
     check(`줄을 누르면 그 장(5번)이 골라진다${d.phone ? " · 휴대폰은 편집 화면으로" : " · 기록은 열린 채"}`, sel.sel === ids[4] && (d.phone ? sel.pane === "canvas" : sel.histOpen), JSON.stringify(sel));
 
+    // 되돌리기 창(바꾸지 않고 연 뒤 취소) — 휴대폰은 카드 한 줄씩 · 손가락 기기 단추 44px · 화면 안 ·
+    // 숨김이 바뀌는 되돌리기는 알린다(AI가 숨긴 11번 장: "이 고침 전" = 다시 보임)
+    if (d.phone) await P.press('#mobile-tabs button[data-pane="props"]');
+    else if (d.touch && !(await P.ev(`document.body.classList.contains('props-open')`))) await P.press("#props-toggle");
+    if (await P.ev(`document.getElementById('history-pane').hidden`)) await P.press("#ptab-history");
+    await waitFor(() => P.ev(`[...document.querySelectorAll('#hist-list .hist-row')].some((r) => r.querySelector('.hr-badge')?.textContent === 'AI')`));
+    const aiSel = `#hist-list .hist-row[data-id="${log.entries.find((e) => e.kind === "ai").id}"] .hr-acts button`;
+    await P.press(aiSel);
+    await waitFor(() => P.ev(`!!document.querySelector('dialog.lyra-dialog[open] .hv-cards')`));
+    await sleep(500);
+    const rd = await P.ev(`(() => {
+      const d = document.querySelector('dialog.lyra-dialog[open]'), r = d.getBoundingClientRect();
+      const cards = d.querySelector('.hv-cards');
+      const btns = [...d.querySelectorAll('button')].filter((b) => b.getClientRects().length);
+      return { cols: getComputedStyle(cards).gridTemplateColumns.split(' ').length,
+        cardW: Math.round(d.querySelector('.hv-card').getBoundingClientRect().width),
+        small: btns.map((b) => [b.textContent.trim(), Math.round(b.getBoundingClientRect().height)]).filter(([, h]) => h < 44),
+        inView: r.left >= -0.5 && r.right <= innerWidth + 0.5, docW: document.documentElement.scrollWidth, vw: innerWidth,
+        warn: [...d.querySelectorAll('.hv-warn')].map((w) => w.textContent), hiddenBadges: [...d.querySelectorAll('.hv-card')].map((c) => !!c.querySelector('.hv-hidden')),
+        wrapped: [...d.querySelectorAll('.hv-card button')].some((b) => b.getBoundingClientRect().height > 60) };
+    })()`);
+    await P.shot(`${d.tag}-restore-dialog-hidden.png`);
+    check(`되돌리기 창: ${d.phone ? "휴대폰은 카드 한 줄씩(1열)" : "카드 셋 나란히(3열)"} · 화면 안 · 단추 글자 안 접힘`, rd.cols === (d.phone ? 1 : 3) && rd.inView && rd.docW <= rd.vw && !rd.wrapped, JSON.stringify(rd));
+    if (d.touch) check("손가락 기기: 되돌리기 창 단추 모두 44px 이상", rd.small.length === 0, JSON.stringify(rd.small));
+    check("숨김이 바뀌는 되돌리기를 알린다: 이 고침 전 = “다시 보입니다” · 뒤·지금 카드 = 숨김 표시", rd.warn.length === 1 && /숨긴 이 장이 다시 보입니다/.test(rd.warn[0]) && rd.hiddenBadges.join() === "false,true,true", JSON.stringify({ warn: rd.warn, badges: rd.hiddenBadges }));
+    await P.answer(false);
+    await waitFor(() => P.ev(`!document.querySelector('dialog.lyra-dialog[open]')`));
+    check("취소하면 그대로(11번 장 여전히 숨김)", (await api("get_slides", { service_id: S, slide_ids: [ids[10]] }, ED)).slides[0].hidden == true, JSON.stringify((await api("get_slides", { service_id: S, slide_ids: [ids[10]] }, ED)).slides[0].hidden));
+
     // 타일 보기에서 ⚙예배 → 기록… = 리스트로 돌아와 기록 탭(아이패드 서랍 · 휴대폰 속성 화면) — 사운드…와 같은 길
     if (d.phone) await P.press('#mobile-tabs button[data-pane="list"]');
     await P.press("#view-tiles");
@@ -326,7 +355,8 @@ try {
       check("묶음 전으로 되돌림 → 4번 장 = 처음 글", (await api("get_slides", { service_id: S, slide_ids: [ids[3]] }, ED)).slides[0].elements[0].text === "합성 가사 4째 줄");
       await waitFor(() => P.ev(`document.querySelector('#hist-list .hist-row .hr-sum b')?.textContent === '이 때로 되돌림'`));
       check("되돌림도 한 줄(맨 위) · 그 줄에서 다시 되돌릴 수 있다", await P.ev(`(() => { const r = document.querySelector('#hist-list .hist-row'); return r.querySelector('.hr-sum b').textContent === '이 때로 되돌림' && /이 때로 되돌리기/.test(r.querySelector('.hr-acts')?.textContent || ''); })()`));
-      check("캔버스·목록도 따라온다", await P.ev(`/합성 가사 4째 줄/.test(document.querySelector('.slide-row[data-id="${ids[3]}"]')?.textContent || '') || true`));
+      const follows = await waitFor(() => P.ev(`/합성 가사 4째 줄/.test(document.querySelector('.slide-row[data-id="${ids[3]}"]')?.textContent || '') && /합성 가사 4째 줄/.test(document.getElementById('preview')?.textContent || '')`));
+      check("캔버스·목록도 따라온다", follows, await P.ev(`JSON.stringify({ row: document.querySelector('.slide-row[data-id="${ids[3]}"]')?.textContent?.slice(0, 60), canvas: document.getElementById('preview')?.textContent?.slice(0, 60) })`));
 
       // 되살리기(지운 9번 장 → 원래 자리)
       await P.press('.hist-chip[data-hf="all"]');
@@ -357,6 +387,44 @@ try {
       const svcs = await api("list_services", {}, ED);
       check("새 예배가 하나 생기고 지금 예배는 그대로(12장)", svcs.length === before + 1 && (await api("get_service", { service_id: S }, ED)).slides.length === 12, `${before} → ${svcs.length}`);
       check("새 예배 제목 = “… (되살림 …)”", svcs.some((s) => /\(되살림 /.test(s.title)));
+
+      // 기록이 많을 때 남이 고치면: 줄을 비우지 않고(읽는 중… 없음) · "더 보기"로 늘린 줄 그대로 · 보던 자리 그대로 + 새 줄
+      let r12 = (await api("get_slides", { service_id: S, slide_ids: [ids[11]] }, ED)).slides[0].rev;
+      for (let i = 0; i < 130; i++) r12 = (await api("set_slide_elements", { slide_id: ids[11], elements: [txt(`합성 많은 고침 ${i}`)], base_rev: r12 }, i % 2 ? ED : AD)).rev;
+      await sleep(1500);
+      await P.press('.hist-chip[data-hf="person"]');
+      await P.press('.hist-chip[data-hf="all"]');
+      await waitFor(() => P.ev(`!document.getElementById('hist-more').hidden && !document.getElementById('hist-more').disabled`));
+      await P.press("#hist-more");
+      await waitFor(() => P.ev(`document.querySelectorAll('#hist-list .hist-row').length > 100`));
+      await sleep(300);
+      const pre = await P.ev(`(() => {
+        const list = document.getElementById('hist-list');
+        let box = list.parentElement; while (box && !(['auto', 'scroll'].includes(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement;
+        window.__hbox = box; box.scrollTop = 2400;
+        const top = box.getBoundingClientRect().top;
+        const row = [...list.querySelectorAll('.hist-row')].find((r) => r.getBoundingClientRect().bottom > top + 1);
+        window.__hanchor = row; window.__hoff = row.getBoundingClientRect().top - top;
+        window.__hmin = list.querySelectorAll('.hist-row').length; window.__hloading = false;
+        window.__hmo = new MutationObserver(() => { window.__hmin = Math.min(window.__hmin, list.querySelectorAll('.hist-row').length); if (/읽는 중/.test(list.textContent)) window.__hloading = true; });
+        window.__hmo.observe(list, { childList: true, subtree: true });
+        return { rows: list.querySelectorAll('.hist-row').length, scrollTop: Math.round(box.scrollTop), key: row.dataset.anchor, text: row.querySelector('.hr-detail')?.textContent };
+      })()`);
+      await api("set_slide_elements", { slide_id: ids[11], elements: [txt("합성 남이 한 번 더 고침")], base_rev: r12 }, AD);
+      await waitFor(() => P.ev(`document.querySelectorAll('#hist-list .hist-row').length > ${pre.rows}`), 6000);
+      await sleep(300);
+      const post = await P.ev(`(() => {
+        const list = document.getElementById('hist-list'), box = window.__hbox, top = box.getBoundingClientRect().top;
+        const row = list.querySelector('.hist-row[data-anchor="${pre.key}"]');
+        window.__hmo.disconnect();
+        return { rows: list.querySelectorAll('.hist-row').length, min: window.__hmin, loading: window.__hloading, scrollTop: Math.round(box.scrollTop),
+          drift: row ? Math.round(row.getBoundingClientRect().top - top - window.__hoff) : null,
+          first: list.querySelector('.hist-row .hr-detail')?.textContent };
+      })()`);
+      check("남이 고친 뒤 기록: 줄을 비우지 않는다(읽는 중… 없음 · 줄 수가 줄지 않음)", !post.loading && post.min >= pre.rows, JSON.stringify({ pre, post }));
+      check("“더 보기”로 늘린 줄 + 새 줄 하나 · 새 줄이 맨 위", post.rows === pre.rows + 1 && /합성 남이 한 번 더 고침/.test(post.first || ""), JSON.stringify({ pre: pre.rows, post: post.rows, first: post.first }));
+      check("보던 자리 그대로(맨 위로 튀지 않음 · 보던 줄이 같은 높이)", post.scrollTop > 1000 && post.drift != null && Math.abs(post.drift) <= 2, JSON.stringify({ before: pre.scrollTop, after: post.scrollTop, drift: post.drift }));
+      await P.shot(`${d.tag}-history-after-refresh.png`);
 
       // 발표 중인 예배면 위험 확인
       const PR = await openPage(DESKTOP, `${BASE}/presenter/?start=${S}`, AD);

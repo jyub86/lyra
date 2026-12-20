@@ -7,7 +7,8 @@
 // (렌더러·CSS·테마·글꼴)도 전부 /v/_/ 안에 있어야 로그인 없이 받는다. 나머지 경로는 그대로 Access 뒤에 있다.
 // public/은 생성물이라 git에 두지 않는다(.gitignore).
 import { cpSync, rmSync, mkdirSync, copyFileSync, existsSync, readdirSync, statSync, readFileSync, writeFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, relative } from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -65,6 +66,49 @@ for (const [src, dst] of VENDOR) {
   mkdirSync(dirname(join(OUT, dst)), { recursive: true });
   cpSync(from, join(OUT, dst), { recursive: true });
 }
+// ===== PWA(앱으로 설치) — 클라우드 빌드만. 설치판(client/를 그대로 서빙)에는 매니페스트·서비스 워커가 없다. =====
+// · 아이콘·매니페스트(cloud/pwa/) → /pwa/icons/… · /manifest.webmanifest
+// · 서비스 워커(cloud/pwa/sw.js) → /sw.js(범위 "/") — public/ 전체의 해시를 빌드 번호로 넣는다: 무엇이든 바뀌면 새 서비스 워커 → 편집기에 "새 버전" 토스트.
+// · 편집기 HTML(/editor/ · /)의 머리에 매니페스트·아이폰 홈 화면 앱 태그를 넣고, viewport에 viewport-fit=cover(노치·홈 인디케이터 — editor.css가 safe-area로 비킨다).
+//   발표 화면(/presenter/)·보기 링크(/v/_/)는 건드리지 않는다(출력 화면에 아무것도 더하지 않는다 · 보기 링크는 설치 권유 대상이 아니다).
+const PWA = join(HERE, "..", "pwa");
+cpSync(join(PWA, "icons"), join(OUT, "pwa/icons"), { recursive: true });
+copyFileSync(join(PWA, "manifest.webmanifest"), join(OUT, "manifest.webmanifest"));
+const PWA_HEAD = [
+  "<!-- PWA(앱으로 설치) — 클라우드 빌드만(cloud/scripts/build-assets.js가 넣는다). 매니페스트는 Access 로그인 쿠키를 실어 받는다(use-credentials). -->",
+  '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />',
+  '<meta name="theme-color" content="#0b0b0d" />',
+  '<meta name="mobile-web-app-capable" content="yes" />',
+  '<meta name="apple-mobile-web-app-capable" content="yes" />',
+  '<meta name="apple-mobile-web-app-title" content="Lyra" />',
+  '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />',
+  '<link rel="apple-touch-icon" href="/pwa/icons/apple-touch-icon.png" />',
+].map((l) => "  " + l).join("\n");
+const VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1" />';
+for (const f of ["editor/index.html", "index.html"]) {
+  const p = join(OUT, f);
+  const html = readFileSync(p, "utf8");
+  if (!html.includes(VIEWPORT) || !html.includes("</head>")) throw new Error(`PWA 머리를 넣을 자리가 없습니다: ${f}`);
+  writeFileSync(p, html
+    .replace(VIEWPORT, '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />')
+    .replace("</head>", PWA_HEAD + "\n</head>"));
+}
+{
+  const h = createHash("sha256");
+  const all = [];
+  const list = (d) => { for (const n of readdirSync(d).sort()) { const p = join(d, n); if (statSync(p).isDirectory()) list(p); else all.push(p); } };
+  list(OUT);
+  for (const p of all) { h.update(relative(OUT, p)); h.update("\0"); h.update(readFileSync(p)); }
+  const build = h.digest("hex").slice(0, 16);
+  const sw = readFileSync(join(PWA, "sw.js"), "utf8");
+  if (!sw.includes("__LYRA_BUILD__")) throw new Error("sw.js에 빌드 번호 자리가 없습니다");
+  writeFileSync(join(OUT, "sw.js"), sw.replace("__LYRA_BUILD__", build));
+}
+// 서비스 워커·매니페스트는 늘 서버에 확인한다(예전 사본이 새 버전을 가리지 않게).
+writeFileSync(join(OUT, "_headers"), readFileSync(join(OUT, "_headers"), "utf8")
+  + "/sw.js\n  Cache-Control: no-cache\n"
+  + "/manifest.webmanifest\n  Cache-Control: no-cache\n  Content-Type: application/manifest+json; charset=utf-8\n");
+
 const walk = (d) => {
   for (const n of readdirSync(d)) {
     const p = join(d, n);

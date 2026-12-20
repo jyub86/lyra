@@ -3486,7 +3486,15 @@ async function duplicateService() {
 //    소켓이 없거나·다시 붙는 중이거나·답이 늦으면(WS_CALL_MS) HTTP로 다시 보낸다 — 같은 nonce라 서버가 두 번 적용하지 않는다.
 const presentBc = (() => { try { return new BroadcastChannel("lyra-present"); } catch { return null; } })();
 // 같은 브라우저 발표 창의 재생 위치(media-state)도 이 채널로 바로 온다(서버로도 온다 — seq로 한 번만).
-if (presentBc) presentBc.onmessage = (e) => { if (e.data?.type === "media-state") onMediaState(e.data); };
+// 이 브라우저에 그 세션의 발표 창이 있는지 = 최근(10초) 같은 브라우저 직통으로 위치 알림을 받았는지.
+// 직통 명령을 보냈다는 것만으로는 받는 창이 있는지 모른다(휴대폰 리모컨 · 발표 창이 다른 PC인 편집기).
+let bcPresenterAt = 0;
+const BC_PRESENTER_MS = 10000;
+if (presentBc) presentBc.onmessage = (e) => {
+  if (e.data?.type !== "media-state") return;
+  if ((e.data.session || DEFAULT_SESSION) === present.session) bcPresenterAt = Date.now();
+  onMediaState(e.data);
+};
 
 // ---- 발표 중 실시간 플레이바(재생 구간 2단계 · 2026-12-20) ----
 // 따라가는 세션의 발표 화면이 영상·사운드 트랙을 틀고 있으면 상단바 아래에 위치·길이·▶/⏸·끌어 옮기기(client/editor/live-media.js).
@@ -3505,7 +3513,7 @@ async function sendMediaCmd(op, key, t) {
   try { await sendPresent("present_media", args); }
   catch (e) {
     // 같은 브라우저 발표 창은 이미 옮겼다(재생 위치는 서버 상태가 아니라 되돌릴 기준이 없다) → 다른 기기와 갈렸다고 알린다
-    const split = posted ? "이 컴퓨터의 발표 창만 바뀌었습니다 — 다른 기기의 발표 화면은 그대로입니다." : "";
+    const split = posted && Date.now() - bcPresenterAt < BC_PRESENTER_MS ? "이 컴퓨터의 발표 창만 바뀌었습니다 — 다른 기기의 발표 화면은 그대로입니다." : "";
     if (login.deadline != null && isAuthLost(e, login.deadline)) {
       loginAdvanceFailed();
       if (split) ui.toast(`${split} 위쪽 띠의 [다시 로그인]을 누르세요.`, { kind: "error" });

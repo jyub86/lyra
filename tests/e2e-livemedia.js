@@ -138,6 +138,9 @@ try {
   await add([TXT("재생할 것 없음")]);   // 3
   await add([VID(vurl), TXT("넘기기 경합 — 나가는 장(10초 영상)")]);   // 4
   await add([VID(v2url), TXT("넘기기 경합 — 들어오는 장(6초 영상 · 늦게 받음)")]);   // 5
+  // 6 = 소리 켠 배경 영상(바닥 층으로 올라간다) · 7 = 단색 — 페이드로 넘기는 동안 나가는 배경은 조작 대상이 아니다(다시 보기 2번)
+  ids.push((await api("add_slide", { service_id: sid, elements: [TXT("소리 켠 배경 영상")], background: { type: "video", url: vurl, fit: "cover", loop: true, muted: false } })).slide_id);
+  await add([TXT("단색 — 배경 영상에서 넘어온 장")]);   // 7
   await api("set_service_transition", { service_id: sid, transition: "none" });
   const tr = await api("add_track", { service_id: sid, url: aurl, name: "합성 사인파", start_slide_id: ids[1], end_slide_id: ids[2], loop: false, play_start: 3, play_end: 15 });
   const TKEY = `t:${tr.track_id}`;
@@ -304,6 +307,14 @@ try {
     const toast = await waitFor(() => E.evaluate(() => /다른 기기의 발표 화면은 그대로/.test(document.getElementById("toast")?.textContent || "")), 3000);
     check("서버 실패: 편집기에 '다른 기기의 발표 화면은 그대로' 알림(앱 안 토스트)", toast, await E.evaluate(() => document.getElementById("toast")?.textContent || ""));
     await E.unroute("**/api/tools/present_media");
+    // 이 브라우저에 발표 창이 없는 편집기(다른 기기 R)는 직통을 보내도 받을 창이 없다 → "이 컴퓨터의 발표 창만" 문장을 쓰지 않는다(다시 보기 1번)
+    await R.route("**/api/tools/present_media", (r) => r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "시험용 실패", code: "INTERNAL" }) }));
+    await editorUp(R);
+    await tapTrack(R, 0.35);
+    const rt = await waitFor(() => R.evaluate(() => /발표 화면에 보내지 못했습니다/.test(document.getElementById("toast")?.textContent || "")), 3000);
+    const rtext = await R.evaluate(() => document.getElementById("toast")?.textContent || "");
+    check("서버 실패(발표 창 없는 기기): 보통 실패 문장 — '이 컴퓨터의 발표 창만'이라 하지 않는다", rt && !/다른 기기의 발표 화면은 그대로|이 컴퓨터의 발표 창만/.test(rtext), rtext);
+    await R.unroute("**/api/tools/present_media");
   }
 
   // ---- 넘기는 순간의 경합(리뷰 ①) — 들어오는 장의 영상을 늦게 받는 동안 seek가 와도 나가는 장의 영상은 그대로 ----
@@ -331,6 +342,35 @@ try {
     check("경합: 편집기 바가 새 장 이름 아래 옛 영상 길이(10초)를 그리지 않는다", wrong.length === 0, wrong.slice(0, 3).join(" · "));
     check("경합: 새 장 영상이 뜨면 그 길이(6초)로 그린다", bar.some((x) => x.startsWith(`v:${ids[5]}:0|`) && x.endsWith("/ 0:06.0")));
     await P1.unroute(`**${v2path}*`);
+    await api("set_service_transition", { service_id: sid, transition: "none" });
+    await goto(0);
+    await waitFor(async () => { const v = await vid(P1); return v && !v.paused; }, 5000);
+    await sleep(800);
+  }
+
+  // ---- 소리 켠 배경 영상 → 단색 장으로 페이드: 나가는 배경(바닥 층)은 조작 대상이 아니다(다시 보기 2번) ----
+  {
+    await api("set_service_transition", { service_id: sid, transition: "fade" });
+    await goto(6);
+    const bgOn = async () => P1.evaluate(() => { const v = [...document.querySelectorAll("video.bg-video")].find((x) => !x.muted && x.isConnected); return v ? { src: v.getAttribute("src"), t: v.currentTime, paused: v.paused } : null; });
+    await waitFor(async () => { const b = await bgOn(); return b && !b.paused && b.t > 0.3; }, 6000);
+    const b0 = await bgOn();
+    const bgKeyStr = `bg:${b0?.src || ""}`;
+    check("배경 영상 장: 편집기 바에 배경 영상 줄", await waitFor(() => E.evaluate((k) => [...document.querySelectorAll("#live-media .lm-row")].some((r) => r.dataset.key === k), bgKeyStr), 5000), bgKeyStr);
+    await P1.evaluate(() => { window.__bsk = []; document.addEventListener("seeking", (e) => { if (e.target.classList?.contains("bg-video")) window.__bsk.push(e.target.currentTime); }, true); });
+    const t0 = Date.now();
+    await goto(7);
+    await sleep(Math.max(0, 100 - (Date.now() - t0)));
+    await api("present_media", { op: "seek", key: bgKeyStr, t: 7 });
+    const sentAt = Date.now() - t0;
+    await sleep(500);
+    await E.evaluate(() => { window.__bbar = []; window.__bbarOn = 1; const f = () => { for (const r of document.querySelectorAll("#live-media .lm-row")) window.__bbar.push(r.dataset.key); if (window.__bbarOn) requestAnimationFrame(f); }; f(); });
+    await sleep(1200);
+    await E.evaluate(() => { window.__bbarOn = 0; });
+    const bsk = await P1.evaluate(() => window.__bsk);
+    check(`배경 페이드: 넘긴 뒤 ${sentAt}ms의 seek가 나가는 배경 영상을 옮기지 않는다`, bsk.length === 0, JSON.stringify(bsk));
+    const bbar = await E.evaluate(() => window.__bbar);
+    check("배경 페이드: 넘기고 0.5초 뒤부터 편집기 바에 그 배경 줄이 없다", !bbar.some((k) => k.startsWith("bg:")), bbar.filter((k) => k.startsWith("bg:")).slice(0, 2).join(" · "));
     await api("set_service_transition", { service_id: sid, transition: "none" });
     await goto(0);
     await waitFor(async () => { const v = await vid(P1); return v && !v.paused; }, 5000);

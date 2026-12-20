@@ -85,6 +85,8 @@ describe("발표 화면 소스 가드", () => {
     expect(block).toMatch(/state\.stage\.dataset\.slideId === slide\.id/);
     // 스테이지를 바꾼 바로 뒤에 알린다(renderNow 두 곳 · transitionTo 한 곳)
     expect(src.match(/state\.stage = (stage|incoming);\n\s*reportMediaSoon\(0\)/g)?.length).toBe(3);
+    // 바닥 배경 층은 그 층이 이 장의 배경일 때만(다시 보기 2번 — 페이드 중 나가는 소리 켠 배경)
+    expect(block).toMatch(/state\.bgLayer\?\.isConnected && state\.bgKey === liveKey\(slide\)/);
   });
   test("1초 알림은 재생 중일 때만 · 멈춤은 심장 박동(리뷰 ②)", () => {
     expect(block).toMatch(/const playing = !state\.blackout && list\.some\(\(x\) => !x\.el\.paused\)/);
@@ -104,4 +106,10 @@ test("편집기 플레이바: 키보드는 쉬었다가 한 번 보낸다(④) �
   expect(kd).not.toMatch(/command\(r, "seek"/);
   expect(kd).toMatch(/keyTimer = setTimeout\(flushKey, KEY_IDLE_MS\)/);
   expect(lm).toMatch(/n !== shown/);
+});
+
+test("직통 실패 문장은 이 브라우저에 발표 창이 최근 있었을 때만(다시 보기 1번)", () => {
+  const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
+  expect(ed).toMatch(/=== present\.session\) bcPresenterAt = Date\.now\(\)/);
+  expect(ed).toMatch(/const split = posted && Date\.now\(\) - bcPresenterAt < BC_PRESENTER_MS \?/);
 });

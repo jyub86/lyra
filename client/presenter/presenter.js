@@ -682,7 +682,8 @@ function mediaTargets() {
   if (slide && state.stage?.isConnected && state.stage.dataset.slideId === slide.id) {
     [...state.stage.querySelectorAll("video.el-video")].forEach((v, i) =>
       out.push({ key: `v:${slide.id}:${i}`, kind: "video", label: i ? `영상 ${i + 1}` : "영상", el: v }));
-    const bgs = [...state.stage.querySelectorAll("video.bg-video"), ...(state.bgLayer?.isConnected ? state.bgLayer.querySelectorAll("video.bg-video") : [])];
+    // 바닥 배경 층은 그 층이 이 장의 배경일 때만 — 배경이 다른 장으로 넘기는 페이드 동안 나가는 배경이 남아 있다(다시 보기 2번).
+    const bgs = [...state.stage.querySelectorAll("video.bg-video"), ...(state.bgLayer?.isConnected && state.bgKey === liveKey(slide) ? state.bgLayer.querySelectorAll("video.bg-video") : [])];
     const bgv = bgs.find((v) => !v.muted && v.isConnected);   // 소리 켠 배경 영상만(조용히 도는 배경 루프는 조작할 일이 없다)
     if (bgv) out.push({ key: `bg:${bgv.getAttribute("src") || ""}`, kind: "bg", label: "배경 영상", el: bgv });
   }

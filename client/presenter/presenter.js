@@ -630,8 +630,11 @@ function syncTracks() {
     const vol = t.volume == null ? 0.8 : Number(t.volume);
     const win = trackWindow(t, slides);
     const active = !!win && state.index >= win.start && state.index <= win.end;
-    if (!active) p.finished = false;
-    if (active && p.audio.paused && ranged && p.finished) {
+    p.vol = vol;
+    if (!active) { p.finished = false; p.userPaused = false; }
+    if (active && p.audio.paused && p.userPaused) {
+      // 편집기 플레이바에서 멈췄다(present_media) — 이 구간 동안은 저절로 다시 틀지 않는다(▶을 누를 때까지)
+    } else if (active && p.audio.paused && ranged && p.finished) {
       // 구간 끝까지 다 틀었다 — 마지막 장까지 조용히(파일 끝처럼)
     } else if (active && p.audio.paused) {
       if (ranged) seekToRangeStart(p.audio);
@@ -652,7 +655,93 @@ function syncTracks() {
     p.audio.remove();
     players.delete(id);
   }
+  reportMediaSoon(200);   // 장이 바뀌었다 — 새 장의 영상·트랙을 편집기 플레이바에 알린다(그려진 뒤)
 }
+
+// ---- 발표 중 재생 조작 · 재생 위치 알리기 (재생 구간 2단계 · 2026-12-20) ----
+// 편집기(·휴대폰 리모컨)의 실시간 플레이바 → present_media(서버 → 소켓 "media-cmd") 또는 같은 브라우저면 BroadcastChannel "media"로
+// 지금 장의 영상·소리 켠 배경 영상·재생 중인 사운드 트랙을 옮기고(seek)·멈추고·튼다. 위치는 그 대상의 재생 구간 안으로 맞춘다.
+// 이 창은 지금 재생 위치를 알린다(media-state — 재생할 것이 있을 때만 1초에 한 번 + 바뀔 때, 같은 브라우저엔 BroadcastChannel로도).
+// ★ 출력(크로마키)에는 아무것도 그리지 않는다 — 요소를 만들지 않고 이미 있는 <video>·<audio>만 만진다.
+let presWs = null;      // connectWs가 채운다
+let presBc = null;      // "lyra-present"(아래에서 연다)
+const mediaCmdSeen = [];   // 최근 명령 "origin:nonce" — 같은 명령이 BroadcastChannel과 서버로 두 번 와도 한 번만
+function mediaTargets() {
+  const out = [];
+  const slides = flatSlides();
+  const slide = slides[state.index];
+  if (slide && state.stage?.isConnected) {
+    [...state.stage.querySelectorAll("video.el-video")].forEach((v, i) =>
+      out.push({ key: `v:${slide.id}:${i}`, kind: "video", label: i ? `영상 ${i + 1}` : "영상", el: v }));
+    const bgs = [...state.stage.querySelectorAll("video.bg-video"), ...(state.bgLayer?.isConnected ? state.bgLayer.querySelectorAll("video.bg-video") : [])];
+    const bgv = bgs.find((v) => !v.muted && v.isConnected);   // 소리 켠 배경 영상만(조용히 도는 배경 루프는 조작할 일이 없다)
+    if (bgv) out.push({ key: `bg:${bgv.getAttribute("src") || ""}`, kind: "bg", label: "배경 영상", el: bgv });
+  }
+  for (const t of state.service?.tracks || []) {
+    const p = players.get(t.id);
+    const win = p && trackWindow(t, slides);
+    if (!win || state.index < win.start || state.index > win.end) continue;
+    out.push({ key: `t:${t.id}`, kind: "track", label: t.name || "사운드 트랙", el: p.audio, p });
+  }
+  return out;
+}
+const fin = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+function mediaItem(x) {
+  const v = x.el, g = v._range;
+  return { key: x.key, kind: x.kind, label: x.label, t: fin(v.currentTime), d: fin(v.duration), paused: v.paused,
+    start: g ? fin(g.start) : 0, end: g?.end != null ? fin(g.end) : null };
+}
+function onMediaCmd(m) {
+  if ((m.session || DEFAULT_SESSION) !== SESSION || session.ended) return;
+  if (typeof m.origin === "string" && Number.isInteger(m.nonce)) {
+    const k = `${m.origin}:${m.nonce}`;
+    if (mediaCmdSeen.includes(k)) return;
+    mediaCmdSeen.push(k); if (mediaCmdSeen.length > 32) mediaCmdSeen.shift();
+  }
+  const list = mediaTargets();
+  const tg = m.key ? list.find((x) => x.key === m.key) : (list.find((x) => !x.el.paused) || list[0]);
+  if (!tg) return;
+  const v = tg.el, g = v._range;
+  const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
+  const lo = g?.start || 0, hi = Math.min(g?.end ?? d, d);
+  if (m.op === "seek") {
+    const t = Math.max(lo, Math.min(Number(m.t), hi - 0.05));
+    if (!Number.isFinite(t)) return;
+    try { v.currentTime = t; } catch {}
+    if (tg.p) tg.p.finished = false;
+  } else if (m.op === "pause") {
+    if (tg.p) tg.p.userPaused = true;
+    v.pause();
+  } else if (m.op === "play") {
+    if (tg.p) { tg.p.userPaused = false; tg.p.finished = false; clearInterval(v._fade); v._fade = null; v.volume = tg.p.vol ?? 0.8; }
+    if (v.currentTime >= hi - 0.06 || v.ended) { try { v.currentTime = lo; } catch {} }   // 끝에 닿아 멈춘 것 → 구간 처음부터
+    v.play?.().catch(() => {});   // 막히면(소리 켠 영상 · 사용자 동작 없음) 멈춘 채로 알린다 — 출력에 안내를 띄우지 않는다
+  }
+  reportMediaSoon(0);
+}
+let mediaSeq = 0, mediaTimer = null, mediaLastAt = 0, mediaLastEmpty = true;
+const mediaHooked = new WeakSet();
+function reportMediaSoon(delay = 0) {
+  if (mediaTimer) return;
+  mediaTimer = setTimeout(reportMedia, Math.max(delay, 150 - (Date.now() - mediaLastAt)));
+}
+function reportMedia() {
+  mediaTimer = null;
+  if (session.ended || session.missing) return;
+  const list = mediaTargets();
+  for (const x of list) {
+    if (mediaHooked.has(x.el)) continue;
+    mediaHooked.add(x.el);
+    for (const ev of ["play", "pause", "seeked", "loadedmetadata", "ended"]) x.el.addEventListener(ev, () => reportMediaSoon(0));
+  }
+  if (!list.length && mediaLastEmpty) return;   // 재생할 것이 없으면 조용히(한 번 "없음"을 알린 뒤)
+  mediaLastEmpty = !list.length;
+  mediaLastAt = Date.now();
+  const msg = { type: "media-state", session: SESSION, tab: CLIENT_ID, seq: ++mediaSeq, service_id: state.service?.id ?? null, index: state.index, items: list.map(mediaItem) };
+  try { presBc?.postMessage(msg); } catch {}
+  if (presWs?.readyState === 1) { try { presWs.send(JSON.stringify(msg)); } catch {} }
+}
+setInterval(() => { if (!mediaLastEmpty || mediaTargets().length) reportMediaSoon(0); }, 1000);
 
 // ---- WebSocket follow ----
 // content edits arrive rapidly (element drags commit on mouseup); coalesce them
@@ -776,8 +865,13 @@ function resyncFromServer() {
   }).catch(() => {});
 }
 try {
-  const pbc = new BroadcastChannel("lyra-present");
-  pbc.onmessage = (e) => (e.data?.type === "goto-cancel" ? onEditorCancel(e.data) : onEditorGoto(e.data));
+  presBc = new BroadcastChannel("lyra-present");
+  presBc.onmessage = (e) => {
+    const t = e.data?.type;
+    if (t === "goto-cancel") onEditorCancel(e.data);
+    else if (t === "media") onMediaCmd(e.data);   // 같은 브라우저 편집기의 재생 조작(서버로도 온다 — 한 번만)
+    else if (t === "goto") onEditorGoto(e.data);
+  };
 } catch { /* BroadcastChannel이 없는 브라우저 — 서버 소식으로만 넘긴다(예전과 같다) */ }
 function noteSeq(st) {
   if (!st || typeof st.seq !== "number") return;
@@ -877,9 +971,12 @@ try {
 
 function connectWs() {
   const ws = new WebSocket(wsUrl(`/ws?role=presenter${SESSION === DEFAULT_SESSION ? "" : `&s=${encodeURIComponent(SESSION)}`}`));
+  presWs = ws;
+  ws.onopen = () => { mediaLastEmpty = true; reportMediaSoon(0); };   // 다시 붙으면 지금 재생 위치를 바로 알린다
   ws.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "changed") { onContentChanged(msg); return; } // live edit reflection
+    if (msg.type === "media-cmd") { onMediaCmd(msg); return; }      // 편집기 플레이바의 재생 조작(present_media)
     if (msg.type === "present") onPresent(msg);
   };
   ws.onclose = () => setTimeout(connectWs, 1000); // auto-reconnect

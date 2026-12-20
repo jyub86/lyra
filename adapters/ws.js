@@ -6,14 +6,15 @@
 // 발표 세션이 여럿일 수 있다(v4.39): 발표 화면은 주소의 ?s=<세션>(없으면 기본 세션)으로 붙고 그 세션 소식만 받는다.
 // 편집기·휴대폰 리모컨은 따라갈 세션을 {type:"follow", session}으로 바꾼다. 세션 목록은 편집기 모두에 "sessions"로.
 import { changedMessage } from "../core/lib/changes.js";
-import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION, memoryPresentStore, publicState } from "../core/tools/present.tools.js";
+import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION, memoryPresentStore, publicState, readMediaState, mediaStateLimiter } from "../core/tools/present.tools.js";
 import { readPresence, presenceList } from "../core/lib/presence.js";
 
 const TOPIC = "present";
 const LIST_ACTIONS = new Set(["start", "end", "rename"]);
 const clients = new Set();
 const darkTimers = new Map();   // 세션 → 발표 화면 새로고침(잠깐 끊김)에 깜박이지 않도록 유예 타이머
-const lastRun = new Map();      // 세션 → 마지막으로 알린 회차(예배가 바뀌면 세션 목록도 돌린다)
+const lastRun = new Map();
+const mediaLimit = mediaStateLimiter();   // 발표 화면 하나가 보내는 재생 위치 알림 상한(초당)      // 세션 → 마지막으로 알린 회차(예배가 바뀌면 세션 목록도 돌린다)
 
 const sessionOf = (ws) => (ws.data?.role === "presenter" ? ws.data.session : ws.data?.follow) || DEFAULT_SESSION;
 const isPresenter = (ws) => ws.data?.role === "presenter";
@@ -122,7 +123,15 @@ export const websocket = {
   },
   message(ws, text) {
     // 발표 화면은 따라가기만 한다 — 조작은 present_* 도구(HTTP)로 온다. 편집기는 접속자 표시·따라갈 세션만 보낸다.
-    if (isPresenter(ws)) return;
+    // 발표 화면이 보내는 것은 지금 재생 위치(media-state)뿐 — 그 세션을 따라가는 편집기에 전한다(남기지 않는다).
+    if (isPresenter(ws)) {
+      const m = readMediaState(typeof text === "string" ? text : new TextDecoder().decode(text));
+      if (!m || !mediaLimit(ws)) return;
+      const sid = sessionOf(ws);
+      const s = JSON.stringify({ ...m, session: sid });
+      for (const c of clients) { if (!isPresenter(c) && sessionOf(c) === sid) { try { c.send(s); } catch {} } }
+      return;
+    }
     if (!ws.data) return;   // 서버가 upgrade에서 항상 객체를 붙인다
     const raw = typeof text === "string" ? text : new TextDecoder().decode(text);
     const follow = readFollow(raw);
@@ -149,6 +158,13 @@ export function wireWebSocketEvents(events) {
     const runChanged = (rest.session_id ?? null) !== (lastRun.get(sid) ?? null);
     lastRun.set(sid, rest.session_id ?? null);
     if (LIST_ACTIONS.has(rest.action) || runChanged) sendViewers(sessionsMsg());
+  });
+
+  // 발표 중 재생 조작(present_media) → 그 세션의 발표 화면에만(남기지 않는다).
+  events.subscribe("present-media", (cmd) => {
+    const sid = cmd?.session || DEFAULT_SESSION;
+    const s = JSON.stringify({ type: "media-cmd", ...cmd });
+    for (const ws of clients) { if (isPresenter(ws) && sessionOf(ws) === sid) { try { ws.send(s); } catch {} } }
   });
 
   // Any content mutation (edit from any client/CLI/MCP) → tell clients to refresh.

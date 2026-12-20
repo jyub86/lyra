@@ -28,6 +28,21 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.48 (발표 중 재생 조작 — 편집기 실시간 플레이바 · 재생 구간 2단계)** — 구현 기준(현행). 2026-12-20 오너 요청
+> - **편집기·휴대폰 리모컨만**: 따라가는 세션의 발표 화면이 지금 장의 영상(영상 요소 · 소리 켠 배경 영상)이나 구간 안 사운드 트랙을 틀면 상단바 아래 흐름 안에 `#live-media`
+>   (`client/editor/live-media.js` — [▶/⏸] 이름 ── 막대 ── 0:42.1 / 3:15.0). 누르기·끌어 놓기(놓을 때 한 번) · 키보드 ←/→ 5초(Shift 15초)·Home/End · Space/Enter = 재생/멈춤. 검토자 = 보기만(단추 꺼짐).
+>   그리는 값은 **발표 화면이 알린 위치**(알림 사이만 지난 시간으로 이어 그린다) · 보낸 값은 다음 알림이 같아질 때까지(1.5초) 유지. 서랍 시작(`syncTopbarHeight`)은 이 띠 아래.
+> - **명령 = 도구 `present_media(op: seek|pause|play, t?, key?, session?, nonce?)`**(access change · live · `remote:false` — 원격 MCP 목록 그대로, stdio MCP·CLI에는 있다).
+>   상태를 남기지 않는다(세션 행 읽기 1 · 쓰기 0) → 이벤트 `present-media` → 그 세션의 발표 화면에만 `{type:"media-cmd"}`(church.js · adapters/ws.js). 클라우드는 소켓 도구(`WS_TOOLS`)로도.
+>   같은 브라우저 발표 창엔 BroadcastChannel "lyra-present" `{type:"media"}`로 바로 — 발표 창은 `origin:nonce`로 한 번만 적용.
+> - **발표 화면**(presenter.js `onMediaCmd` · `reportMedia`): 대상 key = `v:<장 id>:<n>` · `bg:<주소>` · `t:<트랙 id>`(없으면 재생 중인 첫 것). seek는 그 대상의 재생 구간(play_start~play_end, 없으면 0~길이) 안으로.
+>   트랙 ⏸ = `userPaused` — 같은 구간의 다음 장에서 저절로 다시 틀지 않는다(구간을 나가면 풀림). ▶이 막히면(소리 켠 영상·사용자 동작 없음) 멈춘 채 알린다 — **출력에 안내를 띄우지 않는다**.
+>   위치 알림 `{type:"media-state", tab, seq, items:[{key, kind, label, t, d, paused, start, end}]}` = 재생할 것이 있을 때만 1초에 한 번 + 바뀔 때(최소 150ms), 없어지면 한 번 빈 목록.
+>   서버는 다듬어(`readMediaState`) 그 세션을 따르는 편집기에만 전한다 — **저장 없음 · 메모리만** · 소켓마다 초당 8개 상한(`mediaStateLimiter`). 같은 브라우저 편집기엔 BroadcastChannel로도(seq로 한 번만).
+>   **발표 출력에 요소를 만들지 않는다**(이미 있는 `<video>`·`<audio>`만 만진다 — 시험이 조작 전후 요소 목록을 비교).
+> - 시험: `tests/e2e-livemedia.js` 47개(설치판) / `--cloud` 51개(wrangler dev — 검토자 403·단추 꺼짐 · 행 쓰기 0) / `--base=<주소>`(스테이징 — 머리는 `LYRA_E2E_HEADERS`).
+>   같은 브라우저 · 둘째 발표 창 · 다른 문맥(다른 기기) · 구간 맞춤 · 트랙 멈춤 유지 · 휴대폰 390 · 아이패드 820(손가락 44px) · WebKit 편집기·발표 창 · 지연(손 뗌 → 발표 창 seeking).
+
 > ⚠️ **v4.47 (재생 구간 — 영상·음원을 중간부터 / 여기까지)** — 구현 기준(현행). 2026-12-20 오너 요청(핫픽스)
 > - 영상 요소(`elements[].type === "video"`)와 사운드 트랙(`services.tracks[]`)에 선택 필드 **`play_start`·`play_end`(초)**. 없으면 예전 그대로(시험이 지킨다).
 >   규칙은 `client/shared/media-range.js` 하나(`applyPlayRange` — 발표·편집 미리보기·공개 보기 공용, layer-renderer가 `./media-range.js`로 부른다 → 보기 화면 사본 `v/_/media-range.js`).

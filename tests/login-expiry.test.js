@@ -302,7 +302,8 @@ describe("편집기 소스 가드", () => {
     const rule = css.slice(css.indexOf(".login-banner {"), css.indexOf(".login-banner[hidden]"));
     expect(rule).not.toMatch(/position:\s*fixed/);
     expect(rule).toMatch(/flex: none/);
-    expect(js).toMatch(/const below = band && !band\.hidden \? band : bar;/);
+    // 발표 중 실시간 플레이바(#live-media)가 떠 있으면 서랍은 그 아래에서(재생 구간 2단계)
+    expect(js).toMatch(/const below = lm && !lm\.hidden \? lm : band && !band\.hidden \? band : bar;/);
   });
   test("끝나는 때를 몰라도(whoami 실패) 서버가 끝났다 하면 시각 없는 빨간 띠 · 휴대폰은 둘째 줄(안내)을 숨긴다", () => {
     expect(js).toMatch(/if \(login\.deadline == null && !login\.lost\) return null;/);

@@ -22,7 +22,7 @@ import { createChurchMcp } from "./mcp.js";
 import { handleMigrate } from "./migrate-do.js";
 import { readPresence, presenceList } from "../../core/lib/presence.js";
 import { changedMessage } from "../../core/lib/changes.js";
-import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION, publicState } from "../../core/tools/present.tools.js";
+import { loadSession, listSessions, sessionSummary, validSessionId, DEFAULT_SESSION, publicState, readMediaState, mediaStateLimiter } from "../../core/tools/present.tools.js";
 import { createUploads, UPLOAD_SQL, kindOf } from "./uploads.js";
 import { scanMedia } from "./media-scan.js";
 import { migrateViewLinks, createViewer, newToken, hashToken, createViewLinkRow, listViewLinks, updateViewLink, revokeViewLink, publicRow } from "./view-links.js";
@@ -38,7 +38,8 @@ const readonlyFrom = (v) => !!v && !/^(0|false|no|off)$/i.test(String(v).trim())
 const LIST_ACTIONS = new Set(["start", "end", "rename"]);
 // 이미 열린 WebSocket으로 부를 수 있는 도구 — 발표 넘기기·블랙아웃뿐(HTTP 요청 한 번 = 엣지 → Worker → DO 왕복을 아낀다, 25~40ms).
 // 같은 execute()·refusal()을 지난다(검토자는 FORBIDDEN). 원격 MCP에는 여전히 발표 조작이 없다(오너 규칙).
-export const WS_TOOLS = new Set(["present_goto", "present_blackout"]);
+// present_media(발표 중 재생 위치 옮기기·멈춤·재생 — 재생 구간 2단계)도 같은 길.
+export const WS_TOOLS = new Set(["present_goto", "present_blackout", "present_media"]);
 const TAB_RE = /^[A-Za-z0-9-]{8,64}$/;   // 탭 id(api.js CLIENT_ID) — 에코 거르기·같은 명령 두 번 막기에 쓴다
 // {type:"tool", id, name, args} — 모양이 맞지 않으면 null(접속자 메시지로 넘긴다).
 function readToolCall(text) {
@@ -63,6 +64,7 @@ export class Church extends DurableObject {
     this.storage = createR2Storage(env.MEDIA, { onPut: (key, info) => this.recordMedia(key, info) });
     this.events = createEventBus();
     this.readonly = readonlyFrom(env.LYRA_READONLY ?? "1");
+    this.mediaLimit = mediaStateLimiter();   // 발표 화면 하나가 보내는 재생 위치 알림 상한(초당) — 메모리(Hibernation으로 사라져도 무해)
     this.darkTimers = new Map();  // 세션 → "발표 꺼짐" 예약(발표 화면 새로 고침으로 잠깐 끊길 때 깜박이지 않게)
     this.lastRun = new Map();     // 세션 → 마지막으로 알린 회차(session_id) — 예배가 바뀌면 세션 목록도 돌린다
     // 발표 상태 저장소(설치판은 프로세스 메모리, 여기는 SQLite — 세션마다 한 행) — present.tools.js가 ctx.present로 쓴다.
@@ -121,6 +123,11 @@ export class Church extends DurableObject {
       const runChanged = (rest.session_id ?? null) !== (this.lastRun.get(sid) ?? null);
       this.lastRun.set(sid, rest.session_id ?? null);
       if (LIST_ACTIONS.has(rest.action) || runChanged) this.broadcastViewers(this.sessionsMsg());
+    });
+    // 발표 중 재생 조작(present_media) → 그 세션의 발표 화면에만. 남기지 않는다(메모리로 전하기만 — 행 쓰기 0).
+    this.events.subscribe("present-media", (cmd) => {
+      const s = JSON.stringify({ type: "media-cmd", ...cmd });
+      for (const ws of this.ctx.getWebSockets(`p:${cmd.session || DEFAULT_SESSION}`)) { try { ws.send(s); } catch {} }
     });
     // media 표가 R2와 어긋나 있으면(첫 배포·이전 직후) 알람으로 조금씩 채운다.
     if (this.mediaScanNeeded()) await this.kickMediaScan();
@@ -402,7 +409,7 @@ export class Church extends DurableObject {
     const text = typeof message === "string" ? message : new TextDecoder().decode(message);
     const call = readToolCall(text);
     if (call) return this.wsTool(ws, att, call);
-    if (att.role === "presenter") return;
+    if (att.role === "presenter") return this.relayMediaState(ws, att, text);
     const follow = readFollow(text);
     if (follow !== undefined) {
       // 따라갈 세션 바꾸기(편집기 ▶ 발표 고르기 · 휴대폰 리모컨) → 그 세션 상태를 바로 보낸다.
@@ -415,6 +422,19 @@ export class Church extends DurableObject {
     // who = Worker가 확인한 신원(이메일·봇 이름). 클라이언트가 보낸 값은 쓰지 않는다.
     ws.serializeAttachment({ ...att, presence: { ...p, who: att.id ?? null, at: new Date().toISOString() } });
     this.broadcast({ type: "presence", list: this.presenceNow() });
+  }
+
+  // 발표 화면 → 지금 재생 위치(media-state) → 그 세션을 따라가는 편집기·리모컨에만 전한다. 저장하지 않는다(행 읽기·쓰기 0).
+  // 발표 화면은 재생 중인 것이 있을 때만 1초에 한 번 + 바뀔 때 보낸다. 넘치면 버린다(mediaLimit).
+  relayMediaState(ws, att, text) {
+    const m = readMediaState(text);
+    if (!m || !this.mediaLimit(ws)) return;
+    const sid = att.session || DEFAULT_SESSION;
+    const s = JSON.stringify({ ...m, session: sid });
+    for (const v of this.ctx.getWebSockets("viewer")) {
+      if ((v.deserializeAttachment?.()?.follow || DEFAULT_SESSION) !== sid) continue;
+      try { v.send(s); } catch {}
+    }
   }
 
   webSocketClose(ws) {

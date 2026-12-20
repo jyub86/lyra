@@ -1,0 +1,320 @@
+#!/usr/bin/env bun
+// 발표 중 재생 조작(재생 구간 2단계 · 2026-12-20) — 편집기 실시간 플레이바로 발표 화면의 영상·사운드 트랙을 옮기고·멈추고·튼다. 합성 데이터만.
+//   PLAYWRIGHT_CORE=<playwright-core 1.58.2의 index.mjs> bun run tests/e2e-livemedia.js [--shots=<폴더>] [--cloud] [--base=<주소>]
+//   기본 = 설치판 서버를 임시 데이터 폴더로 스스로 띄운다(포트 8803 — E2E_PORT).
+//   --cloud = 클라우드(wrangler dev, 개발용 로그인 우회 · 쓰기 가능)를 스스로 띄운다(포트 8804) — 교회 DO의 소켓 길(present_media · media-state 전하기).
+//   --base=<주소> = 이미 떠 있는 서버(스테이징) — 머리는 LYRA_E2E_HEADERS(JSON)로. 그 서버에 합성 예배를 만들고 끝에 지운다(권한이 되면).
+// 보는 것:
+//   같은 브라우저(편집기 + 발표 창 둘): 끌어/눌러 옮기기 → 발표 창 currentTime · 둘째 창도 따라감 · ⏸/▶ · 구간 안으로 맞춤(앞·뒤) ·
+//     트랙: 옮기기·멈춤 → 같은 구간 다음 장에서도 멈춘 채 · ▶ 다시 · 영상·트랙 없는 장이면 플레이바가 사라짐
+//   다른 기기(다른 브라우저 문맥 — BroadcastChannel 없음): 편집기 → 서버 → 발표 창 · 발표 창 위치 → 서버 → 편집기
+//   발표 출력에 새 요소 없음(조작 전후 요소 목록이 같다) · 지연(같은 PC · 다른 기기) · 휴대폰 390 · 아이패드 820(손가락) · WebKit(있으면)
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const argv = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith("--")).map((a) => { const [k, ...v] = a.slice(2).split("="); return [k, v.length ? v.join("=") : "1"]; }));
+const CLOUD = !!argv.cloud;
+const PORT = Number(process.env.E2E_PORT || (CLOUD ? 8804 : 8803));
+const BASE = argv.base || `http://127.0.0.1:${PORT}`;
+const HEADERS = process.env.LYRA_E2E_HEADERS ? JSON.parse(process.env.LYRA_E2E_HEADERS) : {};
+const pw = await import(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const work = mkdtempSync(join(tmpdir(), "lyra-e2e-livemedia-"));
+const SHOTS = argv.shots || null;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+const results = [];
+const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok }); console.log(`${ok ? "✅" : "❌"} ${name}${detail ? ` — ${detail}` : ""}`); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (fn, ms = 6000) => { const t = Date.now() + ms; while (Date.now() < t) { try { if (await fn()) return true; } catch {} await sleep(40); } return false; };
+const ff = (args, out) => { const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", ...args, out]); if (r.status !== 0) throw new Error("ffmpeg " + r.stderr); return out; };
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
+
+const media = {
+  v: ff(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v.mp4")),
+  a: ff(["-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:a", "libmp3lame", "-b:a", "64k"], join(work, "a.mp3")),
+};
+
+let server = null;
+async function api(tool, args = {}) {
+  const res = await fetch(`${BASE}/api/tools/${tool}`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, ...HEADERS }, body: JSON.stringify(args) });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(`${tool} ${res.status} ${JSON.stringify(body)}`), { status: res.status, body });
+  return body;
+}
+async function startServer() {
+  if (argv.base) return;
+  if (CLOUD) {
+    spawnSync("bun", ["run", "scripts/build-assets.js"], { cwd: join(REPO, "cloud"), stdio: "ignore" });
+    server = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--ip", "127.0.0.1", "--persist-to", join(work, "wrangler"),
+      "--var", "LYRA_DEV_AUTH_BYPASS:1", "--var", "LYRA_DEV_USER:admin@example.org", "--var", "LYRA_MIGRATE_TOKEN:dev-migrate-token",
+      "--var", "LYRA_READONLY:0", "--var", "LYRA_UPLOAD_SECRET:dev-upload-secret"], { cwd: join(REPO, "cloud"), stdio: "ignore", detached: true });
+  } else {
+    spawnSync("bun", ["run", "scripts/gen-assets.js"], { cwd: REPO, stdio: "ignore" });
+    server = spawn("bun", ["run", "server/index.js"], { cwd: REPO, stdio: "ignore",
+      env: { ...process.env, PORT: String(PORT), LYRA_DATA: join(work, "data"), LYRA_OPEN: "0" } });
+  }
+  if (CLOUD) {
+    for (let i = 0; i < 300; i++) { try { if ((await fetch(`${BASE}/_migrate/status`, { headers: { "x-lyra-migrate-token": "dev-migrate-token" } })).ok) break; } catch {} await sleep(200); }
+    const mem = spawnSync("bun", ["run", "cloud/migrate/migrate.js", "members", "--url", BASE, "--state", join(work, "state"), "--file", "cloud/test/dev-members.json"],
+      { cwd: REPO, env: { ...process.env, LYRA_MIGRATE_TOKEN: "dev-migrate-token", LYRA_DEV_USER: "admin@example.org" } });
+    if (mem.status !== 0) throw new Error("members: " + mem.stderr);
+  }
+  for (let i = 0; i < 300; i++) { try { await api("list_services"); return; } catch {} await sleep(200); }
+  throw new Error("server did not start");
+}
+function stopServer() {
+  if (!server) return;
+  if (CLOUD) { try { process.kill(-server.pid, "SIGTERM"); } catch {} spawnSync("pkill", ["-9", "-f", `workerd serve.*127.0.0.1:${PORT}`]); }
+  else server.kill();
+}
+
+const VID = (url, extra) => ({ type: "video", x: 0.2, y: 0.1, w: 0.6, h: 0.6, url, fit: "contain", loop: true, muted: true, ...extra });
+const TXT = (t) => ({ type: "text", x: 0.1, y: 0.8, w: 0.8, h: 0.15, text: t, size: 4, color: "#fff", align: "center" });
+
+// 발표 출력의 요소 목록(조작 전후 비교) — 태그·id·클래스(안내 줄이 저절로 흐려지는 "fade"는 뺀다). #deck 안은 장 그림이라 따로.
+const outputShape = (P) => P.evaluate(() => {
+  const outside = [...document.querySelectorAll("body *")].filter((n) => !n.closest("#deck")).map((n) => `${n.tagName}#${n.id}.${[...n.classList].filter((c) => c !== "fade").sort().join(".")}${n.hidden ? "[h]" : ""}`);
+  return { outside: outside.join("|"), deck: document.querySelectorAll("#deck *").length, cursor: getComputedStyle(document.body).cursor };
+});
+// 발표 창이 seek를 시작한 때(Date.now) — 영상·음원의 seeking은 거품이 없어 문서에서 잡기(capture)로 본다.
+const armSeekLog = (P) => P.evaluate(() => { window.__seeks = []; if (!window.__seekHook) { window.__seekHook = 1; document.addEventListener("seeking", (e) => window.__seeks.push({ at: Date.now(), t: e.target.currentTime, tag: e.target.tagName }), true); } });
+const seeks = (P) => P.evaluate(() => window.__seeks || []);
+const vid = (P) => P.evaluate(() => { const v = document.querySelector("#deck video.el-video"); return v ? { t: v.currentTime, paused: v.paused } : null; });
+const aud = (P) => P.evaluate(() => { const a = document.querySelector("audio[data-track-id]"); return a ? { t: a.currentTime, paused: a.paused } : null; });
+const editorUp = (E) => E.evaluate(() => { if (!window.__upHook) { window.__upHook = 1; window.__ups = []; document.addEventListener("pointerup", () => window.__ups.push(Date.now()), true); document.addEventListener("click", () => window.__ups.push(Date.now()), true); } window.__ups = []; });
+const lastUp = (E) => E.evaluate(() => window.__ups?.[0] ?? null);
+async function tapTrack(E, frac, { touch = false, row = 0 } = {}) {
+  const box = await E.locator("#live-media .lm-track").nth(row).boundingBox();
+  const x = box.x + box.width * frac, y = box.y + box.height / 2;
+  if (touch) await E.touchscreen.tap(x, y); else await E.mouse.click(x, y);
+}
+async function dragTrack(E, from, to, row = 0) {
+  const box = await E.locator("#live-media .lm-track").nth(row).boundingBox();
+  const y = box.y + box.height / 2;
+  await E.mouse.move(box.x + box.width * from, y);
+  await E.mouse.down();
+  for (let i = 1; i <= 6; i++) { await E.mouse.move(box.x + box.width * (from + (to - from) * i / 6), y); await sleep(30); }
+  await E.mouse.up();
+}
+async function openEditor(ctx, sid) {
+  const E = await ctx.newPage();
+  await E.goto(`${BASE}/editor/`);
+  await E.waitForSelector("#service-select option", { state: "attached", timeout: 20000 });
+  await sleep(1500);   // 편집기가 처음에 발표 중인 예배를 고른다 — 그 뒤에
+  await E.selectOption("#service-select", sid).catch(() => {});
+  await sleep(500);
+  return E;
+}
+
+let sid = null;
+const browsers = [];
+try {
+  await startServer();
+  const up = async (path, name) => (await api("upload_media", { filename: name, data_base64: readFileSync(path).toString("base64") })).url;
+  const vurl = await up(media.v, "lm-v.mp4"), aurl = await up(media.a, "lm-a.mp3");
+  const svc = await api("create_service", { title: "실시간 플레이바 시험(합성)", date: "2026-12-20", worship_part: "1부" });
+  sid = svc.service_id || svc.id;
+  const ids = [];
+  const add = async (els) => ids.push((await api("add_slide", { service_id: sid, elements: els, background: { type: "color", value: "#00b140" } })).slide_id);
+  await add([VID(vurl, { play_start: 2, play_end: 8 }), TXT("영상 · 구간 2–8초 · 반복")]);   // 0
+  await add([TXT("트랙 첫 장")]);   // 1
+  await add([TXT("트랙 둘째 장")]);   // 2
+  await add([TXT("재생할 것 없음")]);   // 3
+  await api("set_service_transition", { service_id: sid, transition: "none" });
+  const tr = await api("add_track", { service_id: sid, url: aurl, name: "합성 사인파", start_slide_id: ids[1], end_slide_id: ids[2], loop: false, play_start: 3, play_end: 15 });
+  const TKEY = `t:${tr.track_id}`;
+  const goto = (i) => api("present_goto", { page_index: i });
+
+  // ---- 도구 ----
+  {
+    const bad = await api("present_media", { op: "jump" }).catch((e) => e);
+    check("present_media: 모르는 op는 INVALID_INPUT", bad.status === 400 || bad.body?.code === "INVALID_INPUT", String(bad.status));
+    const noT = await api("present_media", { op: "seek" }).catch((e) => e);
+    check("present_media: seek에 t가 없으면 거절", noT.status === 400, String(noT.status));
+    const miss = await api("present_media", { op: "pause", session: "nosuch-session" }).catch((e) => e);
+    check("present_media: 없는 세션은 NOT_FOUND", miss.status === 404, String(miss.status));
+  }
+
+  const browser = await pw.chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
+  browsers.push(browser);
+  const ctxA = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: HEADERS });
+  const P1 = await ctxA.newPage();
+  await P1.goto(`${BASE}/presenter/?start=${sid}`);
+  await P1.waitForSelector("#deck video.el-video", { timeout: 15000 });
+  const P2 = await ctxA.newPage();
+  await P2.setViewportSize({ width: 1280, height: 720 });
+  await P2.goto(`${BASE}/presenter/`);
+  await P2.waitForSelector("#deck video.el-video", { timeout: 15000 });
+  await goto(0);
+  await sleep(1200);
+  const shape0 = await outputShape(P1);
+  const E = await openEditor(ctxA, sid);
+
+  // ---- 같은 브라우저 ----
+  const shown = await waitFor(() => E.evaluate(() => !document.getElementById("live-media").hidden && document.querySelectorAll("#live-media .lm-row").length === 1));
+  check("편집기: 발표 화면의 영상이 돌면 상단바 아래 플레이바(한 줄)", shown);
+  const label = await E.locator("#live-media .lm-label").first().textContent().catch(() => "");
+  check("플레이바: 무엇인지(영상)·시간 표시", /영상/.test(label) && /\d:\d\d\.\d \/ 0:10\.0/.test(await E.locator("#live-media .lm-time").first().textContent()), label);
+  if (SHOTS) await E.screenshot({ path: join(SHOTS, "desktop-1440.png") });
+
+  const lat = { same: [], remote: [] };
+  for (const frac of [0.5, 0.35, 0.65]) {
+    await armSeekLog(P1); await armSeekLog(P2); await editorUp(E);
+    await tapTrack(E, frac);
+    const want = 10 * frac;
+    const ok = await waitFor(async () => { const v = await vid(P1); return v && Math.abs(v.t - want) < 0.6; }, 3000);
+    const s1 = await seeks(P1), u = await lastUp(E);
+    if (s1.length && u) lat.same.push(s1[0].at - u);
+    check(`같은 PC: 눌러 옮기기 ${want.toFixed(1)}초 → 발표 창`, ok, JSON.stringify(await vid(P1)));
+  }
+  check("둘째 발표 창도 따라간다", await waitFor(async () => { const v = await vid(P2); return v && Math.abs(v.t - 6.5) < 0.8; }, 3000), JSON.stringify(await vid(P2)));
+  await dragTrack(E, 0.3, 0.55);
+  check("끌어 놓기 → 놓은 자리(5.5초)로 한 번", await waitFor(async () => { const v = await vid(P1); return v && Math.abs(v.t - 5.5) < 0.6; }, 3000), JSON.stringify(await vid(P1)));
+  // 구간 밖을 눌러도 구간 안으로
+  await tapTrack(E, 0.05);
+  check("구간 앞(0.5초)을 눌러도 시작(2초)으로", await waitFor(async () => { const v = await vid(P1); return v && v.t >= 1.95 && v.t < 2.7; }, 3000), JSON.stringify(await vid(P1)));
+  await api("present_media", { op: "pause" });
+  await api("present_media", { op: "seek", t: 9.7 });
+  check("구간 뒤(9.7초) → 끝(8초) 바로 앞으로", await waitFor(async () => { const v = await vid(P1); return v && v.t > 7.8 && v.t < 8.01; }, 3000), JSON.stringify(await vid(P1)));
+  await api("present_media", { op: "play" });
+  await sleep(400);
+  // ⏸ / ▶
+  await E.locator("#live-media .lm-play").first().click();
+  check("⏸ → 발표 창 멈춤(두 창 모두)", await waitFor(async () => (await vid(P1))?.paused && (await vid(P2))?.paused, 3000));
+  check("편집기 단추가 ▶로(발표 화면의 알림을 따라)", await waitFor(() => E.evaluate(() => document.querySelector("#live-media .lm-play").textContent === "▶"), 3000));
+  const t0 = (await vid(P1)).t; await sleep(1200);
+  check("멈춘 동안 편집기 시간이 흐르지 않는다", await E.evaluate(() => document.querySelector("#live-media .lm-time").textContent).then((x) => x.startsWith(`0:0${Math.floor(t0)}`) || x.includes(String(Math.round(t0 * 10) / 10))), `${t0}`);
+  await E.locator("#live-media .lm-play").first().click();
+  check("▶ → 다시 재생", await waitFor(async () => !(await vid(P1))?.paused && !(await vid(P2))?.paused, 3000));
+  // 키보드
+  await E.locator("#live-media .lm-track").first().focus();
+  const kb0 = (await vid(P1)).t;
+  await E.keyboard.press("Home");
+  check("키보드 Home → 구간 시작", await waitFor(async () => { const v = await vid(P1); return v && v.t < 2.8 && v.t >= 1.95; }, 3000), `${kb0} → ${JSON.stringify(await vid(P1))}`);
+  const focusKept = await E.evaluate(() => document.activeElement?.classList.contains("lm-track"));
+  check("키보드로 옮겨도 포커스가 플레이바에 남는다(편집기 장 이동으로 새지 않음)", focusKept);
+
+  // ---- 트랙 ----
+  await goto(1);
+  const trackRow = await waitFor(() => E.evaluate(() => [...document.querySelectorAll("#live-media .lm-label")].some((n) => n.textContent.includes("합성 사인파"))), 4000);
+  check("트랙 구간에 들어가면 플레이바가 트랙으로", trackRow);
+  if (SHOTS) await E.screenshot({ path: join(SHOTS, "desktop-track.png") });
+  await armSeekLog(P1); await editorUp(E);
+  await tapTrack(E, 0.5);   // 20초 파일 → 10초
+  check("트랙: 눌러 옮기기(10초)", await waitFor(async () => { const a = await aud(P1); return a && Math.abs(a.t - 10) < 0.7; }, 3000), JSON.stringify(await aud(P1)));
+  { const s = await seeks(P1), u = await lastUp(E); if (s.length && u) lat.same.push(s[0].at - u); }
+  await api("present_media", { op: "seek", key: TKEY, t: 19 });
+  check("트랙: 구간 끝(15초) 뒤로는 못 간다", await waitFor(async () => { const a = await aud(P1); return a && a.t <= 15.01 && a.t > 14.5; }, 3000), JSON.stringify(await aud(P1)));
+  await api("present_media", { op: "seek", key: TKEY, t: 6 });
+  await E.locator("#live-media .lm-play").first().click();
+  check("트랙: ⏸ → 멈춤", await waitFor(async () => (await aud(P1))?.paused, 3000));
+  await goto(2); await sleep(900);
+  check("트랙: 같은 구간 다음 장에서도 멈춘 채(저절로 다시 틀지 않음)", (await aud(P1))?.paused, JSON.stringify(await aud(P1)));
+  await E.locator("#live-media .lm-play").first().click();
+  check("트랙: ▶ → 이어서 재생", await waitFor(async () => { const a = await aud(P1); return a && !a.paused && a.t > 5.5; }, 3000), JSON.stringify(await aud(P1)));
+  await goto(3);
+  check("영상·트랙 없는 장 → 플레이바가 사라진다", await waitFor(() => E.evaluate(() => document.getElementById("live-media").hidden), 3000));
+  await sleep(1000);   // 구간 밖으로 나가면 트랙은 0.4초에 걸쳐 줄이고 멈춘다(예전 그대로) — 그 뒤에 돌아온다
+  await goto(1); await sleep(800);
+  check("구간을 나갔다 오면 트랙은 예전처럼 다시 시작(멈춤이 풀림)", await waitFor(async () => { const a = await aud(P1); return a && !a.paused && a.t < 5; }, 3000), JSON.stringify(await aud(P1)));
+
+  // ---- 다른 기기(다른 브라우저 문맥 — BroadcastChannel이 닿지 않는다) ----
+  await goto(0); await sleep(900);
+  const ctxB = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: HEADERS });
+  const R = await openEditor(ctxB, sid);
+  check("다른 기기 편집기: 발표 창 위치가 서버로 온다", await waitFor(() => R.evaluate(() => !document.getElementById("live-media").hidden), 5000));
+  for (const frac of [0.4, 0.6, 0.45]) {
+    await armSeekLog(P1); await editorUp(R);
+    await tapTrack(R, frac);
+    const want = 10 * frac;
+    const ok = await waitFor(async () => { const v = await vid(P1); return v && Math.abs(v.t - want) < 0.6; }, 4000);
+    const s1 = await seeks(P1), u = await lastUp(R);
+    if (s1.length && u) lat.remote.push(s1[0].at - u);
+    check(`다른 기기: 옮기기 ${want.toFixed(1)}초 → 서버 → 발표 창`, ok, JSON.stringify(await vid(P1)));
+  }
+  await R.locator("#live-media .lm-play").first().click();
+  check("다른 기기: ⏸ → 발표 창 멈춤", await waitFor(async () => (await vid(P1))?.paused, 4000));
+  check("다른 기기: 그 편집기도 발표 화면 알림으로 ▶", await waitFor(() => R.evaluate(() => document.querySelector("#live-media .lm-play").textContent === "▶"), 4000));
+  check("같은 브라우저 편집기도 남(다른 기기)의 멈춤을 본다", await waitFor(() => E.evaluate(() => document.querySelector("#live-media .lm-play").textContent === "▶"), 4000));
+  await R.locator("#live-media .lm-play").first().click();
+  await waitFor(async () => !(await vid(P1))?.paused, 3000);
+
+  // ---- 클라우드: 검토자는 볼 수만 · 행 쓰기 0 ----
+  if (CLOUD) {
+    const rv = await fetch(`${BASE}/api/tools/present_media`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, "x-lyra-dev-user": "reviewer@example.org" }, body: JSON.stringify({ op: "pause" }) });
+    check("검토자: present_media FORBIDDEN(403)", rv.status === 403, String(rv.status));
+    const ad = await fetch(`${BASE}/api/tools/present_media`, { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify({ op: "seek", t: 4 }) });
+    check("present_media: 행 쓰기 0 · 읽기 ≤ 2", ad.ok && Number(ad.headers.get("x-lyra-rows-written")) === 0 && Number(ad.headers.get("x-lyra-rows-read")) <= 2,
+      `w=${ad.headers.get("x-lyra-rows-written")} r=${ad.headers.get("x-lyra-rows-read")}`);
+    const ctxR = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: { "x-lyra-dev-user": "reviewer@example.org" } });
+    const V = await openEditor(ctxR, sid);
+    check("검토자 편집기: 플레이바는 보이고 단추는 꺼짐", await waitFor(() => V.evaluate(() => !document.getElementById("live-media").hidden && document.querySelector("#live-media .lm-play").disabled), 6000));
+    const before = (await vid(P1)).t;
+    await tapTrack(V, 0.9); await sleep(800);
+    check("검토자: 막대를 눌러도 발표 창은 그대로", Math.abs((await vid(P1)).t - before) > 0.3 && Math.abs((await vid(P1)).t - 9) > 0.5);
+    await ctxR.close();
+  }
+
+  // ---- 발표 출력 ----
+  const shape1 = await outputShape(P1);
+  check("발표 출력에 새 요소 없음(조작 전후 요소 목록 같음 · 커서 그대로)", shape0.outside === shape1.outside && shape0.cursor === shape1.cursor, shape0.outside === shape1.outside ? "" : `${shape0.outside}\n≠\n${shape1.outside}`);
+  const noUi = await P1.evaluate(() => !document.querySelector(".live-media, .lm-row, .lm-track, .playbar, #live-media") && !/\d:\d\d\.\d \//.test(document.body.innerText));
+  check("발표 화면에 플레이바·시간 글자 없음", noUi);
+
+  // ---- 휴대폰 390 · 아이패드 820(손가락) ----
+  for (const dev of [{ name: "phone-390", w: 390, h: 844 }, { name: "ipad-820", w: 820, h: 1180 }]) {
+    const ctx = await browser.newContext({ viewport: { width: dev.w, height: dev.h }, hasTouch: true, isMobile: dev.w < 500, extraHTTPHeaders: HEADERS });
+    const M = await openEditor(ctx, sid);
+    const vis = await waitFor(() => M.evaluate(() => !document.getElementById("live-media").hidden), 5000);
+    check(`${dev.name}: 플레이바가 보인다`, vis);
+    const sz = await M.evaluate(() => {
+      const b = document.querySelector("#live-media .lm-play").getBoundingClientRect(), t = document.querySelector("#live-media .lm-track").getBoundingClientRect();
+      const lm = document.getElementById("live-media").getBoundingClientRect();
+      return { bw: b.width, bh: b.height, th: t.height, tw: t.width, right: lm.right, vw: innerWidth };
+    });
+    check(`${dev.name}: 단추·막대 44px · 화면 안`, sz.bw >= 44 && sz.bh >= 44 && sz.th >= 44 && sz.tw > 150 && sz.right <= sz.vw + 0.5, JSON.stringify(sz));
+    await tapTrack(M, 0.7, { touch: true });
+    check(`${dev.name}: 탭으로 옮기기(7초)`, await waitFor(async () => { const v = await vid(P1); return v && Math.abs(v.t - 7) < 0.6; }, 4000), JSON.stringify(await vid(P1)));
+    await M.locator("#live-media .lm-play").first().tap();
+    check(`${dev.name}: 탭 ⏸`, await waitFor(async () => (await vid(P1))?.paused, 4000));
+    await M.locator("#live-media .lm-play").first().tap();
+    await waitFor(async () => !(await vid(P1))?.paused, 3000);
+    if (SHOTS) { await sleep(400); await M.screenshot({ path: join(SHOTS, `${dev.name}.png`) }); }
+    await ctx.close();
+  }
+
+  // ---- WebKit(있으면) — 사파리 엔진 편집기(아이패드)가 크로미움 발표 창을, WebKit 발표 창이 같은 문맥 편집기를 ----
+  let wk = null;
+  try { wk = await pw.webkit.launch(); browsers.push(wk); } catch (e) { console.log(`⏭ WebKit 없음 — ${String(e.message).split("\n")[0]}`); }
+  if (wk) {
+    const ctx = await wk.newContext({ viewport: { width: 820, height: 1180 }, hasTouch: true, extraHTTPHeaders: HEADERS });
+    const W = await openEditor(ctx, sid);
+    check("WebKit 편집기: 플레이바", await waitFor(() => W.evaluate(() => !document.getElementById("live-media").hidden), 6000));
+    await tapTrack(W, 0.3, { touch: true });
+    check("WebKit 편집기 → 크로미움 발표 창(3초)", await waitFor(async () => { const v = await vid(P1); return v && Math.abs(v.t - 3) < 0.6; }, 4000), JSON.stringify(await vid(P1)));
+    const WP = await ctx.newPage();
+    await WP.goto(`${BASE}/presenter/`);
+    await WP.waitForSelector("#deck video.el-video", { timeout: 15000 });
+    await sleep(800);
+    await tapTrack(W, 0.6, { touch: true });
+    check("WebKit 발표 창도 따라간다(6초)", await waitFor(async () => { const v = await vid(WP); return v && Math.abs(v.t - 6) < 0.8; }, 4000), JSON.stringify(await vid(WP)));
+    await ctx.close();
+  }
+
+  const fmt = (a) => (a.length ? `${Math.round(median(a))}ms (중앙값 · ${a.map((x) => Math.round(x)).join("/")})` : "–");
+  console.log(`\n⏱ 옮기기 지연(편집기 손 뗌 → 발표 창 seeking): 같은 PC ${fmt(lat.same)} · 다른 기기 ${fmt(lat.remote)}`);
+  check("같은 PC 지연 ≤ 150ms(중앙값)", median(lat.same) <= 150, fmt(lat.same));
+} catch (e) {
+  console.error(e);
+  check("시험이 끝까지 돌았다", false, e.message);
+} finally {
+  for (const b of browsers) await b.close().catch(() => {});
+  if (sid) await api("delete_service", { service_id: sid }).catch((e) => console.log(`(합성 예배를 지우지 못함: ${e.message.slice(0, 80)})`));
+  stopServer();
+  const bad = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - bad.length}/${results.length} 통과${bad.length ? ` — 실패: ${bad.map((r) => r.name).join(" · ")}` : ""}`);
+  process.exit(bad.length ? 1 : 0);
+}

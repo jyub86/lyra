@@ -474,3 +474,77 @@ register({
     return { ok: true, session: id, ended: true };
   },
 });
+
+// ---- 발표 중 재생 조작(재생 구간 2단계 · 2026-12-20) ----
+// 편집기(·휴대폰 리모컨)의 실시간 플레이바가 그 세션의 발표 화면 모두에 "여기로 옮겨 · 멈춰 · 틀어"를 보낸다.
+// 상태를 남기지 않는다(행 쓰기 0 — 세션 행 읽기 1). 발표 화면이 자기 <video>·<audio>에 바로 적용하고 위치를 알려 온다
+// (그 알림은 도구가 아니라 소켓 메시지 "media-state" — 런타임이 메모리로만 전한다: church.js · adapters/ws.js).
+// key = 발표 화면이 알려 준 대상("v:<장 id>:<n>" 영상 요소 · "bg:<주소>" 소리 켠 배경 영상 · "t:<트랙 id>" 사운드 트랙). 없으면 지금 재생 중인 첫 것.
+// t = 옮길 위치(초) — 발표 화면이 그 대상의 재생 구간(play_start·play_end) 안으로 맞춘다.
+export const MEDIA_OPS = ["seek", "pause", "play"];
+register({
+  name: "present_media",
+  title: "발표 중 영상·음원 위치 옮기기·멈춤·재생",
+  access: "change",
+  live: true,     // 발표 화면만 움직인다 — "changed" 없음, 읽기 전용 모드에서도 허용
+  remote: false,  // 발표 조작은 원격 MCP에 내놓지 않는다(오너 규칙 — present_goto와 같다)
+  description: "발표 중인 세션의 발표 화면 모두에서 지금 장의 영상(영상 요소·소리 켠 배경 영상) 또는 재생 중인 사운드 트랙을 " +
+    "옮기거나(seek, t = 초) 멈추거나(pause) 다시 튼다(play). 위치는 그 영상·트랙의 재생 구간(play_start~play_end) 안으로 맞춰진다. " +
+    "key는 발표 화면이 알린 대상(\"t:<트랙 id>\" · \"v:<장 id>:<번째>\" · \"bg:<주소>\") — 생략하면 지금 재생 중인 첫 대상. " +
+    "발표 상태는 바꾸지 않는다(넘기기·블랙아웃 그대로). session을 생략하면 기본 세션.",
+  input_schema: {
+    type: "object",
+    properties: {
+      op: { type: "string", enum: MEDIA_OPS },
+      t: { type: "number", minimum: 0, description: "seek일 때 옮길 위치(초)" },
+      key: { type: "string", description: "대상(발표 화면이 알린 key). 생략하면 지금 재생 중인 첫 대상" },
+      session: sessionProp,
+      nonce: nonceProp,
+    },
+    required: ["op"],
+  },
+  handler: ({ op, t, key, session, nonce }, ctx) => {
+    if (!MEDIA_OPS.includes(op)) throw fail("INVALID_INPUT", `op는 ${MEDIA_OPS.join("·")} 중 하나입니다`);
+    if (op === "seek" && !(Number.isFinite(t) && t >= 0)) throw fail("INVALID_INPUT", "seek에는 t(0 이상의 초)가 필요합니다");
+    if (key != null && (typeof key !== "string" || key.length > 300)) throw fail("INVALID_INPUT", "key가 올바르지 않습니다");
+    const id = sessionArg(session);
+    const st = loadSession(ctx, id);
+    if (!st) throw fail("NOT_FOUND", `그 발표 세션은 끝났습니다: ${id}`);
+    const cmd = { session: id, op, ...(op === "seek" ? { t: Math.round(t * 100) / 100 } : {}), key: key ?? null,
+      origin: ctx?.origin ?? null, nonce: Number.isInteger(nonce) ? nonce : null };
+    ctx.events?.publish("present-media", cmd);
+    return { ok: true, ...cmd, presenters: presentersOf(ctx, id) };
+  },
+});
+
+// 발표 화면 → 편집기 "media-state"(지금 재생 위치) 다듬기 — 런타임(church.js · ws.js)이 전하기 전에 모양을 고정한다.
+// 모르는 필드는 버리고 수는 유한한 값만. 잘못되면 null(전하지 않는다).
+const TAB_RE = /^[A-Za-z0-9-]{8,64}$/;
+const num = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+const short = (v, n) => (typeof v === "string" ? v.slice(0, n) : null);
+export function readMediaState(text) {
+  if (typeof text !== "string" || text.length > 4000 || !text.includes('"media-state"')) return null;
+  let m; try { m = JSON.parse(text); } catch { return null; }
+  if (m?.type !== "media-state" || !Array.isArray(m.items) || m.items.length > 8) return null;
+  const items = [];
+  for (const x of m.items) {
+    if (!x || typeof x.key !== "string" || x.key.length > 300) return null;
+    items.push({ key: x.key, kind: ["video", "bg", "track"].includes(x.kind) ? x.kind : "video", label: short(x.label, 60),
+      t: num(x.t), d: num(x.d), paused: !!x.paused, start: num(x.start), end: num(x.end) });
+  }
+  return { type: "media-state", tab: TAB_RE.test(m.tab || "") ? m.tab : null, seq: Number.isInteger(m.seq) ? m.seq : 0,
+    service_id: short(m.service_id, 64), index: Number.isInteger(m.index) ? m.index : null, items };
+}
+
+// 발표 화면 하나가 보내는 media-state의 상한(초당) — 발표 화면은 1초에 한 번 + 바뀔 때(최소 150ms 간격)만 보낸다. 넘치면 버린다.
+export const MEDIA_STATE_PER_SEC = 8;
+export function mediaStateLimiter() {
+  const seen = new WeakMap();   // 소켓 → [창 시작, 개수]
+  return (ws, nowMs = Date.now()) => {
+    const w = seen.get(ws);
+    if (!w || nowMs - w[0] >= 1000) { seen.set(ws, [nowMs, 1]); return true; }
+    if (w[1] >= MEDIA_STATE_PER_SEC) return false;
+    w[1]++;
+    return true;
+  };
+}

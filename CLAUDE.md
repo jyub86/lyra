@@ -28,6 +28,25 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.46 (클라우드 PWA — 앱으로 설치: PC 크롬·엣지 · 아이폰 · 아이패드)** — 구현 기준(현행). 2026-12-20 오너 요청 "pwa도 지원하도록 해줘"
+> - **클라우드 빌드만**: `cloud/scripts/build-assets.js`가 `cloud/pwa/`(매니페스트 · 아이콘 · sw.js)를 public/에 두고, **편집기 HTML(/editor/ · /)에만** 머리 태그를 넣는다 —
+>   `<link rel="manifest" crossorigin="use-credentials">`(Access 뒤라 쿠키 없이 받으면 302) · theme-color · apple-mobile-web-app-*(상태 막대 black-translucent) · apple-touch-icon · viewport-fit=cover.
+>   **발표 화면·보기 링크·설치판(client/ 그대로) HTML은 바뀌지 않는다**(시험이 바이트 비교). 매니페스트 = 이름 Lyra · standalone · 범위 `/` · 시작 `/editor/` · 아이콘 = 기존 리라 그림(어두운 판 · maskable · 180).
+> - **sw.js(범위 `/`)**: 껍데기(/editor · /presenter · /shared · /themes · /fonts · /pwa · /)만 **네트워크 먼저 → 끊겼을 때만 사본**. `/api /ws /mcp /uploads /_migrate /v /cdn-cgi /vendor`는 가로채지 않는다
+>   (크롬 정적 경로 규칙 `addRoutes`로 서비스 워커를 깨우지도 않는다) · GET이 아니거나 Range(영상)면 그대로. 캐시 = 200 · 같은 출처 · `redirected` 아님 · no-store 아님 · 페이지는 HTML, 파일은 HTML 아님
+>   → **Access 로그인 화면·302는 들어가지 않는다**(페이지 이동이 Access로 돌려지면 opaqueredirect 그대로 → 로그인 화면). **skipWaiting·clients.claim 없음** — 새 버전은 기다렸다가 앱을 다 닫고 다시 열 때.
+>   빌드 번호 = public/ 해시(`lyra-shell-<번호>`, 활성화 때 예전 것만 지움) · `_headers` = sw.js·매니페스트 no-cache. 정적 자산이라 Worker CPU 0.
+>   오프라인 발표 준비(3단계)를 만들 때는 **이 서비스 워커를 늘린다**(둘을 두면 범위 `/`를 두고 다툰다).
+> - **편집기**(`client/shared/pwa.js` — 발표 화면·보기 링크는 싣지 않는다): `applyCloudUi`가 `initPwa` → 등록(`updateViaCache:"none"`, 열어 둔 편집기는 한 시간에 한 번 `update()`) ·
+>   **계정 메뉴 "앱으로 설치"**(`#install-app`, 이미 앱이면 숨김). `beforeinstallprompt`는 preventDefault(저절로 뜨는 설치 권유 없음) → 메뉴를 누를 때만 `prompt()`
+>   (같은 브라우저 발표 창이 있으면 먼저 앱 안 확인 — 설치 창이 전체 화면을 풀 수 있다) · 그 밖(아이폰·아이패드·맥 사파리·파이어폭스)은 앱 안 안내창(`installSteps`). 새 버전 = 편집기 토스트 한 번(발표 창엔 없음).
+> - **안전 영역**(editor.css — env()는 브라우저 탭·설치판에서 0): body 위·옆 · `.layout`/`.tiles-view` 아래 · 아이패드 서랍 오른쪽·아래 · 휴대폰 속성 화면 위 · 충돌 안내 위.
+> - 스테이징(합성, 2026-12-20): Access 뒤 매니페스트·아이콘·sw.js 200(쿠키/토큰) · 크롬 설치 조건 오류 0 · 서비스 워커 활성·편집기·발표 화면을 맡음 · 로그인을 빼고 새로 고치면 Access 로그인 화면(캐시된 편집기 아님) → 다시 로그인하면 앱 · 캐시에 Access·HTML 찌꺼기 없음.
+>   시험 도구 주의: 서비스 워커 스크립트는 브라우저가 직접 받아 CDP `Network.setExtraHTTPHeaders`(페이지)가 안 실린다 → 브라우저 대상 `Fetch.enable`로 토큰을 싣는다(사람은 Access 쿠키라 해당 없음).
+> - 시험: `cloud/test/pwa.test.js` 15(서비스 워커 규칙 · 설치 안내 · 빌드 산출물 · 소스 가드), **`cloud/test/e2e-pwa.js` 44개**(스스로 wrangler dev 8801 · CDP 9351 — 설치 조건 · 캐시 = 껍데기만 · 메뉴 · 발표 화면 흔적 없음 ·
+>   끊긴 채 넘기기·새로 고침 · 새 버전 토스트(편집기만)·기다림 · 보기 링크 · standalone 흉내 + CDP 안전 영역 47/34px 데스크톱·아이패드 820·휴대폰 390).
+>   **못 본 것**: 진짜 아이폰·아이패드 홈 화면 앱(사파리와 로그인 저장소가 따로 — 처음 한 번 이메일 코드), 설치한 앱에서 ▶ 발표 새 창이 어디서 열리는지(크롬 앱 창 · iOS).
+
 > ⚠️ **v4.45 (바꾼 기록 · 되돌리기 — 클라우드 편집기 오른쪽 패널 [속성 | 사운드 | 기록])** — 구현 기준(현행). 2026-12-18 오너 결정(C안: 예배마다 기록 목록 + 되돌리기)
 > - **편집자·관리자만**: 탭(`#ptab-history`)은 `applyCloudUi`가 whoami 역할로 보인다(검토자 · 방송실 PC 토큰 · 자동화 봇엔 없음). 도구 5개 `cloud/src/history.tools.js` = 모두 **`min_role: "editor"` + `remote: false`**
 >   (`list_edit_log` · `get_slide_versions` · `restore_slide_version` · `undelete_slides` · `restore_snapshot_as_service`) → 원격 MCP 목록 수 그대로. 기록 읽기는 "changed"를 내지 않는다. **설치판에는 없다**(클라우드 DO만).

@@ -1,7 +1,7 @@
 // Lyra 서비스 워커(클라우드 · PWA) — cloud/scripts/build-assets.js가 public/sw.js로 복사하며 빌드 번호를 넣는다.
 //
 // 하는 일은 하나: **앱 껍데기(정적 파일)만** 네트워크 먼저 → 연결이 끊겼을 때만 마지막으로 받은 사본.
-//   ⚠ 문제가 생겨 서비스 워커를 끄려면 cloud/pwa/sw-killswitch.js(저장소에만 — 서빙하지 않는다)를 이 자리에 낸다 — docs/cloud-cutover.md 6-3절.
+//   ⚠ 문제가 생겨 서비스 워커를 끄려면 cloud/pwa/sw-killswitch.js(저장소에만 — 서빙하지 않는다)를 이 자리에 낸다 — docs/cloud-cutover.md 6-2절.
 //   · 데이터(/api · /ws · /mcp · /uploads · /_migrate)와 공개 보기 링크(/v/) · Access(/cdn-cgi/)는 손대지 않는다 —
 //     가로채지 않고(가능한 브라우저는 서비스 워커를 거치지도 않는다 — 정적 경로 규칙) 캐시에도 넣지 않는다.
 //   · 로그인(Access) 화면 · 돌려보내기(302) · 오류 응답은 캐시에 넣지 않는다 — 200 · 같은 출처 · 돌려지지 않은 응답만.

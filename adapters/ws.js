@@ -13,8 +13,8 @@ const TOPIC = "present";
 const LIST_ACTIONS = new Set(["start", "end", "rename"]);
 const clients = new Set();
 const darkTimers = new Map();   // 세션 → 발표 화면 새로고침(잠깐 끊김)에 깜박이지 않도록 유예 타이머
-const lastRun = new Map();
-const mediaLimit = mediaStateLimiter();   // 발표 화면 하나가 보내는 재생 위치 알림 상한(초당)      // 세션 → 마지막으로 알린 회차(예배가 바뀌면 세션 목록도 돌린다)
+const lastRun = new Map();      // 세션 → 마지막으로 알린 회차(예배가 바뀌면 세션 목록도 돌린다)
+const mediaLimit = mediaStateLimiter();   // 발표 화면 하나가 보내는 재생 위치 알림 상한(초당)
 
 const sessionOf = (ws) => (ws.data?.role === "presenter" ? ws.data.session : ws.data?.follow) || DEFAULT_SESSION;
 const isPresenter = (ws) => ws.data?.role === "presenter";

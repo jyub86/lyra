@@ -425,7 +425,7 @@ export class Church extends DurableObject {
   }
 
   // 발표 화면 → 지금 재생 위치(media-state) → 그 세션을 따라가는 편집기·리모컨에만 전한다. 저장하지 않는다(행 읽기·쓰기 0).
-  // 발표 화면은 재생 중인 것이 있을 때만 1초에 한 번 + 바뀔 때 보낸다. 넘치면 버린다(mediaLimit).
+  // 발표 화면은 실제로 재생 중일 때만 1초에 한 번, 멈춤·끝남·블랙아웃이면 바뀔 때 + 4.5초에 한 번 보낸다. 넘치면 버린다(mediaLimit).
   relayMediaState(ws, att, text) {
     const m = readMediaState(text);
     if (!m || !this.mediaLimit(ws)) return;

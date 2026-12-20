@@ -223,6 +223,7 @@ function liftLiveBg(stage, key) {
 function makeStage(slide, onLiveBg) {
   const el = document.createElement("div");
   el.className = "slide-layers" + (onLiveBg ? " on-live-bg" : "");
+  el.dataset.slideId = slide.id ?? "";   // 재생 조작(mediaTargets)이 이 스테이지가 어느 장인지 안다 — 넘기는 사이 옛 장의 영상을 새 장 이름으로 부르지 않게
   // 배경이 이미 바닥에서 재생 중이면 스테이지는 투명하게 그린다(아래 영상이 비쳐 보이도록).
   const s = onLiveBg ? { ...slide, background: TRANSPARENT_BG } : slide;
   renderSlideWithLayers(el, s, state.theme, { live: true });   // 발표: 영상 요소 소리 재생
@@ -283,6 +284,7 @@ async function renderNow() {
     clearBetween(state.bgLayer, null);
     deck.appendChild(stage);
     state.stage = stage;
+    reportMediaSoon(0);   // 이제 새 장의 영상이 맨 위 — 편집기 플레이바에 곧바로
     setBackdrop(slide);
     prepareSoon();
     return;
@@ -292,6 +294,7 @@ async function renderNow() {
   const pending = !bgSettled(stage);
   deck.appendChild(stage);
   state.stage = stage;
+  reportMediaSoon(0);
   setBackdrop(slide);
   if (!pending) { clearBelow(stage, false); if (key) hoistLiveBg(stage, key); prepareSoon(); return; }
   hideTextBelow(stage, 0);
@@ -417,6 +420,7 @@ async function transitionTo(newIndex) {
   if (reuse !== canReuseLive(key)) { releaseMedia(incoming); renderNow(); return; }
   const outgoing = state.stage;                     // 기다린 뒤에 잡는다 — 연타 중이면 직전 전환의 결과가 나간다
   state.stage = incoming;
+  reportMediaSoon(0);
   const pending = !reuse && !bgSettled(incoming);
   if (pending) transition = "fade";
   let lifted = false;
@@ -655,22 +659,27 @@ function syncTracks() {
     p.audio.remove();
     players.delete(id);
   }
-  reportMediaSoon(200);   // 장이 바뀌었다 — 새 장의 영상·트랙을 편집기 플레이바에 알린다(그려진 뒤)
+  reportMediaSoon(0);   // 장이 바뀌었다 — 트랙부터 알린다(새 장의 영상은 스테이지를 바꾼 뒤 renderNow·transitionTo가 다시 알린다)
 }
 
 // ---- 발표 중 재생 조작 · 재생 위치 알리기 (재생 구간 2단계 · 2026-12-20) ----
 // 편집기(·휴대폰 리모컨)의 실시간 플레이바 → present_media(서버 → 소켓 "media-cmd") 또는 같은 브라우저면 BroadcastChannel "media"로
 // 지금 장의 영상·소리 켠 배경 영상·재생 중인 사운드 트랙을 옮기고(seek)·멈추고·튼다. 위치는 그 대상의 재생 구간 안으로 맞춘다.
-// 이 창은 지금 재생 위치를 알린다(media-state — 재생할 것이 있을 때만 1초에 한 번 + 바뀔 때, 같은 브라우저엔 BroadcastChannel로도).
+// 이 창은 지금 재생 위치를 알린다(media-state — 실제로 재생 중일 때만 1초에 한 번, 멈춤·끝남·블랙아웃이면 바뀔 때 + 4.5초에 한 번,
+// 대상이 없어지면 빈 목록 한 번. 같은 브라우저엔 BroadcastChannel로도).
 // ★ 출력(크로마키)에는 아무것도 그리지 않는다 — 요소를 만들지 않고 이미 있는 <video>·<audio>만 만진다.
 let presWs = null;      // connectWs가 채운다
 let presBc = null;      // "lyra-present"(아래에서 연다)
-const mediaCmdSeen = [];   // 최근 명령 "origin:nonce" — 같은 명령이 BroadcastChannel과 서버로 두 번 와도 한 번만
+// 편집기 탭(origin)마다 적용한 가장 큰 nonce — 같은 명령이 BroadcastChannel과 서버로 두 번 와도, 늦게 온 예전 명령(소켓이 늦어
+// 같은 nonce로 HTTP를 다시 보낸 뒤 그 사이 새 명령이 먼저 적용된 경우)도 버린다. nonce는 편집기 페이지에서 늘기만 한다.
+const mediaNonce = new Map();
 function mediaTargets() {
   const out = [];
   const slides = flatSlides();
   const slide = slides[state.index];
-  if (slide && state.stage?.isConnected) {
+  // 영상은 맨 위 스테이지가 지금 장일 때만 — 넘기는 사이(그림 디코드·영상 첫 장면을 기다리는 0.x초)엔 아직 옛 장의 스테이지다.
+  // 그때 옛 영상을 새 장 이름(v:<새 장>)으로 알리거나 seek하면 나가는(페이드 중인) 장의 영상이 출력에서 튄다.
+  if (slide && state.stage?.isConnected && state.stage.dataset.slideId === slide.id) {
     [...state.stage.querySelectorAll("video.el-video")].forEach((v, i) =>
       out.push({ key: `v:${slide.id}:${i}`, kind: "video", label: i ? `영상 ${i + 1}` : "영상", el: v }));
     const bgs = [...state.stage.querySelectorAll("video.bg-video"), ...(state.bgLayer?.isConnected ? state.bgLayer.querySelectorAll("video.bg-video") : [])];
@@ -694,9 +703,9 @@ function mediaItem(x) {
 function onMediaCmd(m) {
   if ((m.session || DEFAULT_SESSION) !== SESSION || session.ended) return;
   if (typeof m.origin === "string" && Number.isInteger(m.nonce)) {
-    const k = `${m.origin}:${m.nonce}`;
-    if (mediaCmdSeen.includes(k)) return;
-    mediaCmdSeen.push(k); if (mediaCmdSeen.length > 32) mediaCmdSeen.shift();
+    if (m.nonce <= (mediaNonce.get(m.origin) ?? -1)) return;
+    mediaNonce.delete(m.origin); mediaNonce.set(m.origin, m.nonce);
+    if (mediaNonce.size > 32) mediaNonce.delete(mediaNonce.keys().next().value);   // 오래 안 쓴 탭부터
   }
   const list = mediaTargets();
   const tg = m.key ? list.find((x) => x.key === m.key) : (list.find((x) => !x.el.paused) || list[0]);
@@ -708,7 +717,9 @@ function onMediaCmd(m) {
     const t = Math.max(lo, Math.min(Number(m.t), hi - 0.05));
     if (!Number.isFinite(t)) return;
     try { v.currentTime = t; } catch {}
-    if (tg.p) tg.p.finished = false;
+    // 멈춰 있던 트랙(⏸ · 구간을 다 틀어 조용해진 것)을 옮겨 두기만 했으면 ▶을 누를 때까지 그 자리에 멈춰 둔다 —
+    // 안 그러면 다음 장에서 syncTracks가 "멈춘 트랙"으로 보고 구간 처음부터 저절로 튼다(예배 중 예상 못 한 소리).
+    if (tg.p) { tg.p.finished = false; if (v.paused) tg.p.userPaused = true; }
   } else if (m.op === "pause") {
     if (tg.p) tg.p.userPaused = true;
     v.pause();
@@ -721,9 +732,13 @@ function onMediaCmd(m) {
 }
 let mediaSeq = 0, mediaTimer = null, mediaLastAt = 0, mediaLastEmpty = true;
 const mediaHooked = new WeakSet();
+let mediaDue = 0;
 function reportMediaSoon(delay = 0) {
-  if (mediaTimer) return;
-  mediaTimer = setTimeout(reportMedia, Math.max(delay, 150 - (Date.now() - mediaLastAt)));
+  const due = Date.now() + Math.max(delay, 150 - (Date.now() - mediaLastAt));
+  if (mediaTimer && mediaDue <= due) return;   // 이미 그보다 일찍 알릴 참
+  clearTimeout(mediaTimer);
+  mediaDue = due;
+  mediaTimer = setTimeout(reportMedia, due - Date.now());
 }
 function reportMedia() {
   mediaTimer = null;
@@ -741,7 +756,15 @@ function reportMedia() {
   try { presBc?.postMessage(msg); } catch {}
   if (presWs?.readyState === 1) { try { presWs.send(JSON.stringify(msg)); } catch {} }
 }
-setInterval(() => { if (!mediaLastEmpty || mediaTargets().length) reportMediaSoon(0); }, 1000);
+// 1초에 한 번은 실제로 재생 중일 때만(편집기가 알림 사이를 이어 그린다). 멈춤·끝남·블랙아웃은 바뀔 때(이벤트) + 4.5초 심장 박동 —
+// 방송실 PC 발표 창을 영상 장에 멈춰 둔 채 켜 둬도 소켓 메시지(무료 플랜 DO 요청)가 쌓이지 않게. 편집기는 10초 소식이 없으면 바를 내린다.
+const MEDIA_BEAT_MS = 4500;
+setInterval(() => {
+  const list = mediaTargets();
+  if (!list.length) { if (!mediaLastEmpty) reportMediaSoon(0); return; }
+  const playing = !state.blackout && list.some((x) => !x.el.paused);
+  if (playing || Date.now() - mediaLastAt >= MEDIA_BEAT_MS) reportMediaSoon(0);
+}, 1000);
 
 // ---- WebSocket follow ----
 // content edits arrive rapidly (element drags commit on mouseup); coalesce them

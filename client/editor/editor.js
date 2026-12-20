@@ -3500,18 +3500,26 @@ function onMediaState(m) {
 async function sendMediaCmd(op, key, t) {
   const nonce = ++presentNonce;
   const args = { session: present.session, op, key, ...(op === "seek" ? { t } : {}), nonce };
-  if (presentBc && canDriveKnown()) { try { presentBc.postMessage({ type: "media", ...args, origin: CLIENT_ID }); } catch {} }
+  let posted = false;
+  if (presentBc && canDriveKnown()) { try { presentBc.postMessage({ type: "media", ...args, origin: CLIENT_ID }); posted = true; } catch {} }
   try { await sendPresent("present_media", args); }
   catch (e) {
-    if (login.deadline != null && isAuthLost(e, login.deadline)) { loginAdvanceFailed(); return; }
+    // 같은 브라우저 발표 창은 이미 옮겼다(재생 위치는 서버 상태가 아니라 되돌릴 기준이 없다) → 다른 기기와 갈렸다고 알린다
+    const split = posted ? "이 컴퓨터의 발표 창만 바뀌었습니다 — 다른 기기의 발표 화면은 그대로입니다." : "";
+    if (login.deadline != null && isAuthLost(e, login.deadline)) {
+      loginAdvanceFailed();
+      if (split) ui.toast(`${split} 위쪽 띠의 [다시 로그인]을 누르세요.`, { kind: "error" });
+      return;
+    }
     if (e.code === "NOT_FOUND") { sessionGone(present.session); return; }
-    ui.toast(`발표 화면에 보내지 못했습니다 — ${e.message}`, { kind: "error" });
+    ui.toast(split ? `${split} (${e.message})` : `발표 화면에 보내지 못했습니다 — ${e.message}`, { kind: "error" });
   }
 }
 function initLiveMedia() {
   const root = $("live-media");
   if (!root || liveMedia) return;
-  liveMedia = createLiveMedia({ root, send: sendMediaCmd, canDrive: () => canDrive(), onLayout: syncTopbarHeight });
+  liveMedia = createLiveMedia({ root, send: sendMediaCmd, canDrive: () => canDrive(), onLayout: syncTopbarHeight,
+    presentIndex: () => (present.live ? present.index : null) });
   liveMedia.setLive(present.live);
 }
 const WS_CALL_MS = 1500;

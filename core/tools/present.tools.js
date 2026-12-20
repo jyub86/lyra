@@ -536,7 +536,7 @@ export function readMediaState(text) {
     service_id: short(m.service_id, 64), index: Number.isInteger(m.index) ? m.index : null, items };
 }
 
-// 발표 화면 하나가 보내는 media-state의 상한(초당) — 발표 화면은 1초에 한 번 + 바뀔 때(최소 150ms 간격)만 보낸다. 넘치면 버린다.
+// 발표 화면 하나가 보내는 media-state의 상한(초당) — 발표 화면은 재생 중 1초에 한 번(멈춤이면 4.5초) + 바뀔 때(최소 150ms 간격)만 보낸다. 넘치면 버린다.
 export const MEDIA_STATE_PER_SEC = 8;
 export function mediaStateLimiter() {
   const seen = new WeakMap();   // 소켓 → [창 시작, 개수]

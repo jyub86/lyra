@@ -34,6 +34,7 @@ const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length 
 
 const media = {
   v: ff(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v.mp4")),
+  v2: ff(["-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v2.mp4")),
   a: ff(["-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:a", "libmp3lame", "-b:a", "64k"], join(work, "a.mp3")),
 };
 
@@ -126,7 +127,7 @@ const browsers = [];
 try {
   await startServer();
   const up = async (path, name) => (await api("upload_media", { filename: name, data_base64: readFileSync(path).toString("base64") })).url;
-  const vurl = await up(media.v, "lm-v.mp4"), aurl = await up(media.a, "lm-a.mp3");
+  const vurl = await up(media.v, "lm-v.mp4"), aurl = await up(media.a, "lm-a.mp3"), v2url = await up(media.v2, "lm-v2.mp4");
   const svc = await api("create_service", { title: "실시간 플레이바 시험(합성)", date: "2026-12-20", worship_part: "1부" });
   sid = svc.service_id || svc.id;
   const ids = [];
@@ -135,6 +136,8 @@ try {
   await add([TXT("트랙 첫 장")]);   // 1
   await add([TXT("트랙 둘째 장")]);   // 2
   await add([TXT("재생할 것 없음")]);   // 3
+  await add([VID(vurl), TXT("넘기기 경합 — 나가는 장(10초 영상)")]);   // 4
+  await add([VID(v2url), TXT("넘기기 경합 — 들어오는 장(6초 영상 · 늦게 받음)")]);   // 5
   await api("set_service_transition", { service_id: sid, transition: "none" });
   const tr = await api("add_track", { service_id: sid, url: aurl, name: "합성 사인파", start_slide_id: ids[1], end_slide_id: ids[2], loop: false, play_start: 3, play_end: 15 });
   const TKEY = `t:${tr.track_id}`;
@@ -210,6 +213,16 @@ try {
   check("키보드 Home → 구간 시작", await waitFor(async () => { const v = await vid(P1); return v && v.t < 2.8 && v.t >= 1.95; }, 3000), `${kb0} → ${JSON.stringify(await vid(P1))}`);
   const focusKept = await E.evaluate(() => document.activeElement?.classList.contains("lm-track"));
   check("키보드로 옮겨도 포커스가 플레이바에 남는다(편집기 장 이동으로 새지 않음)", focusKept);
+  // 길게 누르기(자동 반복) — 누르는 동안은 손잡이만, 떼면 한 번(리뷰 ④ — 예전엔 키마다 seek가 가 출력 영상이 덜컥거렸다)
+  await armSeekLog(P1);
+  for (let i = 0; i < 8; i++) { await E.keyboard.down("ArrowRight"); await sleep(30); }
+  await sleep(120);
+  const heldSeeks = (await seeks(P1)).filter((x) => x.t > 7).length;
+  await E.keyboard.up("ArrowRight");
+  const sentOnce = await waitFor(async () => (await seeks(P1)).filter((x) => x.t > 7).length >= 1, 2000);
+  await sleep(300);
+  const after = (await seeks(P1)).filter((x) => x.t > 7).length;
+  check("키보드 →를 길게 눌러도 누르는 동안은 안 보내고 뗄 때 한 번(끝 쪽으로)", heldSeeks === 0 && sentOnce && after === 1, `누르는 중 ${heldSeeks} · 뗀 뒤 ${after}`);
 
   // ---- 트랙 ----
   await goto(1);
@@ -234,6 +247,15 @@ try {
   await sleep(1000);   // 구간 밖으로 나가면 트랙은 0.4초에 걸쳐 줄이고 멈춘다(예전 그대로) — 그 뒤에 돌아온다
   await goto(1); await sleep(800);
   check("구간을 나갔다 오면 트랙은 예전처럼 다시 시작(멈춤이 풀림)", await waitFor(async () => { const a = await aud(P1); return a && !a.paused && a.t < 5; }, 3000), JSON.stringify(await aud(P1)));
+  // 구간 끝까지 다 튼 트랙을 옮겨만 두면 ▶까지 그 자리에 멈춰 있다(리뷰 ③ — 예전엔 다음 장에서 구간 처음부터 저절로 소리가 났다)
+  await api("present_media", { op: "seek", key: TKEY, t: 14.4 });
+  check("트랙: 구간 끝(15초)까지 틀면 멈춘다", await waitFor(async () => { const a = await aud(P1); return a && a.paused && a.t > 14.8; }, 4000), JSON.stringify(await aud(P1)));
+  await api("present_media", { op: "seek", key: TKEY, t: 8 });
+  await sleep(400);
+  await goto(2); await sleep(1200);
+  { const a = await aud(P1); check("트랙: 다 튼 뒤 옮겨만 두면 다음 장에서도 그 자리(8초)에 멈춘 채", a && a.paused && Math.abs(a.t - 8) < 0.3, JSON.stringify(a)); }
+  await api("present_media", { op: "play", key: TKEY });
+  check("트랙: ▶ → 옮긴 자리부터", await waitFor(async () => { const a = await aud(P1); return a && !a.paused && a.t >= 8 && a.t < 10; }, 3000), JSON.stringify(await aud(P1)));
 
   // ---- 다른 기기(다른 브라우저 문맥 — BroadcastChannel이 닿지 않는다) ----
   await goto(0); await sleep(900);
@@ -255,6 +277,65 @@ try {
   check("같은 브라우저 편집기도 남(다른 기기)의 멈춤을 본다", await waitFor(() => E.evaluate(() => document.querySelector("#live-media .lm-play").textContent === "▶"), 4000));
   await R.locator("#live-media .lm-play").first().click();
   await waitFor(async () => !(await vid(P1))?.paused, 3000);
+
+  // ---- 위치 알림 빈도(리뷰 ②) — 1초에 한 번은 재생 중일 때만, 멈추면 4.5초 심장 박동 ----
+  {
+    await E.evaluate(() => { window.__ms = []; window.__msbc = new BroadcastChannel("lyra-present"); window.__msbc.onmessage = (e) => { if (e.data?.type === "media-state") window.__ms.push(e.data.tab); }; });
+    const perTab = async () => { const a = await E.evaluate(() => window.__ms); const m = {}; for (const t of a) m[t] = (m[t] || 0) + 1; return Math.max(0, ...Object.values(m)); };
+    await sleep(3200);
+    const playingN = await perTab();
+    await api("present_media", { op: "pause" }); await sleep(800);
+    await E.evaluate(() => { window.__ms = []; });
+    await sleep(6000);
+    const pausedN = await perTab();
+    check("알림: 재생 중엔 1초에 한 번(3.2초에 ≥ 2)", playingN >= 2, String(playingN));
+    check("알림: 멈추면 심장 박동만(6초에 1~2)", pausedN >= 1 && pausedN <= 2, String(pausedN));
+    check("멈춘 채 7초가 지나도 편집기 플레이바는 남는다", await E.evaluate(() => !document.getElementById("live-media").hidden));
+    await E.evaluate(() => window.__msbc.close());
+    await api("present_media", { op: "play" });
+    await waitFor(async () => !(await vid(P1))?.paused, 3000);
+  }
+
+  // ---- 같은 브라우저 직통은 됐는데 서버가 실패(리뷰 ⑤) — 설치판(HTTP 길)에서만: 클라우드 편집기는 소켓으로 보낸다 ----
+  if (!CLOUD && !argv.base) {
+    await E.route("**/api/tools/present_media", (r) => r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "시험용 실패", code: "INTERNAL" }) }));
+    await tapTrack(E, 0.3);
+    check("서버 실패: 같은 PC 발표 창은 이미 옮겨졌다(직통)", await waitFor(async () => { const v = await vid(P1); return v && Math.abs(v.t - 3) < 0.6; }, 3000), JSON.stringify(await vid(P1)));
+    const toast = await waitFor(() => E.evaluate(() => /다른 기기의 발표 화면은 그대로/.test(document.getElementById("toast")?.textContent || "")), 3000);
+    check("서버 실패: 편집기에 '다른 기기의 발표 화면은 그대로' 알림(앱 안 토스트)", toast, await E.evaluate(() => document.getElementById("toast")?.textContent || ""));
+    await E.unroute("**/api/tools/present_media");
+  }
+
+  // ---- 넘기는 순간의 경합(리뷰 ①) — 들어오는 장의 영상을 늦게 받는 동안 seek가 와도 나가는 장의 영상은 그대로 ----
+  {
+    await api("set_service_transition", { service_id: sid, transition: "fade" });
+    await goto(4);
+    await waitFor(async () => { const v = await vid(P1); return v && !v.paused && v.t > 0.3; }, 5000);
+    await sleep(600);
+    const v2path = new URL(v2url, BASE).pathname;
+    await P1.route(`**${v2path}*`, async (r) => { await sleep(1200); await r.continue().catch(() => {}); });
+    await P1.evaluate(() => { window.__sk = []; document.addEventListener("seeking", (e) => window.__sk.push({ src: e.target.currentSrc || e.target.src || "", t: e.target.currentTime }), true); });
+    await E.evaluate(() => { window.__bar = []; window.__barOn = 1; const f = () => { for (const r of document.querySelectorAll("#live-media .lm-row")) window.__bar.push(`${r.dataset.key}|${r.querySelector(".lm-time").textContent}`); if (window.__barOn) requestAnimationFrame(f); }; f(); });
+    await goto(5);
+    await sleep(250);
+    await api("present_media", { op: "seek", key: `v:${ids[5]}:0`, t: 4.5 });   // 틈 안에서 — 새 장 이름으로
+    await api("present_media", { op: "seek", t: 7.5 });                         // key 없이 — 지금 재생 중인 첫 대상
+    await waitFor(() => E.evaluate((k) => window.__bar.some((x) => x.startsWith(k) && x.endsWith("/ 0:06.0")), `v:${ids[5]}:0|`), 6000);
+    await sleep(300);
+    await E.evaluate(() => { window.__barOn = 0; });
+    const sk = await P1.evaluate(() => window.__sk);
+    const oldSeeks = sk.filter((x) => x.src.includes("/uploads/") && !x.src.includes(v2path));   // 잠들기 방지 영상(nosleep.mp4) 반복은 빼고
+    check("경합: 넘기는 사이의 seek가 나가는 장의 영상을 옮기지 않는다", oldSeeks.length === 0, JSON.stringify(oldSeeks));
+    const bar = await E.evaluate(() => window.__bar);
+    const wrong = bar.filter((x) => x.startsWith(`v:${ids[5]}:`) && x.endsWith("/ 0:10.0"));
+    check("경합: 편집기 바가 새 장 이름 아래 옛 영상 길이(10초)를 그리지 않는다", wrong.length === 0, wrong.slice(0, 3).join(" · "));
+    check("경합: 새 장 영상이 뜨면 그 길이(6초)로 그린다", bar.some((x) => x.startsWith(`v:${ids[5]}:0|`) && x.endsWith("/ 0:06.0")));
+    await P1.unroute(`**${v2path}*`);
+    await api("set_service_transition", { service_id: sid, transition: "none" });
+    await goto(0);
+    await waitFor(async () => { const v = await vid(P1); return v && !v.paused; }, 5000);
+    await sleep(800);
+  }
 
   // ---- 클라우드: 검토자는 볼 수만 · 행 쓰기 0 ----
   if (CLOUD) {

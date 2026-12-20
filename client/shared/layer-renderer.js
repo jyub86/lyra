@@ -3,6 +3,8 @@
 // editor preview, tiles, and presenter render identically. Content elements draw
 // their fetched `content` snapshot at the element's font size/color/align.
 
+import { applyPlayRange } from "./media-range.js";   // 상대 경로 — 공개 보기(/v/_/)에도 같은 사본이 있다
+
 export function applyTheme(root, theme) {
   const c = (theme && theme.colors) || {};
   const f = (theme && theme.font) || {};
@@ -242,6 +244,7 @@ export function renderElements(root, elements, opts = {}) {
       n.muted = opts.live ? !!e.muted : true;   // 편집 미리보기·썸네일은 항상 음소거
       if (e.controls) n.controls = true;
       if (e.playback_rate) n.playbackRate = e.playback_rate;
+      applyPlayRange(n, e, { loop: e.loop !== false });   // 파일 안 재생 구간(play_start · play_end) — 없으면 예전 그대로
       n.play?.().catch(() => {});
     } else if (e.type === "shape") {
       n = el("div", "el el-shape el-" + (e.shape || "rect"));

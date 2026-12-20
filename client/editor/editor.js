@@ -16,6 +16,7 @@ import { ui, isDialogOpen } from "/shared/dialog.js";
 import { peerLabel, groupByPerson, personTitle, peopleBySlide } from "/shared/presence-view.js";
 // 어디서 소리가 나나(사운드 트랙 구간 · 소리 켠 영상) — 사운드 탭과 썸네일 스피커 표시가 같이 쓴다(시험 tests/sound-usage.test.js)
 import { trackWindow, slideSoundMap, soundVideos, rangeText, soundTitle } from "/shared/sound-usage.js";
+import { createPlayBar } from "./playbar.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -601,6 +602,31 @@ function buildThumb(s, sound) {
   // 소리가 나는 장(사운드 트랙 구간 · 소리 켠 영상) — 썸네일 오른쪽 위 작은 스피커. 편집기에만(발표·보기 링크엔 없다).
   if (sound) t.appendChild(speakerMark("sound-thumb", sound));
   return t;
+}
+// 플레이바(재생 구간)가 쓰는 미리보기 media — 패널을 다시 그려도 같은 요소를 다시 붙인다(미리듣기가 끊기지 않게).
+const pbMedia = new Map();   // "audio:<트랙 id>" | "video:<url>" → <audio>/<video>
+function pbMediaFor(kind, key, url) {
+  const k = `${kind}:${key}`;
+  let m = pbMedia.get(k);
+  if (m && m._pbUrl !== url) { m.pause(); pbMedia.delete(k); m = null; }
+  if (!m) {
+    m = kind === "video" ? document.createElement("video") : new Audio();
+    m.preload = "metadata"; m.playsInline = true; m._pbUrl = url;
+    if (kind === "video") m.className = "pb-video";
+    m.src = url;
+    pbMedia.set(k, m);
+  }
+  return m;
+}
+// 다른 미리보기를 멈추고 이것을 "지금 미리듣기"로(사운드 탭 떠나기·예배 바꾸기에서 stopTrackPreview가 멈춘다)
+function pbStartPreview(m, trackId) {
+  for (const x of pbMedia.values()) if (x !== m) x.pause();
+  if (previewAudio && previewAudio !== m) previewAudio.pause();
+  previewAudio = m;
+  if (trackId) m.dataset.trackId = trackId; else delete m.dataset.trackId;
+}
+function setPlayRangeFields(o, v) {
+  for (const k of ["play_start", "play_end"]) { if (v[k] == null) delete o[k]; else o[k] = v[k]; }
 }
 let previewAudio = null;   // 사운드 탭의 미리듣기(위에 둔다 — render·setPane이 시작할 때 이미 stopTrackPreview를 부를 수 있다)
 // 스피커 표시 하나. 아이콘은 미리 만든 노드를 복제한다(장마다 innerHTML로 SVG를 파싱하면 190장 예배에서 고르기가 5~10ms 느려졌다).
@@ -2400,6 +2426,19 @@ function renderDesignPanel() {
       target.appendChild(file);
     }
     field("반복 재생", "check", "loop");
+    // 재생 구간(중간부터 · 여기까지) — 발표 화면이 이 구간만 튼다(반복이면 구간 안에서)
+    if (el.url) {
+      target.appendChild(elx("div", "pb-label", "재생 구간"));
+      const m = pbMediaFor("video", el.url, el.url);
+      const wrap = elx("div", "pb-wrap");
+      wrap.appendChild(m);
+      wrap.appendChild(createPlayBar({
+        media: m, range: el, label: "영상 재생 구간",
+        onPlay: (x) => pbStartPreview(x, null),
+        onChange: (v) => { setPlayRangeFields(el, v); repaintEls(); commitEls(); },
+      }));
+      target.appendChild(wrap);
+    }
     // 소리: 체크 = 소리 켜짐(= muted:false). 소리는 발표 화면에서만 재생됨.
     { const wrap = elx("label", null, "소리 (발표 화면에서)");
       const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = !el.muted;
@@ -2407,7 +2446,7 @@ function renderDesignPanel() {
       wrap.appendChild(cb); target.appendChild(wrap);
     }
     field("채움", "select", "fit", { options: [["contain", "전체 보이기"], ["cover", "꽉 채우기"]] });
-    target.appendChild(elx("p", "hint muted", "편집 미리보기는 음소거이고, 소리는 발표 화면에서 재생됩니다."));
+    target.appendChild(elx("p", "hint muted", "캔버스 미리보기는 음소거입니다. 재생 구간의 ▶는 이 기기에서 소리와 함께 틀어 봅니다(발표 화면과 무관)."));
     group("effects", "효과 · 투명도", false);
   } else if (["bible", "hymn", "reading"].includes(el.type)) {
     const fkey = el.field ?? "all";
@@ -3793,7 +3832,6 @@ function stopTrackPreview() {
   if (!previewAudio) return;
   previewAudio.pause();
   previewAudio = null;
-  for (const b of document.querySelectorAll("#sound-list .sd-play")) b.textContent = "▶ 미리듣기";
 }
 
 // 오른쪽 패널 탭 [속성 | 사운드]. 사운드는 예전 ⚙예배 → "사운드 트랙…" 창이었다(2026-12-18 오너 요청 — 탭으로 떼고, 어느 장에서 나는지 보이게).
@@ -4811,15 +4849,10 @@ function renderSoundList(force) {
     name.setAttribute("aria-label", "트랙 이름");
     name.dataset.fkey = `name:${t.id}`;
     name.onchange = () => saveTrack(t.id, { name: name.value });
-    const playing = previewAudio?.dataset.trackId === t.id && !previewAudio.paused;
-    const play = elx("button", "mini sd-play", playing ? "■ 정지" : "▶ 미리듣기");
-    play.dataset.fkey = `play:${t.id}`;
-    play.disabled = !t.url;
-    play.onclick = () => toggleTrackPreview(t, play);
     const del = elx("button", "mini danger sd-del", "삭제");
     del.dataset.fkey = `del:${t.id}`;
     del.onclick = () => removeTrack(t.id, t.name);
-    head.append(name, play, del);
+    head.append(name, del);
 
     // 쓰는 곳 — 장 번호를 누르면 그 장으로 간다
     const where = elx("div", "sd-where");
@@ -4863,6 +4896,16 @@ function renderSoundList(force) {
       lab.append(n, elx("span", "sd-unit", "초")); opts.appendChild(lab); }
 
     row.append(head, where, range, opts);
+    // 재생 구간 — 음악 파일의 어디부터 어디까지(▶ = 미리듣기). 발표는 시작 장에서 이 지점부터, 끝 지점이나 끝 장 중 먼저 오는 곳에서 멈춘다.
+    if (t.url) {
+      const m = pbMediaFor("audio", t.id, t.url);
+      m.volume = t.volume == null ? 0.8 : t.volume;
+      row.appendChild(createPlayBar({
+        media: m, range: t, label: `“${t.name || "트랙"}” 재생 구간`,
+        onPlay: (x) => pbStartPreview(x, t.id),
+        onChange: (v) => saveTrack(t.id, v),
+      }));
+    }
     list.appendChild(row);
   }
 
@@ -4881,18 +4924,6 @@ function renderSoundList(force) {
   }
   // 다시 그리기 전에 단추에 있던 포커스를 같은 단추로(키보드 사용자가 자리를 잃지 않게)
   if (refocus) $("sound-pane").querySelector(`[data-fkey="${CSS.escape(refocus)}"]`)?.focus({ preventScroll: true });
-}
-
-function toggleTrackPreview(t, btn) {
-  const playing = previewAudio?.dataset.trackId === t.id && !previewAudio.paused;
-  stopTrackPreview();
-  if (playing) return;
-  previewAudio = new Audio(t.url);
-  previewAudio.dataset.trackId = t.id;
-  previewAudio.volume = t.volume == null ? 0.8 : t.volume;
-  previewAudio.loop = false;
-  previewAudio.onended = () => stopTrackPreview();
-  previewAudio.play().then(() => { btn.textContent = "■ 정지"; }).catch((e) => msg("sound-status", "재생 실패: " + e.message, true));
 }
 
 async function saveTrack(track_id, fields) {

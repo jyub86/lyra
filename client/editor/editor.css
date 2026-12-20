@@ -328,6 +328,24 @@ body.touch .slide-row .del { opacity: 1; }
 .sound-row .sd-fade input { width: 62px; }
 .sound-row .sd-unit { color: var(--muted); }
 .sound-row .sd-span { margin-left: auto; }
+/* 플레이바 — 영상 요소·사운드 트랙의 재생 구간(편집기 전용 · 발표 출력엔 없다) */
+.pb-label { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.pb-wrap { display: flex; flex-direction: column; gap: 6px; }
+.pb-video { width: 100%; max-height: 140px; background: #000; border-radius: 6px; }
+.playbar { display: flex; flex-direction: column; gap: 6px; }
+.playbar .pb-top { display: flex; gap: 8px; align-items: center; }
+.playbar .pb-play { min-width: 40px; }
+.playbar .pb-time { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }
+.playbar .pb-track { position: relative; height: 28px; margin: 0 10px; touch-action: none; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.playbar .pb-track::before { content: ""; position: absolute; left: 0; right: 0; top: 11px; height: 6px; border-radius: 3px; background: var(--line); }
+.playbar .pb-sel { position: absolute; top: 11px; height: 6px; background: var(--accent, #7aa2f7); border-radius: 3px; pointer-events: none; }
+.playbar .pb-head { position: absolute; top: 4px; width: 2px; height: 20px; margin-left: -1px; background: #fff; pointer-events: none; }
+.playbar .pb-h { position: absolute; top: 2px; width: 14px; height: 24px; margin-left: -7px; border-radius: 4px; background: #fff; border: 2px solid var(--accent, #7aa2f7); box-sizing: border-box; cursor: ew-resize; touch-action: none; }
+.playbar .pb-h:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.playbar .pb-h::after { content: ""; position: absolute; left: -10px; right: -10px; top: -8px; bottom: -8px; }   /* 잡기 쉬운 자리 */
+.playbar.pb-loading .pb-h, .playbar.pb-loading .pb-head { display: none; }
+.playbar .pb-acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.playbar .pb-info { font-size: 12px; font-variant-numeric: tabular-nums; }
 /* 두 번 탭으로 발표에 보낼 수 있게 — 브라우저의 "더블탭 확대"가 가로채지 않도록.
    (캔버스 #preview와 같은 이유) */
 .slide-row, .tile { touch-action: manipulation; }
@@ -1311,4 +1329,13 @@ body.touch .tile .cap .del { margin-left: 10px; border: 1px solid rgba(247,118,1
   .col.panel .hr-acts button, .col.panel button.hist-more, .col.panel button.hist-snaps, .col.panel button.link-btn, .snap-row button { min-height: 44px; }
   .hv-card button { min-height: 44px; }   /* 되돌리기 창의 카드 단추(창은 패널 밖) */
   .hist-bar { flex-wrap: wrap; }
+}
+
+/* 플레이바 — 손가락 기기(파일 끝 · "only screen and" — 위와 같은 이유) */
+@media only screen and (pointer: coarse) {
+  .playbar .pb-track { height: 44px; }
+  .playbar .pb-track::before, .playbar .pb-sel { top: 19px; }
+  .playbar .pb-head { top: 10px; height: 24px; }
+  .playbar .pb-h { top: 6px; width: 22px; height: 32px; margin-left: -11px; }
+  .col.panel .playbar button { min-height: 44px; }
 }

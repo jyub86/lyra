@@ -14,6 +14,7 @@
 import { callTool, loadServiceTheme, wsUrl, CLIENT_ID } from "/shared/api.js";
 import { renderSlideWithLayers, bgKey, isLiveBackground, waitVideoReady } from "/shared/layer-renderer.js";
 import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
+import { applyPlayRange, hasPlayRange, seekToRangeStart } from "/shared/media-range.js";
 
 const deck = document.getElementById("deck");
 const black = document.getElementById("black");
@@ -623,10 +624,17 @@ function syncTracks() {
       players.set(t.id, p);
     }
     p.audio.loop = t.loop !== false;
+    // 파일 안 재생 구간(play_start · play_end) — 없으면 예전 그대로. 구간 끝(반복 없음)에 닿으면 이 구간 동안은 다시 틀지 않는다.
+    const ranged = hasPlayRange(t);
+    applyPlayRange(p.audio, t, { loop: t.loop !== false, onFinish: () => { p.finished = true; } });
     const vol = t.volume == null ? 0.8 : Number(t.volume);
     const win = trackWindow(t, slides);
     const active = !!win && state.index >= win.start && state.index <= win.end;
-    if (active && p.audio.paused) {
+    if (!active) p.finished = false;
+    if (active && p.audio.paused && ranged && p.finished) {
+      // 구간 끝까지 다 틀었다 — 마지막 장까지 조용히(파일 끝처럼)
+    } else if (active && p.audio.paused) {
+      if (ranged) seekToRangeStart(p.audio);
       // 시작은 기본적으로 "바로 들리게"(0.15초 = 귀에는 즉시, 팝 노이즈만 방지).
       // 잔잔하게 스며들게 하고 싶은 트랙은 fade_in을 크게 주면 된다.
       const fadeIn = Math.max(0, (t.fade_in == null ? 0.15 : Number(t.fade_in))) * 1000;
@@ -635,7 +643,7 @@ function syncTracks() {
     } else if (active) {
       if (Math.abs(p.audio.volume - vol) > 0.01) fadeTo(p.audio, vol, 200);      // 볼륨 변경 반영
     } else if (!p.audio.paused) {
-      fadeTo(p.audio, 0, 400, () => { p.audio.pause(); p.audio.currentTime = 0; });
+      fadeTo(p.audio, 0, 400, () => { p.audio.pause(); p.audio.currentTime = 0; seekToRangeStart(p.audio); });
     }
   }
   for (const [id, p] of players) {   // 목록에서 빠진(삭제된) 트랙 정리

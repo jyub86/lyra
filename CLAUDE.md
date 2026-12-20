@@ -28,6 +28,13 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.46 (재생 구간 — 영상·음원을 중간부터 / 여기까지)** — 구현 기준(현행). 2026-12-20 오너 요청(핫픽스)
+> - 영상 요소(`elements[].type === "video"`)와 사운드 트랙(`services.tracks[]`)에 선택 필드 **`play_start`·`play_end`(초)**. 없으면 예전 그대로(시험이 지킨다).
+>   규칙은 `client/shared/media-range.js` 하나(`applyPlayRange` — 발표·편집 미리보기·공개 보기 공용, layer-renderer가 `./media-range.js`로 부른다 → 보기 화면 사본 `v/_/media-range.js`).
+>   시작 지점부터 틀고 끝 지점에서 파일 끝처럼 멈춘다(영상은 마지막 장면 그대로) · 반복이면 구간 안에서 돈다. 트랙은 끝 지점이나 끝 장 중 먼저 오는 곳에서 멈추고, 다 튼 뒤엔 같은 구간 안에서 다시 틀지 않는다(구간을 나갔다 오면 다시 시작 지점부터).
+> - 도구: `add_track`·`update_track`이 받는다(null = 지움) · 영상 요소는 `set_slide_elements`·`update_elements` 그대로. 화면 = 편집기 플레이바(`client/editor/playbar.js` — ▶ 미리 재생 · 시간 · 시작/끝 손잡이 끌기(포인터 = 마우스·손가락, 키보드 ←/→) · 현재 위치를 시작으로/끝으로 · 구간 초기화)를
+>   영상 요소 속성과 사운드 탭 트랙마다(예전 "▶ 미리듣기" 단추 대신). **발표 출력에는 아무것도 없다.** 시험 `tests/e2e-playrange.js` 33개(설치판 서버 스스로 · 데스크톱/아이패드 820/휴대폰 390).
+
 > ⚠️ **v4.45 (바꾼 기록 · 되돌리기 — 클라우드 편집기 오른쪽 패널 [속성 | 사운드 | 기록])** — 구현 기준(현행). 2026-12-18 오너 결정(C안: 예배마다 기록 목록 + 되돌리기)
 > - **편집자·관리자만**: 탭(`#ptab-history`)은 `applyCloudUi`가 whoami 역할로 보인다(검토자 · 방송실 PC 토큰 · 자동화 봇엔 없음). 도구 5개 `cloud/src/history.tools.js` = 모두 **`min_role: "editor"` + `remote: false`**
 >   (`list_edit_log` · `get_slide_versions` · `restore_slide_version` · `undelete_slides` · `restore_snapshot_as_service`) → 원격 MCP 목록 수 그대로. 기록 읽기는 "changed"를 내지 않는다. **설치판에는 없다**(클라우드 DO만).

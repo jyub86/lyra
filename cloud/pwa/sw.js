@@ -1,10 +1,12 @@
 // Lyra 서비스 워커(클라우드 · PWA) — cloud/scripts/build-assets.js가 public/sw.js로 복사하며 빌드 번호를 넣는다.
 //
 // 하는 일은 하나: **앱 껍데기(정적 파일)만** 네트워크 먼저 → 연결이 끊겼을 때만 마지막으로 받은 사본.
+//   ⚠ 문제가 생겨 서비스 워커를 끄려면 cloud/pwa/sw-killswitch.js(저장소에만 — 서빙하지 않는다)를 이 자리에 낸다 — docs/cloud-cutover.md 6-3절.
 //   · 데이터(/api · /ws · /mcp · /uploads · /_migrate)와 공개 보기 링크(/v/) · Access(/cdn-cgi/)는 손대지 않는다 —
 //     가로채지 않고(가능한 브라우저는 서비스 워커를 거치지도 않는다 — 정적 경로 규칙) 캐시에도 넣지 않는다.
 //   · 로그인(Access) 화면 · 돌려보내기(302) · 오류 응답은 캐시에 넣지 않는다 — 200 · 같은 출처 · 돌려지지 않은 응답만.
 //     페이지 이동이 Access로 돌려지면(opaqueredirect) 그대로 브라우저에 넘겨 로그인 화면으로 간다.
+//   · 사본: 페이지 이동은 fetch가 실패하면, 하위 파일은 브라우저가 오프라인(navigator.onLine === false)일 때만.
 //   · 새 버전은 기다린다(skipWaiting · clients.claim 없음) — 발표 중인 창을 새로 고치거나 끊지 않는다. 앱을 다 닫고 다시 열 때 바뀐다.
 //     네트워크 먼저라 새로 고치기만 해도 새 파일을 받는다.
 //   · 오프라인 발표 준비(3단계 — 아직 없다)가 생기면 이 파일을 늘린다(서비스 워커를 둘 두지 않는다 — 범위 "/"를 두고 다툰다).
@@ -57,21 +59,34 @@ if (typeof self !== "undefined" && typeof self.addEventListener === "function" &
     if (req.method !== "GET" || req.headers.has("range")) return;
     const url = new URL(req.url);
     if (url.origin !== self.location.origin || !isShell(url.pathname)) return;   // 그대로 네트워크(브라우저가 처리)
-    e.respondWith(networkFirst(req));
+    e.respondWith(networkFirst(e, req, url));
   });
 }
 
-async function networkFirst(req) {
+/** 캐시에 넣는 열쇠 — 페이지는 주소 꼬리(?s= · ?service= · ?start=)를 뗀 경로 하나(세션·예배마다 항목이 늘지 않게), 파일은 주소 그대로. */
+function cacheKey(req, url) {
+  return req.mode === "navigate" ? new Request(url.origin + url.pathname) : req;
+}
+/** 사본을 줘도 되는 실패인가 — 페이지 이동은 fetch가 실패하면(돌려보내기는 실패가 아니다 — 위에서 그대로 넘긴다),
+ *  하위 파일은 **브라우저가 오프라인이라고 할 때만**(로그인이 끝나 다른 출처로 돌려져 생긴 실패에 옛 사본을 섞지 않는다). */
+function offlineFallbackOk(req, onLine) {
+  return req.mode === "navigate" || onLine === false;
+}
+
+async function networkFirst(e, req, url) {
   try {
     const res = await fetch(req);
     if (cacheable(req, res, self.location.origin)) {
       const copy = res.clone();
-      caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+      // 저장은 이 요청이 끝나도 마저 하도록 waitUntil 안에서(워커가 먼저 멈추면 끊긴다).
+      e.waitUntil(caches.open(CACHE).then((c) => c.put(cacheKey(req, url), copy)).catch(() => {}));
     }
     return res;   // 돌려보내기(Access 로그인)도 그대로 — 브라우저가 따라간다
   } catch (err) {
-    // 연결이 끊겼을 때만 마지막 사본(주소의 ?s= 같은 꼬리는 무시 — 같은 화면 파일이다).
-    const hit = await caches.match(req, { cacheName: CACHE }) || await caches.match(req, { cacheName: CACHE, ignoreSearch: true });
+    if (!offlineFallbackOk(req, self.navigator?.onLine)) throw err;
+    // 마지막 사본(페이지는 꼬리 없는 경로로 넣었다 — 같은 화면 파일이다).
+    const hit = await caches.match(cacheKey(req, url), { cacheName: CACHE })
+      || await caches.match(req, { cacheName: CACHE, ignoreSearch: true });
     if (hit) return hit;
     throw err;
   }

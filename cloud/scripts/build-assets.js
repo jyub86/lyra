@@ -68,7 +68,7 @@ for (const [src, dst] of VENDOR) {
 }
 // ===== PWA(앱으로 설치) — 클라우드 빌드만. 설치판(client/를 그대로 서빙)에는 매니페스트·서비스 워커가 없다. =====
 // · 아이콘·매니페스트(cloud/pwa/) → /pwa/icons/… · /manifest.webmanifest
-// · 서비스 워커(cloud/pwa/sw.js) → /sw.js(범위 "/") — public/ 전체의 해시를 빌드 번호로 넣는다: 무엇이든 바뀌면 새 서비스 워커 → 편집기에 "새 버전" 토스트.
+// · 서비스 워커(cloud/pwa/sw.js) → /sw.js(범위 "/") — public/ 전체 + sw.js 원본의 해시를 빌드 번호로 넣는다. 무엇이든 바뀌면 새 서비스 워커 → 편집기에 "새 버전" 토스트. 끄기용 sw-killswitch.js는 내지 않는다(docs/cloud-cutover.md 6-2).
 // · 편집기 HTML(/editor/ · /)의 머리에 매니페스트·아이폰 홈 화면 앱 태그를 넣고, viewport에 viewport-fit=cover(노치·홈 인디케이터 — editor.css가 safe-area로 비킨다).
 //   발표 화면(/presenter/)·보기 링크(/v/_/)는 건드리지 않는다(출력 화면에 아무것도 더하지 않는다 · 보기 링크는 설치 권유 대상이 아니다).
 const PWA = join(HERE, "..", "pwa");
@@ -84,13 +84,16 @@ const PWA_HEAD = [
   '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />',
   '<link rel="apple-touch-icon" href="/pwa/icons/apple-touch-icon.png" />',
 ].map((l) => "  " + l).join("\n");
+// 브라우저가 저절로 띄우는 설치 권유(안드로이드 미니 막대 · 엣지 주소창 풍선)를 **가장 먼저** 막는다 — 크롬은 매니페스트를 받자마자 beforeinstallprompt를 쏘는데
+// 편집기 모듈·whoami를 기다리면 늦는다(리뷰 실측: whoami 2.5초 늦으면 defaultPrevented false). 이벤트는 window.__lyraBip에 두고 client/shared/pwa.js가 이어받는다.
+const BIP_SCRIPT = '  <script>addEventListener("beforeinstallprompt",function(e){e.preventDefault();window.__lyraBip=e;});</script>';
 const VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1" />';
 for (const f of ["editor/index.html", "index.html"]) {
   const p = join(OUT, f);
   const html = readFileSync(p, "utf8");
   if (!html.includes(VIEWPORT) || !html.includes("</head>")) throw new Error(`PWA 머리를 넣을 자리가 없습니다: ${f}`);
   writeFileSync(p, html
-    .replace(VIEWPORT, '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />')
+    .replace(VIEWPORT, '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />\n' + BIP_SCRIPT)
     .replace("</head>", PWA_HEAD + "\n</head>"));
 }
 {
@@ -99,8 +102,9 @@ for (const f of ["editor/index.html", "index.html"]) {
   const list = (d) => { for (const n of readdirSync(d).sort()) { const p = join(d, n); if (statSync(p).isDirectory()) list(p); else all.push(p); } };
   list(OUT);
   for (const p of all) { h.update(relative(OUT, p)); h.update("\0"); h.update(readFileSync(p)); }
-  const build = h.digest("hex").slice(0, 16);
   const sw = readFileSync(join(PWA, "sw.js"), "utf8");
+  h.update("\0sw.js\0"); h.update(sw);   // 서비스 워커 원본도 — sw.js만 고쳐도 캐시 이름(빌드 번호)이 바뀐다
+  const build = h.digest("hex").slice(0, 16);
   if (!sw.includes("__LYRA_BUILD__")) throw new Error("sw.js에 빌드 번호 자리가 없습니다");
   writeFileSync(join(OUT, "sw.js"), sw.replace("__LYRA_BUILD__", build));
 }

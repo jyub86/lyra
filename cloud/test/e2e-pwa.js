@@ -6,10 +6,11 @@
 // 보는 것:
 //   · 매니페스트(이름·아이콘 4·maskable·standalone·범위) — 크롬 설치 조건 오류 없음(Page.getInstallabilityErrors) · 아이폰 머리 태그
 //   · 서비스 워커 /sw.js(범위 "/") — 껍데기만 캐시(/api · /uploads · /v 는 캐시에 없다)
+//   · whoami를 붙잡아 둬도 설치 기회(beforeinstallprompt)는 막힌다(머리의 인라인 스크립트) → 메뉴 = 브라우저의 진짜 설치 창 · 메뉴 닫힘(aria-expanded)
 //   · 계정 메뉴 "앱으로 설치"(저절로 뜨는 설치 창 없음) → 앱 안 안내창 · 기본 대화상자 없음 · 이미 앱(standalone)이면 숨김
 //   · 홈 화면 앱 흉내(display-mode standalone + 안전 영역 47/34px): 데스크톱 · 아이패드 820 · 휴대폰 390 — 상단바·아래 탭이 안전 영역 밖
 //   · 발표 화면: 서비스 워커 아래서도 그대로 · 아무것도 더 그리지 않는다(매니페스트·토스트 없음) · 연결이 끊겨도 넘기기 · 새로 고침도 끊긴 채 껍데기
-//   · 새 버전(sw.js가 바뀜): 편집기에 토스트 한 번 · 발표 창은 새로 고치지 않고 토스트도 없다 · 새 서비스 워커는 기다린다
+//   · 새 버전(sw.js가 바뀜): 편집기에 토스트 한 번(새 설치를 본 페이지만 — 새로 연 편집기는 다시 안 띄움) · 발표 창은 새로 고치지 않고 토스트도 없다 · 새 서비스 워커는 기다린다
 //   · 공개 보기 링크(/v/)는 그대로 열리고 캐시에 안 들어간다 · 설치판 HTML에는 매니페스트가 없다
 // 배포판에는 절대 돌리지 않는다(localhost만).
 import { spawn } from "node:child_process";
@@ -71,7 +72,7 @@ function connect(wsUrl) {
   return { ready, send, on: (h) => handlers.push(h), close: () => ws.close() };
 }
 const contexts = new Map();
-async function openPage(d, url, { ctxKey = d.tag, standalone = false, insets = null } = {}) {
+async function openPage(d, url, { ctxKey = d.tag, standalone = false, insets = null, holdWhoami = false } = {}) {
   // ctxKey "default" = 기본 프로필(설치 조건 확인 — 시크릿 같은 새 문맥은 크롬이 "in-incognito"로 설치를 막는다)
   if (ctxKey !== "default" && !contexts.has(ctxKey)) contexts.set(ctxKey, (await browser.send("Target.createBrowserContext", {})).result.browserContextId);
   const targetId = (await browser.send("Target.createTarget", { url: "about:blank", ...(ctxKey === "default" ? {} : { browserContextId: contexts.get(ctxKey) }) })).result.targetId;
@@ -95,10 +96,24 @@ async function openPage(d, url, { ctxKey = d.tag, standalone = false, insets = n
   });
   await wireDialogs(c, dialogs, dlg);
   dlg.manual = true;
+  // whoami를 붙잡아 둔다(느린 연결 흉내 — 편집기는 whoami 뒤에야 applyCloudUi → initPwa) · release()로 놓는다
+  const held = [];
+  let holding = holdWhoami;
+  if (holdWhoami) {
+    c.on((m) => {
+      if (m.method !== "Fetch.requestPaused") return;
+      if (holding) held.push(m.params.requestId);
+      else c.send("Fetch.continueRequest", { requestId: m.params.requestId });
+    });
+    await c.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/tools/whoami*", requestStage: "Request" }] });
+  }
+  const release = async () => { holding = false; for (const id of held.splice(0)) await c.send("Fetch.continueRequest", { requestId: id }); await c.send("Fetch.disable", {}); };
   // 설치한 앱 흉내: 헤드리스 크롬은 display-mode를 흉내 내지 못한다(setEmulatedMedia가 받지 않음) → 페이지의 matchMedia·navigator.standalone만 바꾼다.
   // 화면 배치(안전 영역)는 CDP의 진짜 env(safe-area-inset-*) 흉내로 본다.
   // 크롬이 주는 설치 기회(beforeinstallprompt)를 엿본다 — 앱이 저절로 띄우지 않고 메뉴를 누를 때만 prompt()를 부르는지
+  // 모든 리스너가 돈 뒤(setTimeout 0)의 defaultPrevented와, 그때 whoami가 편집기에 반영됐는지(계정 단추 글자)를 남긴다
   await c.send("Page.addScriptToEvaluateOnNewDocument", { source: `addEventListener('beforeinstallprompt', (e) => { window.__bip = true; const p = e.prompt.bind(e);
+    setTimeout(() => { window.__bipPrevented = e.defaultPrevented; window.__bipBeforeWhoami = !document.getElementById('account-btn')?.textContent; }, 0);
     e.prompt = () => { window.__bipPrompted = (window.__bipPrompted || 0) + 1; return p(); }; }, true)` });
   if (standalone) await c.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const mm = window.matchMedia.bind(window);
     window.matchMedia = (q) => /display-mode:\\s*standalone/.test(q) ? mm('all') : /display-mode/.test(q) ? mm('not all') : mm(q);
@@ -123,7 +138,7 @@ async function openPage(d, url, { ctxKey = d.tag, standalone = false, insets = n
     await c.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: k === "ArrowRight" ? 39 : 0 });
     await c.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: k === "ArrowRight" ? 39 : 0 });
   };
-  return { c, ev, shot, press, key, errors, dialogs, dlg, reqs, insetOk, targetId, close: () => browser.send("Target.closeTarget", { targetId }) };
+  return { c, ev, shot, press, key, errors, dialogs, dlg, reqs, insetOk, targetId, release, held, close: () => browser.send("Target.closeTarget", { targetId }) };
 }
 
 const DESK = { tag: "desktop-1440", name: "데스크톱 1440×900", w: 1440, h: 900, dpr: 1, touch: false };
@@ -168,6 +183,34 @@ try {
   let ver; for (let i = 0; i < 40; i++) { try { ver = await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json(); break; } catch { await sleep(250); } }
   browser = connect(ver.webSocketDebuggerUrl);
   await browser.ready;
+
+  // ── 느린 whoami: 크롬은 매니페스트를 받자마자 설치 기회를 준다 — 편집기 모듈·whoami를 기다리지 않고 머리의 인라인 스크립트가 먼저 막는다 ──
+  console.log(`\n── 느린 whoami(설치 권유를 가장 먼저 막는가)`);
+  {
+    const W = await openPage(DESK, EDITOR, { ctxKey: "default", holdWhoami: true });
+    const got = await waitFor(() => W.ev(`window.__bipPrevented !== undefined`), 12000);
+    const st = await W.ev(`({ prevented: window.__bipPrevented, beforeWhoami: window.__bipBeforeWhoami, kept: !!window.__lyraBip, held: true })`);
+    st.held = W.held.length;
+    if (!got) check("크롬이 설치 기회(beforeinstallprompt)를 줬다", false, "12초 안에 안 옴 — 이 크롬은 헤드리스에서 설치 기회를 주지 않는다");
+    else {
+      check("whoami가 오기 전에 설치 기회가 왔다(늦게 잡으면 막지 못하던 경우)", st.beforeWhoami === true && st.held >= 1, JSON.stringify(st));
+      check("그래도 막았다: defaultPrevented === true · window.__lyraBip에 보관", st.prevented === true && st.kept, JSON.stringify(st));
+    }
+    await W.release();
+    await waitFor(() => W.ev(`document.querySelectorAll('.slide-row').length === 6`), 15000);
+    await waitFor(() => W.ev(`!!document.getElementById('account-btn')?.textContent && !document.getElementById('install-app').hidden`), 8000);
+    await W.press("#account-btn");
+    const before = W.dialogs.length;
+    await W.press("#install-app");
+    await waitFor(() => W.ev(`(window.__bipPrompted || 0) > 0 || !!document.querySelector('dialog.lyra-dialog[open]')`), 5000);
+    const prompted = await W.ev(`window.__bipPrompted || 0`);
+    const inApp = await W.ev(`!!document.querySelector('dialog.lyra-dialog[open]')`);
+    if (got) check("메뉴 “앱으로 설치” = 브라우저의 진짜 설치 창(prompt) — 안내문이 아니다", prompted === 1 && !inApp, JSON.stringify({ prompted, inApp }));
+    check("메뉴를 누르면 메뉴가 닫히고 aria-expanded=false(편집기 closeMenus)", await W.ev(`document.getElementById('menu-account').hidden && document.getElementById('account-btn').getAttribute('aria-expanded') === 'false'`));
+    if (inApp) await W.ev(`document.querySelector('dialog.lyra-dialog[open] [data-act="ok"]')?.click()`);
+    check("기본 대화상자 없음", W.dialogs.length === before && !W.dialogs.some((d) => d.native));
+    await W.close();
+  }
 
   // ── 데스크톱 브라우저 탭 ───────────────────────────────────────────────────
   console.log(`\n── ${DESK.name} (브라우저 탭)`);
@@ -252,6 +295,14 @@ try {
   check("새 서비스 워커는 기다린다(열린 창을 넘겨받지 않는다)", waiting.waiting === true, JSON.stringify(waiting));
   await sleep(1000);
   check("발표 창: 새로 고쳐지지 않았고 토스트도 없다", (await P.ev(`window.__marker`)) === "kept" && !(await P.ev(`!!document.getElementById('toast')`)));
+  // 새 워커가 기다리는 동안 편집기를 하나 더 연다 — 열 때 waiting만 보고 또 알리지 않는다(예전: 열 때마다 토스트)
+  const E2 = await openPage(DESK, EDITOR, { ctxKey: "default" });
+  await waitFor(() => E2.ev(`document.querySelectorAll('.slide-row').length === 6`), 15000);
+  const w2 = await E2.ev(`navigator.serviceWorker.getRegistration().then((r) => !!r?.waiting)`);
+  await sleep(2500);
+  const t2 = await E2.ev(`document.getElementById('toast')?.textContent || ''`);
+  check("새로 연 편집기: 기다리는 워커가 있어도 토스트를 다시 띄우지 않는다", w2 && !/새 버전/.test(t2), JSON.stringify({ waiting: w2, toast: t2 }));
+  await E2.close();
   writeFileSync(swPath, oldSw);
   check("발표 창 · 편집기 스크립트 오류 없음", P.errors.length === 0 && E.errors.length === 0, [...P.errors, ...E.errors].slice(0, 2).join(" | "));
   await P.close();

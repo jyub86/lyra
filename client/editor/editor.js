@@ -5993,7 +5993,7 @@ function applyCloudUi(w = {}) {
   if (v) v.textContent = "Lyra 클라우드";
   showAccount(w);
   // 앱으로 설치(PWA) — 매니페스트가 있는 클라우드 빌드에서만 돈다(설치판은 아무것도 안 한다). 계정 메뉴의 "앱으로 설치"를 누를 때만 설치 창.
-  initPwa({ button: $("install-app"), presentersHere: () => presentersHere() });
+  initPwa({ button: $("install-app"), presentersHere: () => presentersHere(), closeMenus });
 }
 
 // ===== 계정 · 로그아웃 (클라우드) =====

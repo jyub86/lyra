@@ -99,8 +99,20 @@ async function dragTrack(E, from, to, row = 0) {
   for (let i = 1; i <= 6; i++) { await E.mouse.move(box.x + box.width * (from + (to - from) * i / 6), y); await sleep(30); }
   await E.mouse.up();
 }
+// 크로미움 문맥엔 머리를 CDP로만 싣는다(문맥 extraHTTPHeaders와 같이 쓰면 소켓 요청이 막혔다). WebKit 문맥은 extraHTTPHeaders.
+const ctxHeaders = {};
+// 스테이징(Access 뒤): 브라우저 WebSocket 요청엔 Playwright extraHTTPHeaders가 안 실린다 → 크로미움은 CDP로도 싣는다(WebKit은 못 한다 — 그 칸은 건너뛴다).
+async function newPage(ctx) {
+  const P = await ctx.newPage();
+  if (Object.keys(HEADERS).length && ctx.browser()?.browserType().name() === "chromium") {
+    const cdp = await ctx.newCDPSession(P);
+    await cdp.send("Network.enable");
+    await cdp.send("Network.setExtraHTTPHeaders", { headers: HEADERS });
+  }
+  return P;
+}
 async function openEditor(ctx, sid) {
-  const E = await ctx.newPage();
+  const E = await newPage(ctx);
   await E.goto(`${BASE}/editor/`);
   await E.waitForSelector("#service-select option", { state: "attached", timeout: 20000 });
   await sleep(1500);   // 편집기가 처음에 발표 중인 예배를 고른다 — 그 뒤에
@@ -138,13 +150,15 @@ try {
     check("present_media: 없는 세션은 NOT_FOUND", miss.status === 404, String(miss.status));
   }
 
-  const browser = await pw.chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
+  // 스테이징이면 설치된 크롬(E2E_CHROME) — Playwright의 크로미움은 CDP 머리를 소켓 요청에 싣지 않았다(실측). 크롬은 싣는다.
+  const CHROME = process.env.E2E_CHROME || (argv.base ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : null);
+  const browser = await pw.chromium.launch({ ...(CHROME ? { executablePath: CHROME } : {}), args: ["--autoplay-policy=no-user-gesture-required"] });
   browsers.push(browser);
-  const ctxA = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: HEADERS });
-  const P1 = await ctxA.newPage();
+  const ctxA = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...ctxHeaders });
+  const P1 = await newPage(ctxA);
   await P1.goto(`${BASE}/presenter/?start=${sid}`);
   await P1.waitForSelector("#deck video.el-video", { timeout: 15000 });
-  const P2 = await ctxA.newPage();
+  const P2 = await newPage(ctxA);
   await P2.setViewportSize({ width: 1280, height: 720 });
   await P2.goto(`${BASE}/presenter/`);
   await P2.waitForSelector("#deck video.el-video", { timeout: 15000 });
@@ -223,7 +237,7 @@ try {
 
   // ---- 다른 기기(다른 브라우저 문맥 — BroadcastChannel이 닿지 않는다) ----
   await goto(0); await sleep(900);
-  const ctxB = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: HEADERS });
+  const ctxB = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...ctxHeaders });
   const R = await openEditor(ctxB, sid);
   check("다른 기기 편집기: 발표 창 위치가 서버로 온다", await waitFor(() => R.evaluate(() => !document.getElementById("live-media").hidden), 5000));
   for (const frac of [0.4, 0.6, 0.45]) {
@@ -266,7 +280,7 @@ try {
 
   // ---- 휴대폰 390 · 아이패드 820(손가락) ----
   for (const dev of [{ name: "phone-390", w: 390, h: 844 }, { name: "ipad-820", w: 820, h: 1180 }]) {
-    const ctx = await browser.newContext({ viewport: { width: dev.w, height: dev.h }, hasTouch: true, isMobile: dev.w < 500, extraHTTPHeaders: HEADERS });
+    const ctx = await browser.newContext({ viewport: { width: dev.w, height: dev.h }, hasTouch: true, isMobile: dev.w < 500, ...ctxHeaders });
     const M = await openEditor(ctx, sid);
     const vis = await waitFor(() => M.evaluate(() => !document.getElementById("live-media").hidden), 5000);
     check(`${dev.name}: 플레이바가 보인다`, vis);
@@ -289,8 +303,9 @@ try {
   // ---- WebKit(있으면) — 사파리 엔진 편집기(아이패드)가 크로미움 발표 창을, WebKit 발표 창이 같은 문맥 편집기를 ----
   let wk = null;
   try { wk = await pw.webkit.launch(); browsers.push(wk); } catch (e) { console.log(`⏭ WebKit 없음 — ${String(e.message).split("\n")[0]}`); }
-  if (wk) {
-    const ctx = await wk.newContext({ viewport: { width: 820, height: 1180 }, hasTouch: true, extraHTTPHeaders: HEADERS });
+  if (wk && Object.keys(HEADERS).length) console.log("⏭ WebKit — Access 뒤에선 소켓에 시험 토큰을 실을 수 없어 건너뜀(로컬에서 봄)");
+  else if (wk) {
+    const ctx = await wk.newContext({ viewport: { width: 820, height: 1180 }, hasTouch: true, ...ctxHeaders });
     const W = await openEditor(ctx, sid);
     check("WebKit 편집기: 플레이바", await waitFor(() => W.evaluate(() => !document.getElementById("live-media").hidden), 6000));
     await tapTrack(W, 0.3, { touch: true });

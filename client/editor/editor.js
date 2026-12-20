@@ -18,6 +18,7 @@ import { peerLabel, groupByPerson, personTitle, peopleBySlide } from "/shared/pr
 // 어디서 소리가 나나(사운드 트랙 구간 · 소리 켠 영상) — 사운드 탭과 썸네일 스피커 표시가 같이 쓴다(시험 tests/sound-usage.test.js)
 import { trackWindow, slideSoundMap, soundVideos, rangeText, soundTitle } from "/shared/sound-usage.js";
 import { createPlayBar } from "./playbar.js";
+import { createLiveMedia } from "./live-media.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -209,6 +210,7 @@ function followSession(sid, { remember = true } = {}) {
     started_by: row?.started_by ?? null, started_at: row?.started_at ?? null, driver: row?.driver ?? null,
   });
   if (presenceWs?.readyState === 1) presenceWs.send(JSON.stringify({ type: "follow", session: sid }));
+  if (changed) liveMedia?.reset();   // 다른 세션의 재생 위치를 그리지 않게
   updatePresentingMarker();
 }
 // 따라가던 세션이 끝났다 → 기본 세션으로(기본 세션은 늘 있다).
@@ -237,6 +239,7 @@ function presentingSlideId() {
 }
 // 리스트/타일을 다시 그리지 않고 .presenting 클래스만 갱신(발표 넘어갈 때마다 호출).
 function updatePresentingMarker() {
+  liveMedia?.setLive(present.live);
   const id = presentingSlideId();
   for (const n of document.querySelectorAll(".slide-row.presenting, .tile.presenting")) n.classList.remove("presenting");
   if (id != null) {
@@ -317,6 +320,7 @@ function connectPresentWs() {
     if (m.type === "tool-result") { settleWsCall(m); return; }
     if (m.type === "presence") { onPresence(m.list); return; }
     if (m.type === "sessions") { onSessions(m.list); return; }
+    if (m.type === "media-state") { onMediaState(m); return; }
     if (m.type !== "present") return;
     if ((m.session || DEFAULT_SESSION) !== present.session) return;   // 따라가기를 바꾸는 사이에 온 예전 세션 소식
     if (m.action === "missing") {
@@ -750,7 +754,8 @@ function syncTopbarHeight() {
   const bar = document.querySelector(".topbar");
   if (!bar) return;
   const band = document.getElementById("login-banner");
-  const below = band && !band.hidden ? band : bar;
+  const lm = document.getElementById("live-media");   // 발표 중 실시간 플레이바도 상단바 아래 흐름 안에 있다
+  const below = lm && !lm.hidden ? lm : band && !band.hidden ? band : bar;
   document.documentElement.style.setProperty("--topbar-h", `${Math.max(0, Math.round(below.getBoundingClientRect().bottom))}px`);
 }
 // 순서 목록 사용법(?) — 긴 안내문을 늘 펼쳐 두지 않고 눌렀을 때만 **순서 머리 바로 아래 풍선**으로 띄운다.
@@ -3480,6 +3485,51 @@ async function duplicateService() {
 // ② 서버에는 HTTP 요청 대신 **이미 열린 WebSocket**으로 보낸다(서버가 "hello"로 알려 준 연결에서만 — 설치판·예전 서버는 HTTP).
 //    소켓이 없거나·다시 붙는 중이거나·답이 늦으면(WS_CALL_MS) HTTP로 다시 보낸다 — 같은 nonce라 서버가 두 번 적용하지 않는다.
 const presentBc = (() => { try { return new BroadcastChannel("lyra-present"); } catch { return null; } })();
+// 같은 브라우저 발표 창의 재생 위치(media-state)도 이 채널로 바로 온다(서버로도 온다 — seq로 한 번만).
+// 이 브라우저에 그 세션의 발표 창이 있는지 = 최근(10초) 같은 브라우저 직통으로 위치 알림을 받았는지.
+// 직통 명령을 보냈다는 것만으로는 받는 창이 있는지 모른다(휴대폰 리모컨 · 발표 창이 다른 PC인 편집기).
+let bcPresenterAt = 0;
+const BC_PRESENTER_MS = 10000;
+if (presentBc) presentBc.onmessage = (e) => {
+  if (e.data?.type !== "media-state") return;
+  if ((e.data.session || DEFAULT_SESSION) === present.session) bcPresenterAt = Date.now();
+  onMediaState(e.data);
+};
+
+// ---- 발표 중 실시간 플레이바(재생 구간 2단계 · 2026-12-20) ----
+// 따라가는 세션의 발표 화면이 영상·사운드 트랙을 틀고 있으면 상단바 아래에 위치·길이·▶/⏸·끌어 옮기기(client/editor/live-media.js).
+// 조작 = present_media — 같은 브라우저 발표 창엔 BroadcastChannel로 바로, 서버로는 소켓(없으면 HTTP) — 다른 기기의 발표 화면까지.
+// 발표 화면이 같은 명령을 두 번 받아도(origin·nonce) 한 번만 적용한다. 검토자는 볼 수만 있다(서버도 FORBIDDEN).
+var liveMedia = null;
+function onMediaState(m) {
+  if ((m.session || DEFAULT_SESSION) !== present.session) return;
+  liveMedia?.onState(m);
+}
+async function sendMediaCmd(op, key, t) {
+  const nonce = ++presentNonce;
+  const args = { session: present.session, op, key, ...(op === "seek" ? { t } : {}), nonce };
+  let posted = false;
+  if (presentBc && canDriveKnown()) { try { presentBc.postMessage({ type: "media", ...args, origin: CLIENT_ID }); posted = true; } catch {} }
+  try { await sendPresent("present_media", args); }
+  catch (e) {
+    // 같은 브라우저 발표 창은 이미 옮겼다(재생 위치는 서버 상태가 아니라 되돌릴 기준이 없다) → 다른 기기와 갈렸다고 알린다
+    const split = posted && Date.now() - bcPresenterAt < BC_PRESENTER_MS ? "이 컴퓨터의 발표 창만 바뀌었습니다 — 다른 기기의 발표 화면은 그대로입니다." : "";
+    if (login.deadline != null && isAuthLost(e, login.deadline)) {
+      loginAdvanceFailed();
+      if (split) ui.toast(`${split} 위쪽 띠의 [다시 로그인]을 누르세요.`, { kind: "error" });
+      return;
+    }
+    if (e.code === "NOT_FOUND") { sessionGone(present.session); return; }
+    ui.toast(split ? `${split} (${e.message})` : `발표 화면에 보내지 못했습니다 — ${e.message}`, { kind: "error" });
+  }
+}
+function initLiveMedia() {
+  const root = $("live-media");
+  if (!root || liveMedia) return;
+  liveMedia = createLiveMedia({ root, send: sendMediaCmd, canDrive: () => canDrive(), onLayout: syncTopbarHeight,
+    presentIndex: () => (present.live ? present.index : null) });
+  liveMedia.setLive(present.live);
+}
 const WS_CALL_MS = 1500;
 let presentNonce = 0, wsCallSeq = 0, wsToolNames = new Set();
 const wsCalls = new Map();   // id → { ws, done(m), timer }
@@ -6557,6 +6607,7 @@ function init() {
   loadFonts();
   loadBackgrounds();
   wirePresentButton();  // ▶ 발표 = 발표 세션 시작(다른 예배가 나가는 중이면 확인)
+  initLiveMedia();      // 발표 중 실시간 플레이바(영상·사운드 트랙이 나갈 때만 보인다)
   connectPresentWs();   // 발표 위치를 따라가 리스트·타일에 "발표중" 표시 + 접속자 표시
 }
 

@@ -191,7 +191,8 @@ try {
   const sE = await sock(ED, "role=editor&client=sock-editor-0001");
   await sleep(300);
   const hello = sE.msgs.find((m) => m.type === "hello");
-  check("소켓을 받으면 hello — 소켓으로 부를 수 있는 도구 = present_goto · present_blackout", JSON.stringify(hello?.ws_tools) === JSON.stringify(["present_goto", "present_blackout"]), JSON.stringify(hello));
+  // present_media(발표 중 재생 조작 — v4.48)도 소켓으로 부른다
+  check("소켓을 받으면 hello — 소켓으로 부를 수 있는 도구 = present_goto · present_blackout · present_media", JSON.stringify(hello?.ws_tools) === JSON.stringify(["present_goto", "present_blackout", "present_media"]), JSON.stringify(hello));
   const before = await state();
   sE.msgs.length = 0;
   const r1 = await sE.call("present_goto", { page_index: 4, nonce: 1 });

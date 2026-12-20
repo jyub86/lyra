@@ -220,6 +220,7 @@ exports[`mcp-core listTools (역할별 스냅샷) snapshot: 역할별 이름 · 
     "prerender_library · PPT 라이브러리 미리 굽기 · 파괴",
     "present_blackout · 발표 화면 끄기·켜기 · 멱등",
     "present_goto · 발표 장 이동 · 멱등",
+    "present_media · 발표 중 영상·음원 위치 옮기기·멈춤·재생 · 멱등",
     "present_reload · 발표 화면 새로 고침 · 멱등",
     "present_session_end · 발표 세션 끝내기 · 멱등",
     "present_session_rename · 발표 세션 이름 바꾸기 · 멱등",

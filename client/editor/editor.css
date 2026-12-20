@@ -1346,3 +1346,34 @@ body.touch .tile .cap .del { margin-left: 10px; border: 1px solid rgba(247,118,1
   .playbar .pb-h { top: 6px; width: 22px; height: 32px; margin-left: -11px; }
   .col.panel .playbar button { min-height: 44px; }
 }
+
+/* 발표 중 실시간 플레이바(client/editor/live-media.js) — 상단바 바로 아래 흐름 안(로그인 띠처럼 — 아래 칸을 덮지 않고 민다).
+   따라가는 세션의 발표 화면이 영상·사운드 트랙을 틀 때만. 발표 출력에는 없다. */
+.live-media { flex: none; display: flex; flex-direction: column; gap: 4px; margin: 0 8px 8px; padding: 6px 10px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.live-media[hidden] { display: none; }
+.lm-row { display: grid; grid-template-columns: auto minmax(0, max-content) minmax(120px, 1fr) auto; align-items: center; gap: 10px; }
+.lm-play { min-width: 40px; height: 32px; padding: 0 8px; font-size: 15px; }
+.lm-label { font-size: 13px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.lm-time { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lm-track { position: relative; height: 28px; touch-action: none; cursor: pointer; user-select: none; -webkit-user-select: none; outline: none; }
+.lm-track::before { content: ""; position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--line); }
+.lm-range { position: absolute; top: 12px; height: 4px; border-radius: 2px; background: var(--panel3); pointer-events: none; }
+.lm-fill { position: absolute; top: 12px; height: 4px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+.lm-head { position: absolute; top: 6px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #fff;
+  box-shadow: 0 0 0 2px var(--accent); pointer-events: none; }
+.lm-row.lm-paused .lm-fill { background: var(--muted); }
+.lm-track:focus-visible .lm-head { box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px rgba(255,255,255,.5); }
+.lm-track[aria-disabled] { cursor: default; }
+.lm-drag .lm-head { transform: scale(1.25); }
+@media only screen and (max-width: 767px) {
+  .live-media { margin: 0 4px 6px; padding: 6px 8px; }
+  .lm-row { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "play label time" "track track track"; row-gap: 2px; }
+  .lm-play { grid-area: play; } .lm-label { grid-area: label; max-width: none; } .lm-time { grid-area: time; } .lm-track { grid-area: track; }
+}
+@media only screen and (pointer: coarse) {
+  .lm-play { min-width: 44px; min-height: 44px; }
+  .lm-track { height: 44px; }
+  .lm-track::before, .lm-range, .lm-fill { top: 20px; }
+  .lm-head { top: 12px; width: 20px; height: 20px; margin-left: -10px; }
+}

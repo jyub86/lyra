@@ -378,7 +378,7 @@ describe("넘기기 빠르게(2026-12-07)", () => {
     const api = readFileSync(new URL("../client/shared/api.js", import.meta.url), "utf8");
     expect(api).toMatch(/catch\(\(\) => \(\{ local: true, failed: true \}\)\)/);
     const pres = readFileSync(new URL("../client/presenter/presenter.js", import.meta.url), "utf8");
-    expect(pres).toMatch(/"goto-cancel" \? onEditorCancel/);
+    expect(pres).toMatch(/t === "goto-cancel"\) onEditorCancel/);
     const cancel = pres.slice(pres.indexOf("function onEditorCancel"), pres.indexOf("\n}\n", pres.indexOf("function onEditorCancel")));
     expect(cancel).toMatch(/settle\(\);\s*resyncFromServer\(\)/);
     const prep = pres.slice(pres.indexOf("function prepareAround"), pres.indexOf("\n}\n", pres.indexOf("function prepareAround")));

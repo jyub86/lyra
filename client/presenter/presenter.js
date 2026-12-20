@@ -223,6 +223,7 @@ function liftLiveBg(stage, key) {
 function makeStage(slide, onLiveBg) {
   const el = document.createElement("div");
   el.className = "slide-layers" + (onLiveBg ? " on-live-bg" : "");
+  el.dataset.slideId = slide.id ?? "";   // 재생 조작(mediaTargets)이 이 스테이지가 어느 장인지 안다 — 넘기는 사이 옛 장의 영상을 새 장 이름으로 부르지 않게
   // 배경이 이미 바닥에서 재생 중이면 스테이지는 투명하게 그린다(아래 영상이 비쳐 보이도록).
   const s = onLiveBg ? { ...slide, background: TRANSPARENT_BG } : slide;
   renderSlideWithLayers(el, s, state.theme, { live: true });   // 발표: 영상 요소 소리 재생
@@ -283,6 +284,7 @@ async function renderNow() {
     clearBetween(state.bgLayer, null);
     deck.appendChild(stage);
     state.stage = stage;
+    reportMediaSoon(0);   // 이제 새 장의 영상이 맨 위 — 편집기 플레이바에 곧바로
     setBackdrop(slide);
     prepareSoon();
     return;
@@ -292,6 +294,7 @@ async function renderNow() {
   const pending = !bgSettled(stage);
   deck.appendChild(stage);
   state.stage = stage;
+  reportMediaSoon(0);
   setBackdrop(slide);
   if (!pending) { clearBelow(stage, false); if (key) hoistLiveBg(stage, key); prepareSoon(); return; }
   hideTextBelow(stage, 0);
@@ -417,6 +420,7 @@ async function transitionTo(newIndex) {
   if (reuse !== canReuseLive(key)) { releaseMedia(incoming); renderNow(); return; }
   const outgoing = state.stage;                     // 기다린 뒤에 잡는다 — 연타 중이면 직전 전환의 결과가 나간다
   state.stage = incoming;
+  reportMediaSoon(0);
   const pending = !reuse && !bgSettled(incoming);
   if (pending) transition = "fade";
   let lifted = false;
@@ -630,8 +634,11 @@ function syncTracks() {
     const vol = t.volume == null ? 0.8 : Number(t.volume);
     const win = trackWindow(t, slides);
     const active = !!win && state.index >= win.start && state.index <= win.end;
-    if (!active) p.finished = false;
-    if (active && p.audio.paused && ranged && p.finished) {
+    p.vol = vol;
+    if (!active) { p.finished = false; p.userPaused = false; }
+    if (active && p.audio.paused && p.userPaused) {
+      // 편집기 플레이바에서 멈췄다(present_media) — 이 구간 동안은 저절로 다시 틀지 않는다(▶을 누를 때까지)
+    } else if (active && p.audio.paused && ranged && p.finished) {
       // 구간 끝까지 다 틀었다 — 마지막 장까지 조용히(파일 끝처럼)
     } else if (active && p.audio.paused) {
       if (ranged) seekToRangeStart(p.audio);
@@ -652,7 +659,113 @@ function syncTracks() {
     p.audio.remove();
     players.delete(id);
   }
+  reportMediaSoon(0);   // 장이 바뀌었다 — 트랙부터 알린다(새 장의 영상은 스테이지를 바꾼 뒤 renderNow·transitionTo가 다시 알린다)
 }
+
+// ---- 발표 중 재생 조작 · 재생 위치 알리기 (재생 구간 2단계 · 2026-12-20) ----
+// 편집기(·휴대폰 리모컨)의 실시간 플레이바 → present_media(서버 → 소켓 "media-cmd") 또는 같은 브라우저면 BroadcastChannel "media"로
+// 지금 장의 영상·소리 켠 배경 영상·재생 중인 사운드 트랙을 옮기고(seek)·멈추고·튼다. 위치는 그 대상의 재생 구간 안으로 맞춘다.
+// 이 창은 지금 재생 위치를 알린다(media-state — 실제로 재생 중일 때만 1초에 한 번, 멈춤·끝남·블랙아웃이면 바뀔 때 + 4.5초에 한 번,
+// 대상이 없어지면 빈 목록 한 번. 같은 브라우저엔 BroadcastChannel로도).
+// ★ 출력(크로마키)에는 아무것도 그리지 않는다 — 요소를 만들지 않고 이미 있는 <video>·<audio>만 만진다.
+let presWs = null;      // connectWs가 채운다
+let presBc = null;      // "lyra-present"(아래에서 연다)
+// 편집기 탭(origin)마다 적용한 가장 큰 nonce — 같은 명령이 BroadcastChannel과 서버로 두 번 와도, 늦게 온 예전 명령(소켓이 늦어
+// 같은 nonce로 HTTP를 다시 보낸 뒤 그 사이 새 명령이 먼저 적용된 경우)도 버린다. nonce는 편집기 페이지에서 늘기만 한다.
+const mediaNonce = new Map();
+function mediaTargets() {
+  const out = [];
+  const slides = flatSlides();
+  const slide = slides[state.index];
+  // 영상은 맨 위 스테이지가 지금 장일 때만 — 넘기는 사이(그림 디코드·영상 첫 장면을 기다리는 0.x초)엔 아직 옛 장의 스테이지다.
+  // 그때 옛 영상을 새 장 이름(v:<새 장>)으로 알리거나 seek하면 나가는(페이드 중인) 장의 영상이 출력에서 튄다.
+  if (slide && state.stage?.isConnected && state.stage.dataset.slideId === slide.id) {
+    [...state.stage.querySelectorAll("video.el-video")].forEach((v, i) =>
+      out.push({ key: `v:${slide.id}:${i}`, kind: "video", label: i ? `영상 ${i + 1}` : "영상", el: v }));
+    // 바닥 배경 층은 그 층이 이 장의 배경일 때만 — 배경이 다른 장으로 넘기는 페이드 동안 나가는 배경이 남아 있다(다시 보기 2번).
+    const bgs = [...state.stage.querySelectorAll("video.bg-video"), ...(state.bgLayer?.isConnected && state.bgKey === liveKey(slide) ? state.bgLayer.querySelectorAll("video.bg-video") : [])];
+    const bgv = bgs.find((v) => !v.muted && v.isConnected);   // 소리 켠 배경 영상만(조용히 도는 배경 루프는 조작할 일이 없다)
+    if (bgv) out.push({ key: `bg:${bgv.getAttribute("src") || ""}`, kind: "bg", label: "배경 영상", el: bgv });
+  }
+  for (const t of state.service?.tracks || []) {
+    const p = players.get(t.id);
+    const win = p && trackWindow(t, slides);
+    if (!win || state.index < win.start || state.index > win.end) continue;
+    out.push({ key: `t:${t.id}`, kind: "track", label: t.name || "사운드 트랙", el: p.audio, p });
+  }
+  return out;
+}
+const fin = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+function mediaItem(x) {
+  const v = x.el, g = v._range;
+  return { key: x.key, kind: x.kind, label: x.label, t: fin(v.currentTime), d: fin(v.duration), paused: v.paused,
+    start: g ? fin(g.start) : 0, end: g?.end != null ? fin(g.end) : null };
+}
+function onMediaCmd(m) {
+  if ((m.session || DEFAULT_SESSION) !== SESSION || session.ended) return;
+  if (typeof m.origin === "string" && Number.isInteger(m.nonce)) {
+    if (m.nonce <= (mediaNonce.get(m.origin) ?? -1)) return;
+    mediaNonce.delete(m.origin); mediaNonce.set(m.origin, m.nonce);
+    if (mediaNonce.size > 32) mediaNonce.delete(mediaNonce.keys().next().value);   // 오래 안 쓴 탭부터
+  }
+  const list = mediaTargets();
+  const tg = m.key ? list.find((x) => x.key === m.key) : (list.find((x) => !x.el.paused) || list[0]);
+  if (!tg) return;
+  const v = tg.el, g = v._range;
+  const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Infinity;
+  const lo = g?.start || 0, hi = Math.min(g?.end ?? d, d);
+  if (m.op === "seek") {
+    const t = Math.max(lo, Math.min(Number(m.t), hi - 0.05));
+    if (!Number.isFinite(t)) return;
+    try { v.currentTime = t; } catch {}
+    // 멈춰 있던 트랙(⏸ · 구간을 다 틀어 조용해진 것)을 옮겨 두기만 했으면 ▶을 누를 때까지 그 자리에 멈춰 둔다 —
+    // 안 그러면 다음 장에서 syncTracks가 "멈춘 트랙"으로 보고 구간 처음부터 저절로 튼다(예배 중 예상 못 한 소리).
+    if (tg.p) { tg.p.finished = false; if (v.paused) tg.p.userPaused = true; }
+  } else if (m.op === "pause") {
+    if (tg.p) tg.p.userPaused = true;
+    v.pause();
+  } else if (m.op === "play") {
+    if (tg.p) { tg.p.userPaused = false; tg.p.finished = false; clearInterval(v._fade); v._fade = null; v.volume = tg.p.vol ?? 0.8; }
+    if (v.currentTime >= hi - 0.06 || v.ended) { try { v.currentTime = lo; } catch {} }   // 끝에 닿아 멈춘 것 → 구간 처음부터
+    v.play?.().catch(() => {});   // 막히면(소리 켠 영상 · 사용자 동작 없음) 멈춘 채로 알린다 — 출력에 안내를 띄우지 않는다
+  }
+  reportMediaSoon(0);
+}
+let mediaSeq = 0, mediaTimer = null, mediaLastAt = 0, mediaLastEmpty = true;
+const mediaHooked = new WeakSet();
+let mediaDue = 0;
+function reportMediaSoon(delay = 0) {
+  const due = Date.now() + Math.max(delay, 150 - (Date.now() - mediaLastAt));
+  if (mediaTimer && mediaDue <= due) return;   // 이미 그보다 일찍 알릴 참
+  clearTimeout(mediaTimer);
+  mediaDue = due;
+  mediaTimer = setTimeout(reportMedia, due - Date.now());
+}
+function reportMedia() {
+  mediaTimer = null;
+  if (session.ended || session.missing) return;
+  const list = mediaTargets();
+  for (const x of list) {
+    if (mediaHooked.has(x.el)) continue;
+    mediaHooked.add(x.el);
+    for (const ev of ["play", "pause", "seeked", "loadedmetadata", "ended"]) x.el.addEventListener(ev, () => reportMediaSoon(0));
+  }
+  if (!list.length && mediaLastEmpty) return;   // 재생할 것이 없으면 조용히(한 번 "없음"을 알린 뒤)
+  mediaLastEmpty = !list.length;
+  mediaLastAt = Date.now();
+  const msg = { type: "media-state", session: SESSION, tab: CLIENT_ID, seq: ++mediaSeq, service_id: state.service?.id ?? null, index: state.index, items: list.map(mediaItem) };
+  try { presBc?.postMessage(msg); } catch {}
+  if (presWs?.readyState === 1) { try { presWs.send(JSON.stringify(msg)); } catch {} }
+}
+// 1초에 한 번은 실제로 재생 중일 때만(편집기가 알림 사이를 이어 그린다). 멈춤·끝남·블랙아웃은 바뀔 때(이벤트) + 4.5초 심장 박동 —
+// 방송실 PC 발표 창을 영상 장에 멈춰 둔 채 켜 둬도 소켓 메시지(무료 플랜 DO 요청)가 쌓이지 않게. 편집기는 10초 소식이 없으면 바를 내린다.
+const MEDIA_BEAT_MS = 4500;
+setInterval(() => {
+  const list = mediaTargets();
+  if (!list.length) { if (!mediaLastEmpty) reportMediaSoon(0); return; }
+  const playing = !state.blackout && list.some((x) => !x.el.paused);
+  if (playing || Date.now() - mediaLastAt >= MEDIA_BEAT_MS) reportMediaSoon(0);
+}, 1000);
 
 // ---- WebSocket follow ----
 // content edits arrive rapidly (element drags commit on mouseup); coalesce them
@@ -776,8 +889,13 @@ function resyncFromServer() {
   }).catch(() => {});
 }
 try {
-  const pbc = new BroadcastChannel("lyra-present");
-  pbc.onmessage = (e) => (e.data?.type === "goto-cancel" ? onEditorCancel(e.data) : onEditorGoto(e.data));
+  presBc = new BroadcastChannel("lyra-present");
+  presBc.onmessage = (e) => {
+    const t = e.data?.type;
+    if (t === "goto-cancel") onEditorCancel(e.data);
+    else if (t === "media") onMediaCmd(e.data);   // 같은 브라우저 편집기의 재생 조작(서버로도 온다 — 한 번만)
+    else if (t === "goto") onEditorGoto(e.data);
+  };
 } catch { /* BroadcastChannel이 없는 브라우저 — 서버 소식으로만 넘긴다(예전과 같다) */ }
 function noteSeq(st) {
   if (!st || typeof st.seq !== "number") return;
@@ -877,9 +995,12 @@ try {
 
 function connectWs() {
   const ws = new WebSocket(wsUrl(`/ws?role=presenter${SESSION === DEFAULT_SESSION ? "" : `&s=${encodeURIComponent(SESSION)}`}`));
+  presWs = ws;
+  ws.onopen = () => { mediaLastEmpty = true; reportMediaSoon(0); };   // 다시 붙으면 지금 재생 위치를 바로 알린다
   ws.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "changed") { onContentChanged(msg); return; } // live edit reflection
+    if (msg.type === "media-cmd") { onMediaCmd(msg); return; }      // 편집기 플레이바의 재생 조작(present_media)
     if (msg.type === "present") onPresent(msg);
   };
   ws.onclose = () => setTimeout(connectWs, 1000); // auto-reconnect

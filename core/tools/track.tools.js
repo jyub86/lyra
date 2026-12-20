@@ -89,7 +89,7 @@ register({
   title: "사운드 트랙 고치기",
   access: "change",
   description: "사운드 트랙을 수정한다(name/url/start_slide_id/end_slide_id/loop/volume/fade_in/play_start/play_end). end_slide_id를 null로 주면 예배 끝까지. " +
-    "play_start·play_end = 음악 파일 안의 재생 구간(초, null = 파일 처음·끝).",
+    "play_start·play_end = 음악 파일 안의 재생 구간(초, null = 파일 처음·끝). url을 바꾸면서 구간을 같이 주지 않으면 구간은 지워진다.",
   input_schema: {
     type: "object",
     properties: {
@@ -104,7 +104,12 @@ register({
     const t = tracks.find((x) => x.id === track_id);
     if (!t) throw new Error(`unknown track: ${track_id}`);
     if (fields.name !== undefined) t.name = String(fields.name);
-    if (fields.url !== undefined) t.url = String(fields.url);
+    if (fields.url !== undefined) {
+      const url = String(fields.url);
+      // 파일을 바꾸면 예전 파일에 맞춘 재생 구간은 지운다(구간을 같이 보내면 그것을 쓴다)
+      if (url !== t.url && fields.play_start === undefined && fields.play_end === undefined) { delete t.play_start; delete t.play_end; }
+      t.url = url;
+    }
     if (fields.start_slide_id !== undefined) t.start_slide_id = checkSlide(db, service_id, fields.start_slide_id, "시작 슬라이드");
     if (fields.end_slide_id !== undefined) t.end_slide_id = checkSlide(db, service_id, fields.end_slide_id, "끝 슬라이드");
     if (fields.loop !== undefined) t.loop = !!fields.loop;

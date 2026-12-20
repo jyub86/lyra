@@ -8,6 +8,9 @@
 //         트랙: 구간 시작부터 · 끝 지점에서 멈춤 · 같은 구간 안 다음 장에서 다시 틀지 않음 · 구간을 나갔다 오면 다시 시작부터
 //         발표 화면에 플레이바·새 요소 없음
 //   편집기(데스크톱 1440 · 아이패드 820 · 휴대폰 390): 영상 요소 속성과 사운드 탭에 플레이바 · 손잡이 끌기 → 저장 · 버튼 44px(손가락 기기)
+//   리뷰 손보기: 파일을 바꾸면 구간을 지운다(편집기·update_track) · 시작이 파일 길이보다 길면 구간을 버리고 예전처럼(seek 되풀이 없음)
+//         미리보기는 고른 것을 풀거나·사운드 탭·요소 지우기·속성 탭으로 가면 멈춘다 · 키보드 ←/→ 뒤에도 손잡이에 포커스(요소가 안 움직인다)
+//         끝 뒤에서 "현재 위치를 시작으로" = 끝을 지운다(0.2초 구간이 아님)
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -30,6 +33,7 @@ const ff = (args, out) => { const r = spawnSync("ffmpeg", ["-y", "-loglevel", "e
 const media = {
   v: ff(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v.mp4")),
   a: ff(["-f", "lavfi", "-i", "sine=frequency=440:duration=10", "-c:a", "libmp3lame", "-b:a", "64k"], join(work, "a.mp3")),
+  v2: ff(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "v2.mp4")),
 };
 
 let server = null;
@@ -53,7 +57,7 @@ const TXT = (t) => ({ type: "text", x: 0.1, y: 0.8, w: 0.8, h: 0.15, text: t, si
 try {
   await startServer();
   const up = async (path, name) => (await api("upload_media", { filename: name, data_base64: readFileSync(path).toString("base64") })).url;
-  const vurl = await up(media.v, "v.mp4"), aurl = await up(media.a, "a.mp3");
+  const vurl = await up(media.v, "v.mp4"), aurl = await up(media.a, "a.mp3"), v2url = await up(media.v2, "v2.mp4");
   const svc = await api("create_service", { title: "재생 구간 시험(합성)", date: "2026-12-20", worship_part: "1부" });
   const sid = svc.service_id || svc.id;
   const ids = [];
@@ -64,6 +68,7 @@ try {
   await add([TXT("트랙 시작 장")]);   // 3
   await add([TXT("트랙 둘째 장")]);   // 4
   await add([TXT("트랙 밖")]);   // 5
+  await add([VID(v2url, { play_start: 30, play_end: 40, loop: true }), TXT("시작이 파일(2초)보다 뒤")]);   // 6
   await api("set_service_transition", { service_id: sid, transition: "none" });
 
   // ---- 도구 ----
@@ -77,6 +82,13 @@ try {
   await api("update_track", { service_id: sid, track_id: old.track_id, fields: { play_start: null, play_end: null } });
   lt = (await api("list_tracks", { service_id: sid })).tracks.find((t) => t.id === old.track_id);
   check("null이면 필드를 지운다", !("play_start" in lt) && !("play_end" in lt));
+  await api("update_track", { service_id: sid, track_id: old.track_id, fields: { play_start: 2, play_end: 3 } });
+  await api("update_track", { service_id: sid, track_id: old.track_id, fields: { url: aurl + "?new" } });
+  lt = (await api("list_tracks", { service_id: sid })).tracks.find((t) => t.id === old.track_id);
+  check("update_track: 파일(url)을 바꾸면 구간을 지운다", !("play_start" in lt) && !("play_end" in lt), JSON.stringify(lt));
+  await api("update_track", { service_id: sid, track_id: old.track_id, fields: { url: aurl, play_start: 1 } });
+  lt = (await api("list_tracks", { service_id: sid })).tracks.find((t) => t.id === old.track_id);
+  check("update_track: 파일과 구간을 같이 주면 준 구간을 쓴다", lt.play_start === 1 && lt.url === aurl);
   await api("remove_track", { service_id: sid, track_id: old.track_id });
   const gs = await api("get_slides", { service_id: sid, slide_ids: [ids[0]] });
   check("get_slides가 영상 요소의 구간을 돌려준다", gs.slides[0].elements[0].play_start === 3 && gs.slides[0].elements[0].play_end === 5);
@@ -119,6 +131,16 @@ try {
     await go(5); await sleep(700); await go(3); await sleep(800);
     a = await at();
     check("트랙: 구간을 나갔다 오면 다시 시작 지점부터", a && !a.paused && a.t >= 3.9 && a.t < 5.5, JSON.stringify(a));
+    // 시작(30초)이 파일 길이(2초)보다 뒤 → 구간을 버리고 예전처럼(반복) — seek를 되풀이하지 않는다
+    await go(6); await sleep(500);
+    const loopy = await P.evaluate(async () => {
+      const v = [...document.querySelectorAll("#deck video.el-video")].pop();
+      if (!v) return null;
+      let seeks = 0; v.addEventListener("seeking", () => seeks++);
+      await new Promise((r) => setTimeout(r, 2500));
+      return { seeks, paused: v.paused, loop: v.loop, t: v.currentTime, d: v.duration };
+    });
+    check("영상: 시작이 파일보다 길면 구간 무시 · seek 되풀이 없음", loopy && loopy.seeks <= 2 && !loopy.paused && loopy.loop, JSON.stringify(loopy));
     await go(0);
     await ctx.close();
   }
@@ -186,6 +208,75 @@ try {
       await api("update_elements", { slide_ids: [ids[0]], key: "type:video:1", patch: { play_start: 3, play_end: 5 } });
       const el3 = (await api("get_slides", { service_id: sid, slide_ids: [ids[0]] })).slides[0].elements[0];
       check("update_elements로도 구간을 바꾼다", el3.play_start === 3 && el3.play_end === 5);
+      const vel = async () => (await api("get_slides", { service_id: sid, slide_ids: [ids[0]] })).slides[0].elements[0];
+      await E.waitForFunction(() => /0:03\.0 – 0:05\.0/.test(document.querySelector("#props-pane .pb-info")?.textContent || ""), null, { timeout: 5000 }).catch(() => {});
+      // 키보드: 끝 손잡이에 ← → — 저장한 뒤에도 포커스가 손잡이에 남고 캔버스의 요소는 그대로
+      await E.locator("#props-pane .pb-he").focus();
+      for (let i = 0; i < 4; i++) { await E.keyboard.press("ArrowRight"); await sleep(60); }
+      await sleep(1200);
+      let kv = await vel();
+      const focus1 = await E.evaluate(() => document.activeElement?.dataset?.fkey || document.activeElement?.tagName);
+      check("[desktop] 키보드 → 4번 = 한 번에 저장(5→7초) · 포커스는 손잡이에", kv.play_end === 7 && focus1 === "pb-video:end", `${kv.play_end} · ${focus1}`);
+      for (let i = 0; i < 2; i++) { await E.keyboard.press("ArrowRight"); await sleep(60); }
+      await sleep(1200);
+      kv = await vel();
+      const focus2 = await E.evaluate(() => document.activeElement?.dataset?.fkey || document.activeElement?.tagName);
+      check("[desktop] 저장 뒤 화살표도 손잡이로(요소 위치 그대로)", kv.play_end === 8 && kv.x === 0.2 && kv.y === 0.15 && focus2 === "pb-video:end", `${kv.play_end} · x ${kv.x} · ${focus2}`);
+      // 끝(8초) 뒤 9초에서 "현재 위치를 시작으로" → 시작 9 · 끝은 지움(파일 끝까지)
+      await E.mouse.click(tk.x + tk.width * 0.9, tk.y + tk.height / 2);
+      await sleep(300);
+      await bar.locator("button", { hasText: "현재 위치를 시작으로" }).click();
+      await sleep(1200);
+      kv = await vel();
+      check("[desktop] 끝 뒤에서 현재 위치를 시작으로 → 끝을 지운다(0.2초 구간 아님)", Math.abs(kv.play_start - 9) < 0.3 && !("play_end" in kv), JSON.stringify([kv.play_start, kv.play_end]));
+      await api("update_elements", { slide_ids: [ids[0]], key: "type:video:1", patch: { play_start: 3, play_end: 5 } });
+      await sleep(1000);
+
+      // 미리보기는 안 보이게 되면 멈춘다
+      const pick = async () => { await E.mouse.click(cx, cy); await sleep(500); };
+      const unpick = async () => { await E.mouse.click(box.x + box.width * 0.05, box.y + box.height * 0.06); await sleep(500); };   // 빈 캔버스 = 선택 풀기
+      const playPv = async () => {
+        await E.evaluate(() => { window.__pv = document.querySelector("#props-pane video.pb-video"); });
+        await E.locator("#props-pane .pb-play").click();
+        await sleep(500);
+        return E.evaluate(() => !!window.__pv && !window.__pv.paused);
+      };
+      const pvPaused = () => E.evaluate(() => !!window.__pv && window.__pv.paused);
+      check("[desktop] 영상 미리보기 ▶ 재생", await playPv());
+      await unpick();
+      const unpicked = await E.evaluate(() => document.getElementById("el-props").hidden);
+      check("[desktop] 고른 요소를 풀면 영상 미리보기가 멈춘다", unpicked && await pvPaused());
+      await pick();
+      await playPv();
+      await E.click("#ptab-sound"); await sleep(400);
+      check("[desktop] 사운드 탭으로 가면 영상 미리보기가 멈춘다", await pvPaused());
+      // 트랙 미리듣기 → 속성 탭으로 가면 멈춘다
+      await E.evaluate(() => { window.__pa = null; });
+      const sbar0 = E.locator("#sound-list .playbar").first();
+      await E.waitForFunction(() => !document.querySelector("#sound-list .playbar")?.classList.contains("pb-loading"), null, { timeout: 8000 }).catch(() => {});
+      await sbar0.locator(".pb-play").click(); await sleep(500);
+      const aPlaying = await E.evaluate(() => { const b = document.querySelector("#sound-list .pb-play"); return b?.textContent === "⏸"; });
+      await E.click("#ptab-props"); await sleep(400);
+      const aStopped = await E.evaluate(() => !document.querySelector("#sound-list .pb-play") || document.querySelector("#sound-list .pb-play").textContent === "▶");
+      check("[desktop] 트랙 미리듣기 → 속성 탭으로 가면 멈춘다", aPlaying && aStopped, `${aPlaying} ${aStopped}`);
+      await pick();
+      await playPv();
+      const before = (await api("get_slides", { service_id: sid, slide_ids: [ids[0]] })).slides[0].elements;
+      await E.keyboard.press("Delete"); await sleep(800);
+      const gone = (await api("get_slides", { service_id: sid, slide_ids: [ids[0]] })).slides[0].elements.length === before.length - 1;
+      check("[desktop] 영상 요소를 지우면 미리보기가 멈춘다", gone && await pvPaused(), String(gone));
+      await api("set_slide_elements", { slide_id: ids[0], elements: before });
+      await sleep(1000);
+      // 다른 파일(URL)로 바꾸면 예전 구간을 지운다
+      await pick();
+      const urlIn = E.locator("#props-pane input[placeholder^='https://']");
+      await urlIn.fill(v2url); await urlIn.press("Enter"); await urlIn.blur();
+      await sleep(1200);
+      kv = await vel();
+      check("[desktop] 영상 URL을 바꾸면 재생 구간을 지운다", kv.url === v2url && !("play_start" in kv) && !("play_end" in kv), JSON.stringify(kv));
+      await api("set_slide_elements", { slide_id: ids[0], elements: before });
+      await sleep(1000);
+      await E.click("#ptab-props").catch(() => {});
     }
     // 사운드 탭
     await E.click("#ptab-sound");

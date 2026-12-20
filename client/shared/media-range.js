@@ -28,6 +28,7 @@ export function applyPlayRange(media, cfg, opts = {}) {
   const r = playRange(cfg);
   media._range = { ...r, loop: !!opts.loop, onFinish: opts.onFinish || null };
   media.loop = false;   // 파일 끝에서 0초로 돌아가지 않게 — 시작 지점으로는 직접 돌린다
+  fitToDuration(media);
   if (media._rangeBound) return;
   media._rangeBound = true;
 
@@ -45,6 +46,7 @@ export function applyPlayRange(media, cfg, opts = {}) {
     if (media.currentTime >= g.end - 0.02) atEnd();
   };
   const first = () => {
+    fitToDuration(media);
     if (media._rangeStarted || !media._range) return;
     media._rangeStarted = true;
     const g = media._range;
@@ -57,8 +59,19 @@ export function applyPlayRange(media, cfg, opts = {}) {
   media.addEventListener("playing", () => { clearInterval(timer); timer = setInterval(check, 40); });
   media.addEventListener("pause", () => { clearInterval(timer); timer = null; });
   media.addEventListener("emptied", () => { clearInterval(timer); timer = null; });
+  media.addEventListener("durationchange", () => fitToDuration(media));
   media.addEventListener("timeupdate", check);
   media.addEventListener("ended", () => { if (media._range) atEnd(); });
+}
+
+// 파일 길이를 알면 구간을 맞춘다. 시작이 파일 끝(또는 그 뒤)이면 구간을 버리고 예전처럼 튼다 —
+// 매주 같은 요소에 더 짧은 새 파일을 올렸을 때 Chromium이 1초에 12번씩 seek·ended를 되풀이하던 것.
+// 끝이 파일 길이 이상이면 "파일 끝"으로 본다.
+function fitToDuration(media) {
+  const g = media._range, d = media.duration;
+  if (!g || !Number.isFinite(d) || d <= 0) return;
+  if (g.start >= d - 0.1) { media._range = null; media.loop = g.loop; return; }
+  if (g.end != null && g.end >= d) g.end = null;
 }
 
 // 처음부터 다시(발표 화면의 사운드 트랙이 구간에 들어올 때)
@@ -70,6 +83,7 @@ export function seekToRangeStart(media) {
 
 export function fmtTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "–:––";
-  const m = Math.floor(sec / 60), s = sec - m * 60;
+  const t = Math.round(sec * 10) / 10;   // 먼저 반올림한다(9.96초가 "0:010.0"이 되지 않게)
+  const m = Math.floor(t / 60), s = t - m * 60;
   return `${m}:${s < 10 ? "0" : ""}${s.toFixed(1)}`;
 }

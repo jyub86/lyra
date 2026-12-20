@@ -608,7 +608,7 @@ const pbMedia = new Map();   // "audio:<트랙 id>" | "video:<url>" → <audio>/
 function pbMediaFor(kind, key, url) {
   const k = `${kind}:${key}`;
   let m = pbMedia.get(k);
-  if (m && m._pbUrl !== url) { m.pause(); pbMedia.delete(k); m = null; }
+  if (m && m._pbUrl !== url) { pbRelease(k); m = null; }
   if (!m) {
     m = kind === "video" ? document.createElement("video") : new Audio();
     m.preload = "metadata"; m.playsInline = true; m._pbUrl = url;
@@ -624,6 +624,34 @@ function pbStartPreview(m, trackId) {
   if (previewAudio && previewAudio !== m) previewAudio.pause();
   previewAudio = m;
   if (trackId) m.dataset.trackId = trackId; else delete m.dataset.trackId;
+}
+// 미리보기를 놓는다 — 멈추고 파일을 풀어 준다(숨은 패널에서 소리가 계속 나지 않게 · 아이패드 미디어 요소가 쌓이지 않게)
+function pbRelease(k) {
+  const m = pbMedia.get(k);
+  if (!m) return;
+  pbMedia.delete(k);
+  m._pbDetach?.();
+  m.pause();
+  if (previewAudio === m) previewAudio = null;
+  try { m.removeAttribute("src"); m.load(); } catch {}
+  m.remove();
+}
+// keep = 지금 화면에 다시 붙인 미리보기 키(그것만 남긴다). kind를 주면 그 종류만 본다.
+function pbReleaseExcept(keep = [], kind = null) {
+  for (const k of [...pbMedia.keys()]) {
+    if (keep.includes(k)) continue;
+    if (kind && !k.startsWith(kind + ":")) continue;
+    pbRelease(k);
+  }
+}
+// 패널 다시 그리기 동안 플레이바 손잡이의 포커스를 지킨다(키보드로 옮긴 뒤 저장하면 패널이 다시 그려진다 —
+// 포커스가 BODY로 빠지면 다음 화살표가 캔버스의 요소를 옮겼다)
+function pbFocusKey(box) {
+  const a = document.activeElement;
+  return a && box?.contains(a) && a.classList.contains("pb-h") ? a.dataset.fkey || null : null;
+}
+function pbRefocus(box, fk) {
+  if (fk) box?.querySelector(`[data-fkey="${CSS.escape(fk)}"]`)?.focus({ preventScroll: true });
 }
 function setPlayRangeFields(o, v) {
   for (const k of ["play_start", "play_end"]) { if (v[k] == null) delete o[k]; else o[k] = v[k]; }
@@ -823,7 +851,8 @@ async function loadServices(selectId) {
 }
 
 async function selectService(id) {
-  stopTrackPreview();   // 다른 예배로 — 앞 예배의 미리듣기가 ■ 단추 없이 남지 않게
+  stopTrackPreview();
+  pbReleaseExcept();   // 앞 예배의 미리보기 요소를 모두 놓는다(쌓이지 않게)   // 다른 예배로 — 앞 예배의 미리듣기가 ■ 단추 없이 남지 않게
   state.serviceId = id;
   state.service = await callTool("get_service", { service_id: id });
   state.theme = await loadServiceTheme(state.service);
@@ -1913,6 +1942,7 @@ function deleteEl(i) {
   slide.elements = (slide.elements || []).filter((_, j) => j !== i);
   state.editEl = null;
   state.editElSet = new Set();
+  pbReleaseExcept([], "video");   // 지운 영상의 미리보기가 숨은 채 계속 나지 않게
   commitEls();
 }
 
@@ -1924,6 +1954,7 @@ function deleteSelectedEls() {
   slide.elements = (slide.elements || []).filter((_, j) => !rm.has(j));
   state.editEl = null;
   state.editElSet = new Set();
+  pbReleaseExcept([], "video");   // 지운 영상의 미리보기가 숨은 채 계속 나지 않게
   commitEls();
 }
 
@@ -2192,6 +2223,10 @@ function renderDesignPanel() {
   const panel = body.closest(".col");
   const savedScroll = panel ? panel.scrollTop : 0;
   const restoreScroll = () => { if (panel) panel.scrollTop = savedScroll; };
+  // 영상 미리보기 = 지금 고른 영상 요소(같은 파일)만 이어서 튼다. 고른 것이 없거나·다른 요소·다른 장이면 놓는다.
+  const focusKey = pbFocusKey(body);
+  { const cur = state.editElSet.size <= 1 && state.editEl != null ? els()[state.editEl] : null;
+    pbReleaseExcept(cur?.type === "video" && cur.url ? [`video:${cur.url}`] : [], "video"); }
   // 다중 선택: 개별 속성 대신 요약 + 일괄 동작
   if (state.editElSet.size > 1) {
     empty.hidden = true; body.hidden = false;
@@ -2412,15 +2447,16 @@ function renderDesignPanel() {
     { const wrap = elx("label", null, "영상 URL");
       const input = document.createElement("input"); input.type = "text"; input.value = el.url || "";
       input.placeholder = "https://…  또는 아래에서 파일 선택";
-      input.oninput = () => { el.url = input.value; };
-      input.onchange = () => { el.url = input.value; repaintEls(); commitEls(["url"]); };
+      // 파일이 바뀌면 예전 파일에 맞춘 재생 구간은 지운다(매주 Base를 복제해 새 영상을 올릴 때 지난주 구간이 남지 않게)
+      const newMedia = (url) => { if (url !== el.url) { delete el.play_start; delete el.play_end; } el.url = url; };
+      input.onchange = () => { newMedia(input.value); repaintEls(); commitEls(["url", "play_start", "play_end"]); };
       wrap.appendChild(input); target.appendChild(wrap);
       // 로컬 파일 업로드
       const file = document.createElement("input"); file.type = "file"; file.accept = "video/*";
       file.onchange = async () => {
         if (!file.files[0]) return;
         msg("add-msg", "영상 업로드 중…");
-        try { const { url } = await uploadFile(file.files[0]); el.url = url; input.value = url; repaintEls(); commitEls(["url"]); msg("add-msg", "업로드 완료"); }
+        try { const { url } = await uploadFile(file.files[0]); newMedia(url); input.value = url; repaintEls(); commitEls(["url", "play_start", "play_end"]); msg("add-msg", "업로드 완료"); }
         catch (e) { msg("add-msg", e.message, true); }
       };
       target.appendChild(file);
@@ -2433,9 +2469,9 @@ function renderDesignPanel() {
       const wrap = elx("div", "pb-wrap");
       wrap.appendChild(m);
       wrap.appendChild(createPlayBar({
-        media: m, range: el, label: "영상 재생 구간",
+        media: m, range: el, label: "영상 재생 구간", fkey: "pb-video",
         onPlay: (x) => pbStartPreview(x, null),
-        onChange: (v) => { setPlayRangeFields(el, v); repaintEls(); commitEls(); },
+        onChange: (v) => { setPlayRangeFields(el, v); repaintEls(); commitEls(["play_start", "play_end"]); },
       }));
       target.appendChild(wrap);
     }
@@ -2536,6 +2572,7 @@ function renderDesignPanel() {
   actions.append(front, back, del);
   body.appendChild(actions);
   restoreScroll();   // 편집 후 재렌더에도 스크롤 위치 유지
+  pbRefocus(body, focusKey);
 }
 
 // re-fetch a content element's snapshot from its params via read tools
@@ -3514,6 +3551,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pageshow", (e) => { if (e.persisted) reconnectPresentWs(); });   // 뒤로·앞으로 캐시에서 돌아옴
 window.addEventListener("online", () => reconnectPresentWs());
 async function presentIndex(i) {
+  stopTrackPreview();   // 발표로 넘길 때 편집기 미리보기 소리가 같은 스피커로 섞이지 않게
   // 이 기기가 따라가는 세션(휴대폰 리모컨 · 📺 발표로 보내기 · 두 번 탭)만 넘긴다.
   // 그 세션의 발표 화면이 다른 예배를 보여 주고 있으면 확인을 받은 뒤 이 예배로 새로 시작(present_start).
   if (present.session !== DEFAULT_SESSION && presentSessions.length && !sessionRow(present.session)) sessionGone(present.session);
@@ -3828,15 +3866,17 @@ async function importSlidesFileCloud(file, ext, position) {
 // 트랙은 예배에 속하고 구간(시작~끝 슬라이드)을 가진다. 실제 재생은 발표 화면에서만.
 const tracks = () => state.service?.tracks || [];
 
+// 미리보기(사운드 탭 트랙 · 속성의 영상)를 모두 멈춘다 — 한 번에 하나만 소리 나고, 안 보이는 곳에선 아무것도 안 난다
 function stopTrackPreview() {
-  if (!previewAudio) return;
-  previewAudio.pause();
+  for (const m of pbMedia.values()) m.pause();
+  previewAudio?.pause();
   previewAudio = null;
 }
 
 // 오른쪽 패널 탭 [속성 | 사운드]. 사운드는 예전 ⚙예배 → "사운드 트랙…" 창이었다(2026-12-18 오너 요청 — 탭으로 떼고, 어느 장에서 나는지 보이게).
 let panelTab = "props";
 function setPanelTab(tab, { filter = null } = {}) {
+  const prevTab = panelTab;
   panelTab = tab === "sound" ? "sound" : tab === "history" && canHistory() ? "history" : "props";
   for (const b of document.querySelectorAll(".panel-tab")) {
     const on = b.dataset.ptab === panelTab;
@@ -3848,8 +3888,8 @@ function setPanelTab(tab, { filter = null } = {}) {
   $("sound-pane").hidden = panelTab !== "sound";
   $("history-pane").hidden = panelTab !== "history";
   if (panelTab === "history") { if (filter) setHistFilter(filter); else loadHistory(); }
+  if (panelTab !== prevTab || panelTab !== "sound") stopTrackPreview();   // 탭을 떠나면 미리듣기·영상 미리보기도 멈춘다(예전 창 닫기와 같다)
   if (panelTab === "sound") renderSoundList(true);
-  else stopTrackPreview();   // 탭을 떠나면 미리듣기도 멈춘다(예전 창 닫기와 같다)
 }
 
 // ===== 🩺 상태 점검 (콘텐츠 등록 · 외부 프로그램) =====
@@ -4840,6 +4880,7 @@ function renderSoundList(force) {
   if (!items.length) {
     list.appendChild(elx("p", "muted", "아직 사운드 트랙이 없습니다. “＋ 음악 파일 추가”로 mp3·m4a·wav 파일을 올리세요."));
   }
+  pbReleaseExcept(items.filter((t) => t.url).map((t) => `audio:${t.id}`), "audio");   // 지운 트랙의 미리듣기는 놓는다
   for (const t of items) {
     const row = elx("div", "sound-row");
 
@@ -4901,7 +4942,7 @@ function renderSoundList(force) {
       const m = pbMediaFor("audio", t.id, t.url);
       m.volume = t.volume == null ? 0.8 : t.volume;
       row.appendChild(createPlayBar({
-        media: m, range: t, label: `“${t.name || "트랙"}” 재생 구간`,
+        media: m, range: t, label: `“${t.name || "트랙"}” 재생 구간`, fkey: `pb:${t.id}`,
         onPlay: (x) => pbStartPreview(x, t.id),
         onChange: (v) => saveTrack(t.id, v),
       }));

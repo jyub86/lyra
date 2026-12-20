@@ -1,13 +1,15 @@
 // 플레이바 — 영상 요소·사운드 트랙의 파일 안 재생 구간(play_start · play_end)을 정한다. 편집기 전용(발표 출력엔 없다).
 //   [▶] 0:12.3 / 3:45.0   ───[■■■■■●■■■]───   (시작 손잡이 · 재생 위치 · 끝 손잡이)
 //   [현재 위치를 시작으로] [현재 위치를 끝으로] [구간 초기화]
-// 마우스·손가락 모두 포인터 이벤트로. 손잡이는 키보드(←/→ 0.5초 · Shift 5초)도.
+// 마우스·손가락 모두 포인터 이벤트로. 손잡이는 키보드(←/→ 0.5초 · Shift 5초)도 — 키는 바만 다시 그리고 잠깐 멈추거나(KEY_COMMIT_MS)
+// 손잡이를 떠날 때 한 번 저장한다. 저장하면 패널이 다시 그려지므로 부르는 쪽이 fkey(손잡이의 data-fkey)로 포커스를 되돌린다.
 // media(<audio>/<video>)는 부르는 쪽이 만들어 넘긴다 — 패널을 다시 그려도 같은 요소를 다시 붙이면 미리듣기가 끊기지 않는다.
 import { playRange, fmtTime } from "/shared/media-range.js";
 
 const MIN_GAP = 0.2;   // 시작과 끝 사이 최소 간격(초)
+const KEY_COMMIT_MS = 400;
 
-export function createPlayBar({ media, range, onChange, onPlay, label = "재생 구간" }) {
+export function createPlayBar({ media, range, onChange, onPlay, label = "재생 구간", fkey = null }) {
   let { start, end } = playRange(range);   // end null = 파일 끝
   const root = document.createElement("div");
   root.className = "playbar";
@@ -28,12 +30,14 @@ export function createPlayBar({ media, range, onChange, onPlay, label = "재생 
   const head = document.createElement("div"); head.className = "pb-head";
   const hS = handle("pb-h pb-hs", "구간 시작");
   const hE = handle("pb-h pb-he", "구간 끝");
+  if (fkey) { hS.dataset.fkey = `${fkey}:start`; hE.dataset.fkey = `${fkey}:end`; }
   track.append(sel, head, hS, hE);
 
   const acts = document.createElement("div");
   acts.className = "pb-acts";
-  const bS = btn("현재 위치를 시작으로", () => setRange(cur(), end, true));
-  const bE = btn("현재 위치를 끝으로", () => setRange(start, cur(), true));
+  // 지금 위치가 끝 뒤면 끝을 지운다(파일 끝까지) · 시작 앞이면 시작을 지운다(처음부터) — 0.2초짜리 구간이 되지 않게
+  const bS = btn("현재 위치를 시작으로", () => { const c = cur(); setRange(c, end != null && c >= end - MIN_GAP ? null : end, "start"); });
+  const bE = btn("현재 위치를 끝으로", () => { const c = cur(); setRange(c <= start + MIN_GAP ? 0 : start, c, "end"); });
   const bR = btn("구간 초기화", () => setRange(0, null, true));
   bR.classList.add("pb-reset");
   const info = document.createElement("span");
@@ -90,8 +94,10 @@ export function createPlayBar({ media, range, onChange, onPlay, label = "재생 
     }
     start = s; end = e;
     draw();
-    if (commit) onChange?.({ play_start: start > 0 ? start : null, play_end: end });
+    if (commit) { clearTimeout(keyT); keyT = null; onChange?.({ play_start: start > 0 ? start : null, play_end: end }); }
   }
+  let keyT = null;   // 키로 옮긴 뒤 아직 저장 안 한 것
+  const flushKeys = () => { if (keyT) setRange(start, end, true); };
 
   play.onclick = () => {
     if (media.paused) {
@@ -139,9 +145,12 @@ export function createPlayBar({ media, range, onChange, onPlay, label = "재생 
       const step = ev.shiftKey ? 5 : 0.5;
       const base = which === "start" ? start : endOr();
       const t = ev.key === "Home" ? 0 : ev.key === "End" ? dur() : base + (ev.key === "ArrowRight" ? step : -step);
-      if (which === "start") setRange(Math.min(t, endOr() - MIN_GAP), end, "start");
-      else setRange(start, Math.max(t, start + MIN_GAP), "end");
+      if (which === "start") setRange(Math.min(t, endOr() - MIN_GAP), end, false);
+      else setRange(start, Math.max(t, start + MIN_GAP), false);
+      media.currentTime = which === "start" ? start : endOr();
+      clearTimeout(keyT); keyT = setTimeout(flushKeys, KEY_COMMIT_MS);
     });
+    h.addEventListener("blur", flushKeys);
   }
 
   // 미리 재생은 구간 끝에서 멈춘다(구간 밖을 끌어 찾는 건 자유)

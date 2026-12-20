@@ -11,6 +11,10 @@ describe("요약 함수(순수)", () => {
     expect(describeElements([txt("A")], [txt("B")])).toMatchObject({ cat: "text", summary: "글자 고침", quote: ["A", "B"], detail: "“A” → “B”" });
     expect(describeElements([txt("A")], [txt("A", { x: 0.3 })])).toMatchObject({ cat: "move", summary: "위치·크기 바꿈" });
     expect(describeElements([txt("A")], [txt("A", { color: "#000", font: "X" })])).toMatchObject({ cat: "style", summary: "색·글꼴 바꿈", detail: "색 · 글꼴" });
+    // 영상 재생 구간만 바꾼 저장은 "재생 구간 바꿈"(색·글꼴이 아니다)
+    const vid = (o = {}) => ({ type: "video", url: "/uploads/v.mp4", x: 0, y: 0, w: 1, h: 1, ...o });
+    expect(describeElements([vid()], [vid({ play_start: 3, play_end: 5 })])).toMatchObject({ cat: "range", summary: "재생 구간 바꿈" });
+    expect(summarizeEdit({ tool: "update_elements", args: { patch: { play_start: 3, play_end: null } }, result: { changed: 2 } }).detail).toBe("재생 구간");
     expect(describeElements([txt("A")], [txt("A"), { type: "image", url: "/uploads/a.webp" }])).toMatchObject({ cat: "add-el", detail: "더함: 그림" });
     expect(describeElements([txt("A"), txt("B")], [txt("A")])).toMatchObject({ cat: "rm-el", summary: "요소 지움" });
     expect(describeElements([txt("A")], [txt("B", { y: 0.5 })])).toMatchObject({ cat: "text+move", summary: "글자 고침 · 위치·크기 바꿈" });

@@ -27,6 +27,7 @@ const TREES = [
 ];
 const VIEW_FILES = [
   ["client/shared/layer-renderer.js", "v/_/layer-renderer.js"],
+  ["client/shared/media-range.js", "v/_/media-range.js"],   // layer-renderer가 ./media-range.js로 부른다
   ["client/shared/api.js", "v/_/api.js"],
   ["client/shared/styles/slide.css", "v/_/slide.css"],
   ["client/shared/favicon.svg", "v/_/favicon.svg"],

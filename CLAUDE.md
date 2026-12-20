@@ -28,6 +28,16 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.47 (재생 구간 — 영상·음원을 중간부터 / 여기까지)** — 구현 기준(현행). 2026-12-20 오너 요청(핫픽스)
+> - 영상 요소(`elements[].type === "video"`)와 사운드 트랙(`services.tracks[]`)에 선택 필드 **`play_start`·`play_end`(초)**. 없으면 예전 그대로(시험이 지킨다).
+>   규칙은 `client/shared/media-range.js` 하나(`applyPlayRange` — 발표·편집 미리보기·공개 보기 공용, layer-renderer가 `./media-range.js`로 부른다 → 보기 화면 사본 `v/_/media-range.js`).
+>   시작 지점부터 틀고 끝 지점에서 파일 끝처럼 멈춘다(영상은 마지막 장면 그대로) · 반복이면 구간 안에서 돈다. 트랙은 끝 지점이나 끝 장 중 먼저 오는 곳에서 멈추고, 다 튼 뒤엔 같은 구간 안에서 다시 틀지 않는다(구간을 나갔다 오면 다시 시작 지점부터).
+> - 도구: `add_track`·`update_track`이 받는다(null = 지움) · 영상 요소는 `set_slide_elements`·`update_elements` 그대로. 화면 = 편집기 플레이바(`client/editor/playbar.js` — ▶ 미리 재생 · 시간 · 시작/끝 손잡이 끌기(포인터 = 마우스·손가락, 키보드 ←/→) · 현재 위치를 시작으로/끝으로 · 구간 초기화)를
+>   영상 요소 속성과 사운드 탭 트랙마다(예전 "▶ 미리듣기" 단추 대신). **발표 출력에는 아무것도 없다.** 시험 `tests/e2e-playrange.js` 45개(설치판 서버 스스로 · 데스크톱/아이패드 820/휴대폰 390).
+> - **리뷰 손보기(PR #35)**: 파일(url)을 바꾸면 구간을 지운다(편집기 URL·올리기 · `update_track`에 구간을 같이 안 보냈을 때) · 파일 길이를 알면 맞춘다(`fitToDuration` — 시작 ≥ 길이 − 0.1초면 구간을 버리고 예전처럼, 끝 ≥ 길이면 파일 끝. Chromium이 1초에 12번 seek하던 것) ·
+>   편집기 미리보기는 **한 번에 하나 · 안 보이면 멈춤**(고른 영상 요소가 아니게 되면 놓는다 `pbRelease` · 탭 바꾸기 · 요소 지우기 · 예배 바꾸기 · 발표로 넘기기 = `stopTrackPreview`가 모두 멈춘다) ·
+>   손잡이 키보드는 바만 움직이고 400ms 멈추거나 떠날 때 한 번 저장 + 다시 그린 뒤 포커스(`fkey`) · 끝 뒤에서 "현재 위치를 시작으로" = 끝을 지움 · 기록 탭 "재생 구간 바꿈" · 여러 장 적용(`commitEls(["play_start","play_end"])`).
+
 > ⚠️ **v4.46 (클라우드 PWA — 앱으로 설치: PC 크롬·엣지 · 아이폰 · 아이패드)** — 구현 기준(현행). 2026-12-20 오너 요청 "pwa도 지원하도록 해줘"
 > - **클라우드 빌드만**: `cloud/scripts/build-assets.js`가 `cloud/pwa/`(매니페스트 · 아이콘 · sw.js)를 public/에 두고, **편집기 HTML(/editor/ · /)에만** 머리 태그를 넣는다 —
 >   `<link rel="manifest" crossorigin="use-credentials">`(Access 뒤라 쿠키 없이 받으면 302) · theme-color · apple-mobile-web-app-*(상태 막대 black-translucent) · apple-touch-icon · viewport-fit=cover.

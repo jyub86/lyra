@@ -19,6 +19,7 @@ export const clip = (s, n) => { const t = String(s ?? ""); return t.length > n ?
 // 요소 필드 → 무엇이 바뀌었나
 const POS = new Set(["x", "y", "w", "h", "rotation", "rotate"]);
 const TEXT = new Set(["text", "html"]);
+const RANGE = new Set(["play_start", "play_end"]);   // 영상의 재생 구간(v4.46) — 색·글꼴이 아니다
 const STYLE_NAMES = { color: "색", font: "글꼴", size: "글자 크기", weight: "굵기", align: "정렬", valign: "정렬", line_height: "줄 간격",
   opacity: "투명도", fill: "채우기 색", stroke: "테두리", stroke_width: "테두리", radius: "모서리", url: "그림", shadow: "그림자",
   italic: "기울임", underline: "밑줄", letter_spacing: "자간", verse_no_color: "절 번호 색", fit: "맞춤", effect: "효과" };
@@ -29,7 +30,7 @@ const textOf = (e) => (e && e.type === "text" ? oneLine(e.html ?? e.text) : "");
 
 // 예전 요소 배열과 새 배열을 견준다 → { text:[old,new]|null, move, style:Set, content, added:[type], removed:[type] }
 export function diffElements(oldEls = [], newEls = []) {
-  const out = { text: null, move: false, style: new Set(), content: false, added: [], removed: [] };
+  const out = { text: null, move: false, range: false, style: new Set(), content: false, added: [], removed: [] };
   const n = Math.min(oldEls.length, newEls.length);
   // 개수가 다르면 앞에서부터 짝지은 뒤 남는 것을 더함·지움으로 본다(요소에 id가 없다 — 편집기는 순서를 지킨다).
   for (let i = 0; i < n; i++) {
@@ -42,6 +43,7 @@ export function diffElements(oldEls = [], newEls = []) {
         if (ta !== tb && !out.text) out.text = [ta, tb];
         else if (ta === tb && !out.text) { /* 같은 글을 다른 모양으로(굵게·줄바꿈) — 서식으로 본다 */ out.style.add("서식"); }
       } else if (POS.has(k)) out.move = true;
+      else if (RANGE.has(k)) out.range = true;
       else if (k === "content" || k === "params" || k === "field" || k === "bind") out.content = true;
       else out.style.add(STYLE_NAMES[k] || "서식");
     }
@@ -69,6 +71,7 @@ export function describeElements(oldEls, newEls) {
   }
   if (d.content) { parts.push("본문 바꿈"); cats.push("content"); }
   if (d.move) { parts.push("위치·크기 바꿈"); cats.push("move"); }
+  if (d.range) { parts.push("재생 구간 바꿈"); cats.push("range"); }
   if (d.style.size) {
     parts.push("색·글꼴 바꿈"); cats.push("style");
     details.push([...d.style].join(" · "));
@@ -82,7 +85,7 @@ export function describeElements(oldEls, newEls) {
 const titleOf = (s) => (s ? outlineRow(s).title : null);
 const n장 = (n) => (n > 1 ? ` ${n}장` : "");
 const bgName = (bg) => (!bg ? "테마 기본" : bg.type === "video" ? "영상" : bg.type === "image" ? "그림" : bg.type === "gradient" ? "그라데이션" : bg.type === "color" ? "단색" : bg.type || "");
-const PATCH_NAMES = { ...STYLE_NAMES, x: "위치", y: "위치", w: "크기", h: "크기", text: "글자", html: "글자" };
+const PATCH_NAMES = { ...STYLE_NAMES, x: "위치", y: "위치", w: "크기", h: "크기", text: "글자", html: "글자", play_start: "재생 구간", play_end: "재생 구간" };
 
 // 지운 장들의 제목 한 줄: “제목” 외 n장
 function namedSlides(rows, n = rows.length) {

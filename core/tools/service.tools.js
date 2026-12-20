@@ -58,6 +58,8 @@ function tracksFromPortable(tracks, newSlideIds) {
     loop: t.loop !== false,
     volume: t.volume == null ? 0.8 : t.volume,
     fade_in: t.fade_in == null ? 0.15 : t.fade_in,
+    ...(t.play_start != null ? { play_start: t.play_start } : {}),
+    ...(t.play_end != null ? { play_end: t.play_end } : {}),
   })).filter((t) => t.url);
 }
 

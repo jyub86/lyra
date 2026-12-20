@@ -13,6 +13,7 @@ import { loginDeadline, loginStage, bannerStage, loginText, isAuthLost, RELOGIN_
 // 앱 안 확인창·알림·입력창·토스트 — 브라우저 기본 confirm/alert/prompt는 쓰지 않는다(tests/dialog.test.js가 지킨다).
 // 크롬·엣지는 기본 대화상자를 띄우면 ▶ 발표로 연 발표 창의 전체 화면을 꺼 버린다(예배 중 프로젝터에 창틀이 나온다).
 import { ui, isDialogOpen } from "/shared/dialog.js";
+import { initPwa } from "/shared/pwa.js";
 import { peerLabel, groupByPerson, personTitle, peopleBySlide } from "/shared/presence-view.js";
 // 어디서 소리가 나나(사운드 트랙 구간 · 소리 켠 영상) — 사운드 탭과 썸네일 스피커 표시가 같이 쓴다(시험 tests/sound-usage.test.js)
 import { trackWindow, slideSoundMap, soundVideos, rangeText, soundTitle } from "/shared/sound-usage.js";
@@ -5991,6 +5992,8 @@ function applyCloudUi(w = {}) {
   const v = $("app-version");
   if (v) v.textContent = "Lyra 클라우드";
   showAccount(w);
+  // 앱으로 설치(PWA) — 매니페스트가 있는 클라우드 빌드에서만 돈다(설치판은 아무것도 안 한다). 계정 메뉴의 "앱으로 설치"를 누를 때만 설치 창.
+  initPwa({ button: $("install-app"), presentersHere: () => presentersHere(), closeMenus });
 }
 
 // ===== 계정 · 로그아웃 (클라우드) =====

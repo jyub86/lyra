@@ -109,6 +109,8 @@
           <span id="account-role" class="acct-role"></span>
         </div>
         <p id="account-note" class="acct-note muted">로그아웃하면 이 브라우저의 Lyra 로그인이 끝나고 로그인 화면으로 갑니다. 다시 들어오려면 이메일로 받은 코드를 넣습니다.</p>
+        <!-- 앱으로 설치(PWA — 클라우드 빌드만, client/shared/pwa.js). 저절로 뜨는 설치 권유는 없다 — 여기서 누를 때만. 이미 앱으로 열었으면 숨는다. -->
+        <button id="install-app" class="menu-item" type="button" hidden><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-download"/></svg>앱으로 설치 <span class="mi-sub">PC · 아이폰 · 아이패드</span></button>
         <button id="logout-btn" class="menu-item acct-logout" type="button">↪ 로그아웃</button>
       </div>
     </div>

@@ -142,7 +142,7 @@ npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8787/mcp --transport 
 
 ## 아직 아닌 것
 
-- 영상 정리 Cron(4단계) · 오프라인 발표 PWA(3단계).
+- 영상 정리 Cron(4단계) · 오프라인 발표 준비(3단계 — 앱 설치(PWA)·서비스 워커 껍데기는 v4.46에 있다: `cloud/pwa/` · CLAUDE.md v4.46. 오프라인 캐시는 그 서비스 워커를 늘린다).
 - 편집기 실행 취소의 actor — 지금은 `tab:<id>`로 내 변경을 찾는다(클라우드 HTTP actor는 이메일이라 3단계에서 맞춘다).
 - 예전(2025년판) MCP 클라이언트는 무상태라 `client` 이름을 못 남긴다(2026-07-28판은 요청마다 실어 와서 남는다).
 

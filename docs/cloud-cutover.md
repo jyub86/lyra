@@ -177,11 +177,15 @@
        Claude Code `claude mcp remove lyra -s user` → `claude mcp add lyra -s user -- bun run <저장소>/adapters/mcp.js`, Claude Desktop 커넥터 끄기.
 6. [ ] `npx wrangler secret delete LYRA_MIGRATE_TOKEN`. 클라우드 리소스는 바로 지우지 말고 한두 주 읽기 전용으로 둔다.
        공개를 바로 닫으려면 보기 링크 Bypass 앱만 지운다(`/v/`가 다시 Access 로그인으로 막힌다).
+7. [ ] **서비스 워커 끄기**(v4.46 이상이었다면): 클라우드를 접거나 Worker를 v4.46 이전으로 되돌릴 때는 끄기용 sw.js를 낸다 — 6-2절.
+       안 하면 편집기를 열었던 브라우저마다 옛 서비스 워커가 남는다.
 
 클라우드 안에서 잘못 지운 것 하나를 되살리는 일은 되돌리기가 아니다 — 예배 스냅샷(`get_service_snapshots` → `import_service`)이나 DO의
 시점 복구(PITR, 30일)를 쓴다.
 
 ### 6-1. Worker만 예전 버전으로 되돌릴 때(`wrangler rollback`) — 바꾼 기록(v4.45)이 남기는 것
+
+> **v4.46(앱으로 설치) 이전으로 되돌릴 때는 끄기용 sw.js도 같이 낸다** — 6-2절 2번. 안 그러면 브라우저마다 옛 서비스 워커가 남는다.
 
 v4.45는 교회 DO에 표 둘(`edit_log` · `slide_versions`)과 `slides`의 트리거 둘(`slide_versions_on_update` · `slide_versions_on_delete`)을 만든다.
 Worker를 그 전 버전으로 되돌려도 **표와 트리거는 DO에 남는다**(예전 코드는 지우지 않고, 예전 코드에는 지울 길도 없다).
@@ -203,6 +207,27 @@ Worker를 그 전 버전으로 되돌려도 **표와 트리거는 DO에 남는�
   (되돌린 동안 주보 Base 스냅샷이 뜰 때 오래된 자동 스냅샷부터가 아니라 오래된 것부터 빠진다 — 자동은 최대 14개라 Base 30개 중 최근 16개 이상은 남는다).
   또 예전 코드의 `get_service_snapshots`는 역할을 가리지 않아(읽기) **되돌린 동안은 검토자·자동화 봇도 자동 스냅샷을 읽는다** — v4.45는 자동 스냅샷을 편집자·관리자에게만,
   봇에게는 Base 등 그 밖의 것만 준다(검토자는 이 도구를 못 부른다).
+
+### 6-2. 서비스 워커(앱으로 설치 · v4.46) 끄기 — 문제가 생겼을 때 · v4.46 이전으로 되돌릴 때
+
+v4.46부터 편집기를 연 브라우저(설치한 앱 포함)에 서비스 워커(`/sw.js`, 범위 `/`)가 등록된다. 이 워커는 새 버전을 **기다린다**(skipWaiting 없음) —
+고친 sw.js를 올려도 그 브라우저의 Lyra 창(며칠 열어 둔 발표 창 포함)을 모두 닫을 때까지 옛 워커가 남는다. 또 Worker를 v4.46 이전으로 되돌리면
+`/sw.js`가 404가 되는데 브라우저는 이미 있는 등록을 **지우지 않는다**(네트워크 먼저라 해롭진 않지만 아무도 모르는 채 계속 가로챈다).
+그래서 끌 때는 **끄기용 sw.js**를 낸다 — `cloud/pwa/sw-killswitch.js`(저장소에만 있고 평소엔 서빙하지 않는다):
+설치되면 바로 활성(`skipWaiting`) → `lyra-shell-*` 캐시 삭제 → `registration.unregister()`. **열린 창을 새로 고치거나 옮기지 않는다**(navigate·reload·claim 없음) —
+발표 중인 창은 그대로 돌고, 다음에 열 때부터 서비스 워커가 없다. fetch 처리기가 없어 그 사이 요청도 그냥 네트워크로 간다.
+
+1. [ ] **서비스 워커만 끄기**(앱은 그대로 v4.46 이상): 빌드 뒤 끄기용으로 덮어쓰고 배포한다.
+       ```sh
+       cd cloud && bun run scripts/build-assets.js && cp pwa/sw-killswitch.js public/sw.js && npx wrangler deploy --message "서비스 워커 끄기"
+       ```
+       `_headers`의 `/sw.js` no-cache와 편집기의 `updateViaCache: "none"` 덕분에 브라우저는 다음 확인(편집기를 열 때 · 열어 둔 편집기는 한 시간 안)에 끄기용을 받는다.
+       다시 켜려면 평소처럼 빌드해서 배포한다(그때 편집기가 다시 등록한다).
+2. [ ] **Worker를 v4.46 이전으로 되돌릴 때**(`wrangler rollback` · 6-1절): 예전 버전에는 `/sw.js`가 없으므로 되돌린 뒤 **끄기용 sw.js를 같이 둔다** —
+       예전 커밋으로 `public/`을 빌드하고 `cp <이 저장소>/cloud/pwa/sw-killswitch.js public/sw.js`(+ `_headers`에 `/sw.js` · `Cache-Control: no-cache`) 뒤 `wrangler deploy`
+       (`rollback`은 예전 자산을 그대로 올리므로 끄기용 파일을 넣을 수 없다 — 예전 커밋에서 다시 배포한다). 이 파일은 예전 편집기와 아무 관계가 없어 같이 둬도 안전하다.
+3. [ ] 확인: 크롬 `chrome://serviceworker-internals`(또는 개발자 도구 → Application → Service workers)에서 Lyra 등록이 사라지고, Cache Storage에 `lyra-shell-*`가 없다.
+       열려 있던 발표 창은 그대로(새로 고침 없음).
 
 ## 7. 시험(이 체크리스트가 실제로 도는지)
 

@@ -85,6 +85,11 @@ const armSeekLog = (P) => P.evaluate(() => { window.__seeks = []; if (!window.__
 const seeks = (P) => P.evaluate(() => window.__seeks || []);
 const vid = (P) => P.evaluate(() => { const v = document.querySelector("#deck video.el-video"); return v ? { t: v.currentTime, paused: v.paused } : null; });
 const aud = (P) => P.evaluate(() => { const a = document.querySelector("audio[data-track-id]"); return a ? { t: a.currentTime, paused: a.paused } : null; });
+// 편집기 가운데 캔버스(#preview)의 영상 요소 — 발표 중인 장이면 발표 화면을 따라간다(2026-12-21)
+const pv = (E) => E.evaluate(() => { const v = document.querySelector("#preview > .layer-elements video.el-video"); return v ? { t: v.currentTime, paused: v.paused, follow: v.dataset.liveFollow === "1", muted: v.muted } : null; });
+const pickSlide = (E, id) => E.evaluate((i) => document.querySelector(`#slide-list .slide-row[data-id="${i}"]`)?.click(), id);
+const armPvSeeks = (E) => E.evaluate(() => { window.__pvs = []; if (!window.__pvHook) { window.__pvHook = 1; document.addEventListener("seeking", (e) => { if (e.target.closest?.("#preview")) window.__pvs.push(e.target.currentTime); else if (e.target.classList?.contains("pb-video")) (window.__pbs ||= []).push(e.target.currentTime); }, true); } });
+const near = (a, b, tol) => a != null && b != null && Math.abs(a - b) < tol;
 const editorUp = (E) => E.evaluate(() => { if (!window.__upHook) { window.__upHook = 1; window.__ups = []; document.addEventListener("pointerup", () => window.__ups.push(Date.now()), true); document.addEventListener("click", () => window.__ups.push(Date.now()), true); } window.__ups = []; });
 const lastUp = (E) => E.evaluate(() => window.__ups?.[0] ?? null);
 async function tapTrack(E, frac, { touch = false, row = 0 } = {}) {
@@ -281,6 +286,77 @@ try {
   await R.locator("#live-media .lm-play").first().click();
   await waitFor(async () => !(await vid(P1))?.paused, 3000);
 
+  // ---- 캔버스 미리보기가 발표 화면을 따라간다(2026-12-21 오너 요청) — 같은 장을 보고 있을 때만 ----
+  {
+    await goto(0);
+    await waitFor(async () => !(await vid(P1))?.paused, 3000);
+    await pickSlide(E, ids[0]); await pickSlide(R, ids[0]);
+    await sleep(600);
+    const syncOk = async (Ed, tol = 0.7) => { const [a, b] = await Promise.all([pv(Ed), vid(P1)]); return a?.follow && b && near(a.t, b.t, tol) && a.paused === b.paused; };
+    check("미리보기: 발표 중인 장을 보면 캔버스 영상이 발표 화면 위치·재생을 따른다", await waitFor(() => syncOk(E), 4000), JSON.stringify([await pv(E), await vid(P1)]));
+    check("미리보기: 캔버스 영상은 음소거 그대로", (await pv(E))?.muted === true);
+    await tapTrack(E, 0.25);   // 2.5초(구간 2–8 안)
+    check("미리보기: 이 편집기에서 옮기면 캔버스도 그 자리(2.5초)로", await waitFor(async () => { const a = await pv(E); return a && a.t >= 2.2 && a.t < 3.6; }, 2500), JSON.stringify(await pv(E)));
+    // 흔들림 없음 — 같은 자리를 도는 동안(구간 끝 전 3초) 캔버스 영상을 옮기지 않는다
+    await sleep(500); await armPvSeeks(E); await sleep(3000);
+    const jitter = await E.evaluate(() => window.__pvs.length);
+    check("미리보기: 어긋남이 0.5초 안이면 옮기지 않는다(3초 동안 seek 0)", jitter === 0, String(jitter));
+    if (SHOTS) await E.screenshot({ path: join(SHOTS, "desktop-preview-follow.png") });
+    await E.locator("#live-media .lm-play").first().click();
+    check("미리보기: ⏸ → 캔버스 영상도 멈춤(같은 자리)", await waitFor(async () => { const [a, b] = await Promise.all([pv(E), vid(P1)]); return a?.paused && b?.paused && near(a.t, b.t, 0.6); }, 3000), JSON.stringify([await pv(E), await vid(P1)]));
+    await tapTrack(R, 0.6);    // 다른 기기에서 멈춘 채 6초로
+    check("미리보기: 다른 기기가 옮기면 이 편집기 캔버스도(멈춘 채 6초)", await waitFor(async () => { const a = await pv(E); return a && a.paused && near(a.t, 6, 0.6); }, 4000), JSON.stringify(await pv(E)));
+    check("미리보기: 옮긴 다른 기기 편집기 캔버스도(6초)", await waitFor(async () => { const a = await pv(R); return a && a.paused && near(a.t, 6, 0.6); }, 4000), JSON.stringify(await pv(R)));
+    await R.locator("#live-media .lm-play").first().click();
+    check("미리보기: 다른 기기 ▶ → 캔버스도 다시 재생", await waitFor(async () => { const a = await pv(E); return a && !a.paused; }, 4000), JSON.stringify(await pv(E)));
+    await api("present_media", { op: "seek", t: 3 });
+    check("미리보기: present_media seek(3초)도 따른다", await waitFor(async () => { const a = await pv(E); return a && a.t >= 2.7 && a.t < 4.2; }, 4000), JSON.stringify(await pv(E)));
+    // 어긋남 고치기 — 캔버스를 2.5초 밀어 두면 다음 틱에 발표 화면 자리로
+    await E.evaluate(() => { const v = document.querySelector("#preview > .layer-elements video.el-video"); v.currentTime = Math.min(7.5, v.currentTime + 2.5); });
+    check("미리보기: 0.5초 넘게 어긋나면 발표 화면 위치로 다시 맞춘다", await waitFor(() => syncOk(E, 0.6), 2500), JSON.stringify([await pv(E), await vid(P1)]));
+    // 구간(2–8초)을 지킨다 — 구간 앞으로 밀어도 발표 화면 자리(구간 안)로
+    await E.evaluate(() => { document.querySelector("#preview > .layer-elements video.el-video").currentTime = 0.2; });
+    check("미리보기: 구간 앞(0.2초)으로 밀려도 구간 안 발표 위치로", await waitFor(async () => { const a = await pv(E); return a && a.t >= 1.95 && a.t <= 8.01 && (await syncOk(E, 0.7)); }, 2500), JSON.stringify(await pv(E)));
+    // 플레이바 미리보기(오른쪽 속성 — #preview 밖)는 건드리지 않는다
+    {
+      const box = await E.locator("#preview").boundingBox();
+      await E.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.4);
+      const bar = E.locator("#props-pane .playbar").first();
+      const hasBar = await waitFor(() => bar.isVisible(), 3000);
+      check("플레이바 미리보기: 영상 요소를 고르면 속성 플레이바", hasBar);
+      if (hasBar) {
+        await E.waitForFunction(() => !document.querySelector("#props-pane .playbar")?.classList.contains("pb-loading"), null, { timeout: 8000 }).catch(() => {});
+        await E.locator("#props-pane .pb-play").click();
+        await sleep(700);
+        await E.evaluate(() => { window.__pbs = []; });
+        const pb0 = await E.evaluate(() => { const v = document.querySelector("#props-pane video.pb-video"); return v ? { t: v.currentTime, paused: v.paused } : null; });
+        await api("present_media", { op: "seek", t: 6.5 });
+        await api("present_media", { op: "pause" });
+        await sleep(1500);
+        const pb1 = await E.evaluate(() => { const v = document.querySelector("#props-pane video.pb-video"); return v ? { t: v.currentTime, paused: v.paused } : null; });
+        const pbs = await E.evaluate(() => window.__pbs.length);
+        check("플레이바 미리보기: 발표 조작이 와도 그대로 재생(seek 0 · 멈추지 않음)", pb0 && !pb0.paused && pb1 && !pb1.paused && pbs === 0 && pb1.t > pb0.t, JSON.stringify({ pb0, pb1, pbs }));
+        check("플레이바 미리보기 중에도 캔버스는 발표 화면을 따른다(멈춤 · 6.5초)", await waitFor(async () => { const a = await pv(E); return a && a.paused && near(a.t, 6.5, 0.6); }, 3000), JSON.stringify(await pv(E)));
+        await E.locator("#props-pane .pb-play").click();   // 미리 재생 멈춤
+        await E.keyboard.press("Escape");
+      }
+    }
+    // 다른 장을 보면 따라가지 않는다 — 멈춘 발표와 상관없이 평소처럼 저절로 재생
+    await pickSlide(E, ids[4]);
+    await sleep(900);
+    const other = await pv(E);
+    check("미리보기: 발표 중이 아닌 장(다른 영상)은 따라가지 않고 평소처럼 재생", other && !other.follow && !other.paused, JSON.stringify(other));
+    await pickSlide(E, ids[0]);
+    check("미리보기: 발표 중인 장으로 돌아오면 다시 따른다(멈춤)", await waitFor(async () => { const a = await pv(E); return a?.follow && a.paused && near(a.t, 6.5, 0.6); }, 3000), JSON.stringify(await pv(E)));
+    // 발표가 다른 장으로 가면(이 장은 이제 발표 중 아님) 손을 떼고 평소처럼 다시 튼다
+    await goto(3);
+    check("미리보기: 발표가 다른 장으로 넘어가면 손을 떼고 다시 재생", await waitFor(async () => { const a = await pv(E); return a && !a.follow && !a.paused; }, 3000), JSON.stringify(await pv(E)));
+    await goto(0);
+    await api("present_media", { op: "play" });
+    await waitFor(async () => !(await vid(P1))?.paused, 3000);
+    await sleep(600);
+  }
+
   // ---- 위치 알림 빈도(리뷰 ②) — 1초에 한 번은 재생 중일 때만, 멈추면 4.5초 심장 박동 ----
   {
     await E.evaluate(() => { window.__ms = []; window.__msbc = new BroadcastChannel("lyra-present"); window.__msbc.onmessage = (e) => { if (e.data?.type === "media-state") window.__ms.push(e.data.tab); }; });
@@ -357,6 +433,15 @@ try {
     const b0 = await bgOn();
     const bgKeyStr = `bg:${b0?.src || ""}`;
     check("배경 영상 장: 편집기 바에 배경 영상 줄", await waitFor(() => E.evaluate((k) => [...document.querySelectorAll("#live-media .lm-row")].some((r) => r.dataset.key === k), bgKeyStr), 5000), bgKeyStr);
+    // 캔버스의 배경 영상도 따른다(소리는 내지 않는다 — 소리 켠 배경이라도 캔버스는 음소거)
+    {
+      await pickSlide(E, ids[6]);
+      await api("present_media", { op: "seek", key: bgKeyStr, t: 4 });
+      const pbg = () => E.evaluate(() => { const v = document.querySelector("#preview > .layer-bg video.bg-video"); return v ? { t: v.currentTime, paused: v.paused, follow: v.dataset.liveFollow === "1", muted: v.muted } : null; });
+      check("미리보기: 소리 켠 배경 영상도 캔버스가 발표 위치(4초)를 따른다 · 음소거", await waitFor(async () => { const a = await pbg(); return a?.follow && a.muted && a.t >= 3.6 && a.t < 5.5; }, 4000), JSON.stringify(await pbg()));
+      await pickSlide(E, ids[0]);
+      await sleep(300);
+    }
     await P1.evaluate(() => { window.__bsk = []; document.addEventListener("seeking", (e) => { if (e.target.classList?.contains("bg-video")) window.__bsk.push(e.target.currentTime); }, true); });
     const t0 = Date.now();
     await goto(7);
@@ -413,8 +498,12 @@ try {
     check(`${dev.name}: 단추·막대 44px · 화면 안`, sz.bw >= 44 && sz.bh >= 44 && sz.th >= 44 && sz.tw > 150 && sz.right <= sz.vw + 0.5, JSON.stringify(sz));
     await tapTrack(M, 0.7, { touch: true });
     check(`${dev.name}: 탭으로 옮기기(7초)`, await waitFor(async () => { const v = await vid(P1); return v && Math.abs(v.t - 7) < 0.6; }, 4000), JSON.stringify(await vid(P1)));
+    if (dev.w < 500) await M.click('#mobile-tabs button[data-pane="canvas"]').catch(() => {});
+    check(`${dev.name}: 편집 화면 캔버스도 발표 화면 위치(7초 근처)를 따른다`, await waitFor(async () => { const [a, b] = await Promise.all([pv(M), vid(P1)]); return a?.follow && b && near(a.t, b.t, 0.7); }, 4000), JSON.stringify([await pv(M), await vid(P1)]));
     await M.locator("#live-media .lm-play").first().tap();
     check(`${dev.name}: 탭 ⏸`, await waitFor(async () => (await vid(P1))?.paused, 4000));
+    check(`${dev.name}: 캔버스도 멈춤`, await waitFor(async () => (await pv(M))?.paused, 3000), JSON.stringify(await pv(M)));
+    if (SHOTS) await M.screenshot({ path: join(SHOTS, `${dev.name}-preview.png`) });
     await M.locator("#live-media .lm-play").first().tap();
     await waitFor(async () => !(await vid(P1))?.paused, 3000);
     if (SHOTS) { await sleep(400); await M.screenshot({ path: join(SHOTS, `${dev.name}.png`) }); }

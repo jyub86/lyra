@@ -23,7 +23,7 @@ migrateEditLog(db);
 migrateEditLog(db);   // 두 번 돌려도 같다(IF NOT EXISTS · 트리거는 이미 새 것)
 await reg.loadTools();
 
-let clock = Date.parse("2026-12-18T03:00:00Z");   // KST 낮 12시
+let clock = Date.parse("2036-12-18T03:00:00Z");   // KST 낮 12시 — 실제 날짜와 멀리(takeSnapshot의 taken_at은 진짜 시계라 가짜 날과 겹치면 "오늘 이미 떴다"로 읽혔다 · 2026-12-21에 터졌다)
 const now = () => clock;
 const { servicePayload } = await import("../../core/tools/service.tools.js");
 // 교회 DO와 같게: 스냅샷은 SQL만(R2 HEAD 없음) — 저장소 head를 세어 0인지 본다

@@ -1382,6 +1382,7 @@ function renderPreview() {
   const prev = $("preview");
   if (!slide) { prev.replaceChildren(); $("slide-pos").textContent = "—"; return; }
   renderSlideWithLayers(prev, slide, state.theme);
+  followPreview();   // 발표 중인 장이면 새로 그린 영상도 발표 화면 위치로
   renderEditLayer();
   const idx = slides().findIndex((s) => s.id === slide.id);
   const n = state.selectedSet.size;
@@ -1554,6 +1555,7 @@ function startMarquee(e) {
 function repaintEls() {
   const ov = $("preview")?.querySelector(":scope > .layer-elements");
   if (ov) renderElements(ov, els());
+  followPreview();
   renderEditLayer();
 }
 
@@ -3527,8 +3529,53 @@ function initLiveMedia() {
   const root = $("live-media");
   if (!root || liveMedia) return;
   liveMedia = createLiveMedia({ root, send: sendMediaCmd, canDrive: () => canDrive(), onLayout: syncTopbarHeight,
-    presentIndex: () => (present.live ? present.index : null) });
+    presentIndex: () => (present.live ? present.index : null), onUpdate: followPreview });
   liveMedia.setLive(present.live);
+}
+// ---- 캔버스 미리보기가 발표 화면을 따라간다(2026-12-21 오너 요청) ----
+// 편집기가 지금 발표 중인 그 장(같은 예배·같은 장)을 보여 주면, 가운데 캔버스(휴대폰·아이패드 편집 화면도 같은 #preview)의
+// 영상 요소·소리 켠 배경 영상이 발표 화면이 알린 위치·재생/멈춤을 따른다 — 이 편집기에서 옮겼든, 다른 편집기·리모컨·present_media든.
+// 새 서버 요청 없음: 이미 받는 media-state(liveMedia.snapshot())만 쓴다. 0.5초(DRIFT_S) 넘게 어긋날 때만 옮긴다(흔들림 없게).
+// 다른 장을 보거나 발표가 끝나면 손을 뗀다(멈춰 두었으면 다시 튼다 — 평소처럼 저절로 반복 재생).
+// 오른쪽 패널의 플레이바 미리보기(.pb-video — #preview 밖)는 건드리지 않는다. 캔버스는 늘 음소거(편집기는 소리를 내지 않는다).
+var DRIFT_S = 0.5;
+function followPreview() {
+  const prev = $("preview");
+  if (!prev) return;
+  const vids = [...prev.querySelectorAll(":scope > .layer-elements video.el-video, :scope > .layer-bg video.bg-video")];
+  const slide = selectedSlide();
+  const items = slide && presentingSlideId() === slide.id ? (liveMedia?.snapshot() || []) : [];
+  let n = 0;
+  for (const v of vids) {
+    v.muted = true;   // 소리 켠 배경 영상도 캔버스에서는 소리 없이(소리는 발표 화면에서만)
+    const key = v.classList.contains("bg-video") ? `bg:${v.getAttribute("src") || ""}` : `v:${slide?.id}:${n++}`;
+    const it = items.find((x) => x.key === key);
+    if (!it) { unfollowVideo(v); continue; }
+    followVideo(v, it);
+  }
+}
+function followVideo(v, it) {
+  if (!v._liveFollow) {
+    v._liveFollow = true;
+    v.dataset.liveFollow = "1";
+    // 새로 그린 영상(요소를 고치면 다시 만든다)은 위치를 알게 되는 대로 바로 맞춘다 — 다음 틱(200ms)까지 0초에서 돌지 않게
+    if (v.readyState < 1) v.addEventListener("loadedmetadata", () => followPreview(), { once: true });
+  }
+  if (it.paused && !v.paused) v.pause();
+  if (v.readyState < 1 || v.seeking || it.t == null) { if (!it.paused && v.paused && v.readyState >= 1) v.play?.().catch(() => {}); return; }
+  const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (it.d || Infinity);
+  const hi = Math.min(it.end ?? d, d);
+  const t = Math.max(it.start || 0, Math.min(it.t, hi - 0.05));
+  // 재생 중 알림 사이를 이어 그린 값이 구간 끝에 걸려 있으면(반복이 처음으로 돌아가는 틈) 옮기지 않는다 — 다음 알림이 정답을 준다
+  const atEdge = !it.paused && it.t >= hi - 0.06;
+  if (!atEdge && Math.abs(v.currentTime - t) > DRIFT_S) { try { v.currentTime = t; } catch {} }
+  if (!it.paused && v.paused) v.play?.().catch(() => {});
+}
+function unfollowVideo(v) {
+  if (!v._liveFollow) return;
+  v._liveFollow = false;
+  delete v.dataset.liveFollow;
+  if (v.paused && !v.ended) v.play?.().catch(() => {});   // 평소 미리보기 = 저절로 재생(구간이 다 끝나 멈춘 것은 그대로)
 }
 const WS_CALL_MS = 1500;
 let presentNonce = 0, wsCallSeq = 0, wsToolNames = new Set();

@@ -23,7 +23,7 @@ migrateEditLog(db);
 migrateEditLog(db);   // 두 번 돌려도 같다(IF NOT EXISTS · 트리거는 이미 새 것)
 await reg.loadTools();
 
-let clock = Date.parse("2026-12-18T03:00:00Z");   // KST 낮 12시
+let clock = Date.parse("2036-12-18T03:00:00Z");   // KST 낮 12시 — 실제 날짜와 멀리(takeSnapshot의 taken_at은 진짜 시계라 가짜 날과 겹치면 "오늘 이미 떴다"로 읽혔다 · 2026-12-21에 터졌다)
 const now = () => clock;
 const { servicePayload } = await import("../../core/tools/service.tools.js");
 // 교회 DO와 같게: 스냅샷은 SQL만(R2 HEAD 없음) — 저장소 head를 세어 0인지 본다
@@ -318,7 +318,8 @@ out.cascade_versions = db.get("SELECT COUNT(*) AS n FROM slide_versions").n - vB
 const totalLog = db.get("SELECT COUNT(*) AS n FROM edit_log").n;
 const totalVer = db.get("SELECT COUNT(*) AS n FROM slide_versions").n;
 clock += (KEEP_DAYS + 1) * 86400_000;
-db.run("UPDATE slide_versions SET replaced_at = ?", "2026-12-19T00:00:00.000Z");   // 트리거는 실제 시각을 쓴다 — 시험 시계에 맞춘다
+// 트리거는 실제 시각을 쓴다 — 시험 시계 기준으로 정리 기한(KEEP_DAYS)보다 하루 더 오래된 판으로 맞춘다
+db.run("UPDATE slide_versions SET replaced_at = ?", new Date(clock - (KEEP_DAYS + 1) * 86400_000).toISOString());
 await run("set_slide_hidden", { slide_id: afterIds[0], hidden: false });
 out.prune = { log_before: totalLog, log_after: db.get("SELECT COUNT(*) AS n FROM edit_log").n, ver_before: totalVer, ver_after: db.get("SELECT COUNT(*) AS n FROM slide_versions").n,
   meta: db.get("SELECT v FROM do_meta WHERE k = 'edit_log_pruned'")?.v };

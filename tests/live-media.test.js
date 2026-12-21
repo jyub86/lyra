@@ -113,3 +113,19 @@ test("직통 실패 문장은 이 브라우저에 발표 창이 최근 있었을
   expect(ed).toMatch(/=== present\.session\) bcPresenterAt = Date\.now\(\)/);
   expect(ed).toMatch(/const split = posted && Date\.now\(\) - bcPresenterAt < BC_PRESENTER_MS \?/);
 });
+
+test("캔버스 따라가기 — 리뷰 손보기(PR #37): 옛 구간·주소 알림은 기다림 · 리스트 보기의 그 장만 · 옮긴 뒤 2초 · 구간 끝 그대로 · 다른 예배 알림 버림", () => {
+  const ed = readFileSync(new URL("../client/editor/editor.js", import.meta.url), "utf8");
+  const blk = ed.slice(ed.indexOf("function followPreview()"), ed.indexOf("const WS_CALL_MS"));
+  expect(blk).toMatch(/state\.mode === "list" && prev\.dataset\.slideId === slide\.id/);
+  expect(ed).toMatch(/prev\.dataset\.slideId = slide\.id/);
+  expect(blk).toMatch(/if \(staleReport\(v, it\)\) \{ play\(\); return; \}/);
+  expect(blk).toMatch(/Math\.abs\(it\.d - v\.duration\) > 0\.25/);
+  expect(blk).toMatch(/const hi = Math\.min\(g\?\.end \?\? d, d\)/);
+  expect(blk).toMatch(/FOLLOW_SETTLE_MS/);
+  expect(blk).toMatch(/if \(g\?\.end != null && !g\.loop && v\.currentTime >= g\.end - 0\.05\) return;/);
+  expect(ed).toMatch(/if \(m\.service_id && present\.service_id && m\.service_id !== present\.service_id\) return;/);
+  // 캔버스는 늘 음소거 · 배경 소리는 미리 듣기(속성 · 사운드 탭)로만
+  expect(blk).toMatch(/v\.muted = true;/);
+  expect(ed).toMatch(/createPlayBar\(\{ media: m, ranged: false, label: "배경 영상 미리 듣기"/);
+});

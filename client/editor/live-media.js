@@ -15,7 +15,8 @@ const KEY_STEP = 5, KEY_STEP_BIG = 15;
 const ICON = { track: "♪ ", video: "", bg: "" };   // 영상 앞에는 ▶를 달지 않는다(재생 단추로 읽힌다)
 
 // presentIndex() = 이 편집기가 아는 발표 위치 — 알림의 장(index)이 다르면 영상 줄은 그리지 않는다(넘기는 사이의 옛 장 영상).
-export function createLiveMedia({ root, send, canDrive = () => true, onLayout = () => {}, presentIndex = () => null }) {
+// onUpdate() = 그릴 때마다(200ms 틱 · 알림 · 보낸 명령) — 편집기 캔버스 미리보기가 snapshot()을 따라가게(아래 followPreview).
+export function createLiveMedia({ root, send, canDrive = () => true, onLayout = () => {}, presentIndex = () => null, onUpdate = () => {} }) {
   const tabs = new Map();    // 발표 창 탭 id → { items, index, at, seq }
   let primary = null;        // 그릴 발표 창(처음 본 창을 계속 — 창이 둘이면 둘이 번갈아 그려 흔들리지 않게)
   let live = false;
@@ -222,6 +223,14 @@ export function createLiveMedia({ root, send, canDrive = () => true, onLayout = 
       r.track.setAttribute("aria-valuenow", String(Math.round(t * 10) / 10));
       r.track.setAttribute("aria-valuetext", known ? `${fmtTime(t)} / ${fmtTime(it.d)}${v.paused ? " · 멈춤" : ""}` : "불러오는 중");
     }
+    onUpdate();
+  }
+
+  // 지금 발표 화면의 재생 상태(보낸 값이 아직 안 돌아왔으면 그 값) — 편집기 캔버스 미리보기가 따라간다. 발표 중이 아니거나 소식이 없으면 [].
+  function snapshot() {
+    const s = live ? current() : null;
+    if (!s) return [];
+    return s.items.map((it) => ({ key: it.key, kind: it.kind, ...view(it, s.at), start: it.start || 0, end: it.end ?? null, d: it.d ?? null }));
   }
 
   function render() {
@@ -239,10 +248,10 @@ export function createLiveMedia({ root, send, canDrive = () => true, onLayout = 
     }
     const n = show ? items.length : 0;
     if (root.hidden === show || n !== shown) { shown = n; root.hidden = !show; onLayout(); }   // 줄 수가 바뀌어도 높이가 바뀐다(서랍 시작)
-    if (show) paint();
+    if (show) paint(); else onUpdate();
     if (show && !tick) tick = setInterval(() => { if (!current()) render(); else paint(); }, 200);
     else if (!show && tick) { clearInterval(tick); tick = null; }
   }
 
-  return { onState, setLive, reset, render };
+  return { onState, setLive, reset, render, snapshot };
 }

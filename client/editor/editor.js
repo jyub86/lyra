@@ -615,9 +615,10 @@ function pbMediaFor(kind, key, url) {
   let m = pbMedia.get(k);
   if (m && m._pbUrl !== url) { pbRelease(k); m = null; }
   if (!m) {
-    m = kind === "video" ? document.createElement("video") : new Audio();
+    m = kind === "audio" ? new Audio() : document.createElement("video");
     m.preload = "metadata"; m.playsInline = true; m._pbUrl = url;
     if (kind === "video") m.className = "pb-video";
+    else if (kind === "bgv" || kind === "sbgv") m.className = "pb-bgvideo";   // 소리 켠 배경 영상 미리 듣기(속성 · 사운드 탭)
     m.src = url;
     pbMedia.set(k, m);
   }
@@ -1380,8 +1381,9 @@ async function confirmRemove(id) { return (await askRemove(id)) ? removeSlide(id
 function renderPreview() {
   const slide = selectedSlide();
   const prev = $("preview");
-  if (!slide) { prev.replaceChildren(); $("slide-pos").textContent = "—"; return; }
+  if (!slide) { prev.replaceChildren(); delete prev.dataset.slideId; $("slide-pos").textContent = "—"; return; }
   renderSlideWithLayers(prev, slide, state.theme);
+  prev.dataset.slideId = slide.id;   // 캔버스가 지금 그린 장(타일 보기에선 renderPreview를 안 불러 예전 장이 남는다 — followPreview가 본다)
   followPreview();   // 발표 중인 장이면 새로 그린 영상도 발표 화면 위치로
   renderEditLayer();
   const idx = slides().findIndex((s) => s.id === slide.id);
@@ -3219,6 +3221,7 @@ function renderBgFields(bg) {
       if (sw) wrap.appendChild(sw);
     }
   }
+  renderBgListen(type === "video" ? bg : null);
   if (type === "image" || type === "video") {
     const file = document.createElement("input");
     file.type = "file"; file.accept = type === "video" ? "video/*" : "image/*";
@@ -3230,6 +3233,28 @@ function renderBgFields(bg) {
     };
     wrap.appendChild(file);
   }
+}
+
+// 소리 켠 배경 영상 미리 듣기(2026-12-21 오너 결정) — 캔버스는 늘 음소거라 배경 소리를 들어 볼 곳이 여기(와 사운드 탭)뿐이다.
+// 영상 요소의 플레이바와 같은 규칙: 한 번에 하나(pbStartPreview) · 누를 때만 · 장을 바꾸거나 탭을 떠나거나 발표로 가면 멈춘다. 구간은 없다(▶/⏸ + 위치).
+let bgListenSlide = null;
+function renderBgListen(bg) {
+  const slide = selectedSlide();
+  const url = bg?.type === "video" && bg.url && bg.muted === false && !state.editingTemplate ? bg.url : null;
+  pbReleaseExcept(url ? [`bgv:${url}`] : [], "bgv");
+  if (slide?.id !== bgListenSlide) {   // 다른 장으로 — 같은 배경이라도 듣던 것은 멈춘다
+    bgListenSlide = slide?.id ?? null;
+    for (const [k, m] of pbMedia) if (k.startsWith("bgv:")) m.pause();
+  }
+  if (!url) return;
+  const wrap = $("insp-bg-fields");
+  wrap.appendChild(elx("div", "pb-label", "미리 듣기"));
+  const m = pbMediaFor("bgv", url, url);
+  const box = elx("div", "pb-wrap bg-listen");
+  box.appendChild(m);
+  box.appendChild(createPlayBar({ media: m, ranged: false, label: "배경 영상 미리 듣기", onPlay: (x) => pbStartPreview(x, null) }));
+  wrap.appendChild(box);
+  wrap.appendChild(elx("p", "hint muted", "캔버스는 음소거입니다. ▶는 이 기기에서 소리와 함께 틀어 봅니다(발표 화면과 무관)."));
 }
 
 function buildBackground() {
@@ -3505,6 +3530,8 @@ if (presentBc) presentBc.onmessage = (e) => {
 var liveMedia = null;
 function onMediaState(m) {
   if ((m.session || DEFAULT_SESSION) !== present.session) return;
+  // 세션이 다른 예배로 바뀌는 순간의 옛 알림은 버린다(배경 키는 주소뿐이라 같은 배경이면 캔버스를 움직일 수 있었다)
+  if (m.service_id && present.service_id && m.service_id !== present.service_id) return;
   liveMedia?.onState(m);
 }
 async function sendMediaCmd(op, key, t) {
@@ -3539,12 +3566,15 @@ function initLiveMedia() {
 // 다른 장을 보거나 발표가 끝나면 손을 뗀다(멈춰 두었으면 다시 튼다 — 평소처럼 저절로 반복 재생).
 // 오른쪽 패널의 플레이바 미리보기(.pb-video — #preview 밖)는 건드리지 않는다. 캔버스는 늘 음소거(편집기는 소리를 내지 않는다).
 var DRIFT_S = 0.5;
+var FOLLOW_SETTLE_MS = 2000;   // 따라가려고 옮긴 뒤 재생이 다시 시작되고 이만큼은 또 옮기지 않는다(느린 망에서 정지 화면만 바뀌던 것)
 function followPreview() {
   const prev = $("preview");
   if (!prev) return;
   const vids = [...prev.querySelectorAll(":scope > .layer-elements video.el-video, :scope > .layer-bg video.bg-video")];
   const slide = selectedSlide();
-  const items = slide && presentingSlideId() === slide.id ? (liveMedia?.snapshot() || []) : [];
+  // 캔버스가 바로 그 장을 그리고 있을 때만(리스트 보기) — 타일 보기에선 숨은 #preview에 예전 장이 남아 있다
+  const shows = slide && state.mode === "list" && prev.dataset.slideId === slide.id;
+  const items = shows && presentingSlideId() === slide.id ? (liveMedia?.snapshot() || []) : [];
   let n = 0;
   for (const v of vids) {
     v.muted = true;   // 소리 켠 배경 영상도 캔버스에서는 소리 없이(소리는 발표 화면에서만)
@@ -3554,6 +3584,17 @@ function followPreview() {
     followVideo(v, it);
   }
 }
+// 발표 화면이 아직 예전 데이터를 틀고 있는가(발표 중 구간·주소를 고친 직후 — 발표 화면이 다시 그릴 때까지 0.5~2초).
+// 그때 옛 위치로 옮기면 캔버스 자신의 구간이 곧바로 되돌려 두 위치를 오갔다 → 알림이 캔버스와 같아질 때까지 기다린다.
+function staleReport(v, it) {
+  const g = v._range;
+  const start = g ? g.start : 0, end = g?.end ?? null;
+  if (Math.abs((it.start || 0) - start) > 0.05) return true;
+  if ((it.end == null) !== (end == null) || (end != null && Math.abs(it.end - end) > 0.05)) return true;
+  // 주소를 바꿨으면 길이가 다르다(같은 길이면 옮겨도 오가지 않는다)
+  if (it.d != null && Number.isFinite(v.duration) && v.duration > 0 && Math.abs(it.d - v.duration) > 0.25) return true;
+  return false;
+}
 function followVideo(v, it) {
   if (!v._liveFollow) {
     v._liveFollow = true;
@@ -3562,20 +3603,44 @@ function followVideo(v, it) {
     if (v.readyState < 1) v.addEventListener("loadedmetadata", () => followPreview(), { once: true });
   }
   if (it.paused && !v.paused) v.pause();
-  if (v.readyState < 1 || v.seeking || it.t == null) { if (!it.paused && v.paused && v.readyState >= 1) v.play?.().catch(() => {}); return; }
+  const play = () => { if (!it.paused && v.paused) v.play?.().catch(() => {}); };
+  if (v.readyState < 1 || v.seeking || it.t == null) { if (v.readyState >= 1) play(); return; }
+  if (staleReport(v, it)) { play(); return; }
   const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (it.d || Infinity);
-  const hi = Math.min(it.end ?? d, d);
-  const t = Math.max(it.start || 0, Math.min(it.t, hi - 0.05));
+  const g = v._range;
+  const lo = g ? g.start : 0;
+  const hi = Math.min(g?.end ?? d, d);
+  const t = Math.max(lo, Math.min(it.t, hi - 0.05));
   // 재생 중 알림 사이를 이어 그린 값이 구간 끝에 걸려 있으면(반복이 처음으로 돌아가는 틈) 옮기지 않는다 — 다음 알림이 정답을 준다
   const atEdge = !it.paused && it.t >= hi - 0.06;
-  if (!atEdge && Math.abs(v.currentTime - t) > DRIFT_S) { try { v.currentTime = t; } catch {} }
-  if (!it.paused && v.paused) v.play?.().catch(() => {});
+  // 옮긴 뒤 아직 받는 중이거나(재생이 다시 안 됨) 재생된 지 2초가 안 됐으면, 재생 중에는 다시 옮기지 않는다 — 멈춤은 바로 맞춘다
+  // 단, 발표 화면 쪽이 뛰었으면(누가 옮김 — 옮긴 때부터 흐른 시간으로 짐작한 자리와 1초 넘게 다름) 바로 따른다
+  const h = v._followHold;
+  const jumped = h && Math.abs(it.t - (h.t + (Date.now() - h.at) / 1000)) > 1;
+  const settling = !it.paused && h && !jumped && (h.until == null || Date.now() < h.until);
+  if (!atEdge && !settling && Math.abs(v.currentTime - t) > DRIFT_S) {
+    try { v.currentTime = t; } catch {}
+    // 받아진 때(seeked인데 이어 틀 만큼 있음 · canplay · playing) 부터 2초 — 버퍼링 중에 다시 쫓아가지 않는다
+    const hold = v._followHold = { until: null, t, at: Date.now() };
+    const settle = () => {
+      if (v._followHold !== hold || hold.until != null || v.seeking || v.readyState < 3) return;
+      hold.until = Date.now() + FOLLOW_SETTLE_MS;
+      for (const ev of ["seeked", "canplay", "playing"]) v.removeEventListener(ev, settle);
+    };
+    for (const ev of ["seeked", "canplay", "playing"]) v.addEventListener(ev, settle);
+    setTimeout(() => { if (v._followHold === hold && hold.until == null) hold.until = Date.now(); }, 8000);   // 영영 안 받아지면 풀기
+  }
+  play();
 }
 function unfollowVideo(v) {
   if (!v._liveFollow) return;
   v._liveFollow = false;
+  v._followHold = null;
   delete v.dataset.liveFollow;
-  if (v.paused && !v.ended) v.play?.().catch(() => {});   // 평소 미리보기 = 저절로 재생(구간이 다 끝나 멈춘 것은 그대로)
+  // 평소 미리보기 = 저절로 재생. 반복 없는 구간이 끝나 멈춘 것은 그대로(그건 ended가 아니라 pause라 따로 본다)
+  const g = v._range;
+  if (g?.end != null && !g.loop && v.currentTime >= g.end - 0.05) return;
+  if (v.paused && !v.ended) v.play?.().catch(() => {});
 }
 const WS_CALL_MS = 1500;
 let presentNonce = 0, wsCallSeq = 0, wsToolNames = new Set();
@@ -5052,12 +5117,25 @@ function renderSoundList(force) {
   const vbox = $("sound-videos");
   vbox.replaceChildren();
   vbox.hidden = !videoSlides.length;
+  // 배경 영상 미리 듣기(▶) — 같은 주소는 한 번만(여러 장에 같은 배경이 흔하다)
+  const bgUrls = [...new Set(videoSlides.flatMap((x) => x.v.filter((y) => y.kind === "background").map((y) => y.url)))];
+  pbReleaseExcept(bgUrls.map((u) => `sbgv:${u}`), "sbgv");
+  const listened = new Set();
   if (videoSlides.length) {
     vbox.appendChild(elx("div", "sd-group", "소리 켠 영상"));
     for (const { s, i, v } of videoSlides) {
       const row = elx("div", "sd-video");
       const kinds = [...new Set(v.map((x) => (x.kind === "background" ? "배경 영상" : "영상")))].join(" · ");
       row.append(slideJump(i, `vjump:${s.id}`), elx("span", "sd-vlabel", slideLabel(s) || ""), elx("span", "muted sd-vkind", kinds));
+      const bgUrl = v.find((y) => y.kind === "background")?.url;
+      if (bgUrl && !listened.has(bgUrl)) {
+        listened.add(bgUrl);
+        const m = pbMediaFor("sbgv", bgUrl, bgUrl);
+        m.hidden = true;   // 사운드 탭에선 소리만(화면은 캔버스·속성에서) — 줄이 커지지 않게
+        const box = elx("div", "pb-wrap sd-listen");
+        box.append(m, createPlayBar({ media: m, ranged: false, label: `${i + 1}번 장 배경 영상 미리 듣기`, fkey: `sbgv:${s.id}`, onPlay: (x) => pbStartPreview(x, null) }));
+        row.appendChild(box);
+      }
       vbox.appendChild(row);
     }
   }

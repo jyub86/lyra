@@ -318,7 +318,8 @@ out.cascade_versions = db.get("SELECT COUNT(*) AS n FROM slide_versions").n - vB
 const totalLog = db.get("SELECT COUNT(*) AS n FROM edit_log").n;
 const totalVer = db.get("SELECT COUNT(*) AS n FROM slide_versions").n;
 clock += (KEEP_DAYS + 1) * 86400_000;
-db.run("UPDATE slide_versions SET replaced_at = ?", "2026-12-19T00:00:00.000Z");   // 트리거는 실제 시각을 쓴다 — 시험 시계에 맞춘다
+// 트리거는 실제 시각을 쓴다 — 시험 시계 기준으로 정리 기한(KEEP_DAYS)보다 하루 더 오래된 판으로 맞춘다
+db.run("UPDATE slide_versions SET replaced_at = ?", new Date(clock - (KEEP_DAYS + 1) * 86400_000).toISOString());
 await run("set_slide_hidden", { slide_id: afterIds[0], hidden: false });
 out.prune = { log_before: totalLog, log_after: db.get("SELECT COUNT(*) AS n FROM edit_log").n, ver_before: totalVer, ver_after: db.get("SELECT COUNT(*) AS n FROM slide_versions").n,
   meta: db.get("SELECT v FROM do_meta WHERE k = 'edit_log_pruned'")?.v };

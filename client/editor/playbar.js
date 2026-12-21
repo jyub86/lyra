@@ -9,8 +9,9 @@ import { playRange, fmtTime } from "/shared/media-range.js";
 const MIN_GAP = 0.2;   // 시작과 끝 사이 최소 간격(초)
 const KEY_COMMIT_MS = 400;
 
-export function createPlayBar({ media, range, onChange, onPlay, label = "재생 구간", fkey = null }) {
-  let { start, end } = playRange(range);   // end null = 파일 끝
+// ranged:false = 구간 없이 ▶/⏸ + 위치 막대만(배경 영상 미리 듣기 — 배경엔 재생 구간이 없다)
+export function createPlayBar({ media, range, onChange, onPlay, label = "재생 구간", fkey = null, ranged = true }) {
+  let { start, end } = ranged ? playRange(range) : { start: 0, end: null };   // end null = 파일 끝
   const root = document.createElement("div");
   root.className = "playbar";
   root.setAttribute("role", "group");
@@ -44,6 +45,7 @@ export function createPlayBar({ media, range, onChange, onPlay, label = "재생 
   info.className = "pb-info muted";
   acts.append(bS, bE, bR, info);
   root.append(top, track, acts);
+  if (!ranged) { root.classList.add("pb-plain"); sel.hidden = hS.hidden = hE.hidden = acts.hidden = true; }
 
   function handle(cls, name) {
     const h = document.createElement("div");
@@ -115,7 +117,7 @@ export function createPlayBar({ media, range, onChange, onPlay, label = "재생 
   track.addEventListener("pointerdown", (ev) => {
     if (!dur() || ev.button > 0) return;
     ev.preventDefault();
-    const which = ev.target === hS ? "start" : ev.target === hE ? "end" : "seek";
+    const which = !ranged ? "seek" : ev.target === hS ? "start" : ev.target === hE ? "end" : "seek";
     track.setPointerCapture?.(ev.pointerId);
     root.classList.add("pb-drag");
     const move = (e2) => {

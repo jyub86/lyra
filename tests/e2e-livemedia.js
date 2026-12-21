@@ -244,6 +244,10 @@ try {
   await api("present_media", { op: "seek", key: TKEY, t: 19 });
   check("트랙: 구간 끝(15초) 뒤로는 못 간다", await waitFor(async () => { const a = await aud(P1); return a && a.t <= 15.01 && a.t > 14.5; }, 3000), JSON.stringify(await aud(P1)));
   await api("present_media", { op: "seek", key: TKEY, t: 6 });
+  // 구간 끝(15초)까지 다 틀어 멈춘 트랙을 옮기면 멈춘 채로 남는다(규칙) — 지연이 큰 서버(스테이징)에선 seek보다 끝이 먼저 온다 → 재생 중으로 맞춘 뒤 ⏸
+  await api("present_media", { op: "play", key: TKEY });
+  await waitFor(async () => { const a = await aud(P1); return a && !a.paused && a.t < 8; }, 3000);
+  await waitFor(() => E.evaluate(() => document.querySelector("#live-media .lm-play")?.textContent === "⏸"), 3000);
   await E.locator("#live-media .lm-play").first().click();
   check("트랙: ⏸ → 멈춤", await waitFor(async () => (await aud(P1))?.paused, 3000));
   await goto(2); await sleep(900);

@@ -2,7 +2,7 @@
 // 편집자·관리자만(min_role editor) — 검토자(방송실 PC)·자동화 봇·공개 보기 링크는 목록을 못 본다.
 // 원격 MCP에는 내놓지 않는다(remote:false — 새 MCP 도구 없음). "changed"를 방송하지 않는다(church.js MEDIA_TOOL_NAMES).
 import { register } from "../../core/tools/registry.js";
-import { listMedia, useMedia, refreshUsage, PAGE } from "./media-library.js";
+import { listMedia, useMedia, refreshUsage, PAGE, BUDGET, LIST_BUDGET } from "./media-library.js";
 
 register({
   name: "list_media",
@@ -21,11 +21,14 @@ register({
       offset: { type: "integer", minimum: 0 },
       limit: { type: "integer", minimum: 1, maximum: 100 },
       urls: { type: "array", items: { type: "string" }, maxItems: 200 },
+      refresh: { type: "boolean", description: "true = 쓰는 곳만 이어 세고 목록은 주지 않는다({usage_pending}) — 편집기 창이 남은 것을 셀 때" },
     },
   },
   handler: (args, { db }) => {
-    // 바뀐 예배만 다시 훑는다(트리거가 표시한 것) — 남으면 pending > 0, 다음 호출이 이어 한다
-    const usage = refreshUsage(db);
+    // 바뀐 예배만 다시 훑는다(트리거가 표시한 것) — 남으면 pending > 0, 다음 호출이 이어 한다.
+    // 요청 하나가 DO CPU 10ms를 넘지 않게: 목록을 주는 호출은 장 LIST_BUDGET개까지만, 이어 세기(refresh)는 BUDGET개까지(스테이징 실측).
+    if (args.refresh) return { usage_pending: refreshUsage(db, { budget: BUDGET }).pending };
+    const usage = refreshUsage(db, { budget: LIST_BUDGET });
     return { ...listMedia(db, args), usage_pending: usage.pending };
   },
 });

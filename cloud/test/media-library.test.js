@@ -2,6 +2,7 @@
 // 도구는 따로 뜬 프로세스(_media-probe.js — 클라우드 도구를 실은 Registry). 합성 데이터만.
 import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
+import { firstSeenDay } from "../src/media-library.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const run = Bun.spawnSync(["bun", "run", new URL("./_media-probe.js", import.meta.url).pathname], { stdout: "pipe", stderr: "pipe" });
@@ -96,6 +97,16 @@ describe("올린 파일 보관함(도구)", () => {
     expect(o.dup_ext).toMatchObject({ already: true, key: K.loop, url: `/uploads/${K.loop}` });
     expect(o.r2_count).toBe(1);
     expect(o.dup_other_size.already).toBe(false);   // 크기가 다르면 같은 파일이 아니다
+    expect(o.dup_mov).toEqual({ already: false, url: `/uploads/${SHA(2)}.mov` });   // 형식(Content-Type)이 다르면 짝이 아니다
+  });
+
+  test("처음 훑는 예배의 마지막 사용일 = 예배 날짜와 마지막으로 고친 날(KST) 중 늦은 쪽 · 오늘을 넘지 않음 · 틀린 날짜는 버림", () => {
+    const today = "2026-12-28";
+    expect(firstSeenDay({ date: "2026-11-01", updated_at: "2026-11-01T00:00:00Z" }, today)).toBe("2026-11-01");
+    expect(firstSeenDay({ date: "2026-11-01", updated_at: "2026-12-27T16:00:00Z" }, today)).toBe("2026-12-28");   // 오늘 만든(되살린) 옛 날짜 예배 · KST 경계
+    expect(firstSeenDay({ date: "2027-01-03", updated_at: "2026-12-20T00:00:00Z" }, today)).toBe(today);           // 미래 예배 = 오늘
+    expect(firstSeenDay({ date: "2026-1-5", updated_at: "2026-12-01T00:00:00Z" }, today)).toBe("2026-12-01");      // 틀린 날짜는 안 쓴다
+    expect(firstSeenDay({ date: "아무 글자", updated_at: null }, today)).toBe(today);
   });
 });
 

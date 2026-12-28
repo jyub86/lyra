@@ -349,6 +349,105 @@ try {
     await P.close();
   }
 
+  // 창이 열려 있을 때 누른 키는 창 뒤의 장·요소를 건드리지 않는다(리뷰 A-2) · 올리는 동안 창을 닫으면 다른 창 자리에 넣지 않는다(A-3)
+  {
+    const P = await openPage(DEVICES[0], EDITOR);
+    await waitFor(() => P.ev(`!document.getElementById('media-open').hidden && document.querySelectorAll('.slide-row').length >= 4`), 15000);
+    await sleep(500);
+    const key = async (k, code, vk, modifiers = 0) => {
+      await P.c.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, modifiers });
+      await P.c.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk, modifiers });
+    };
+    const KEYS = async () => {
+      await key("ArrowLeft", "ArrowLeft", 37); await key("ArrowLeft", "ArrowLeft", 37); await key("ArrowUp", "ArrowUp", 38);
+      await key("Backspace", "Backspace", 8); await key("Delete", "Delete", 46);
+      await key("c", "KeyC", 67, 2); await key("v", "KeyV", 86, 2); await key("z", "KeyZ", 90, 2); await key("PageDown", "PageDown", 34);
+    };
+    const snap = async () => {
+      const svc = await api("get_service", { service_id: S });
+      return JSON.stringify({ n: svc.slides.length, els: svc.slides.map((x) => (x.elements || []).map((e) => [e.type, e.x, e.y])) });
+    };
+    const focusInModal = () => P.ev(`(() => { const b = document.querySelector('#media-list .media-play') || document.getElementById('media-close'); b.focus(); return document.activeElement === b; })()`);
+    // 요소를 고른 채
+    // 편집기가 처음 고르는 예배는 가장 가까운 날짜일 수 있다(큰 예배가 더 늦다) — 이 예배를 직접 고른다
+    await P.ev(`(async () => { const sel = document.getElementById('service-select'); for (let i = 0; i < 80 && !sel.querySelector('option[value="${S}"]'); i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 800)); if (sel.value !== ${JSON.stringify(S)}) { sel.value = ${JSON.stringify(S)}; sel.dispatchEvent(new Event('change')); } })()`);
+    await waitFor(() => P.ev(`!!document.querySelector('.slide-row[data-id="${ids[3]}"]')`), 8000);
+    await P.ev(`document.querySelector('.slide-row[data-id="${ids[3]}"]')?.click()`);
+    await waitFor(() => P.ev(`document.querySelector('.slide-row.primary')?.dataset.id === ${JSON.stringify(ids[3])}`), 5000);
+    await P.ev(`document.querySelector('.canvas-tools [data-add="rect"]').click()`);
+    await waitFor(async () => (await api("get_slides", { service_id: S, slide_ids: [ids[3]] })).slides[0].elements.some((e) => e.type === "shape"), 6000);
+    const rectX = async () => (await api("get_service", { service_id: S })).slides.flatMap((x) => x.elements || []).find((e) => e.type === "shape")?.x;
+    const x0 = await rectX();
+    await P.ev(`document.activeElement?.blur()`);
+    await key("ArrowLeft", "ArrowLeft", 37);
+    await sleep(900);
+    const x1 = await rectX();
+    check("(대조) 창이 없으면 ←가 고른 도형을 옮긴다", typeof x0 === "number" && x1 < x0, `${x0} → ${x1} · ${await P.ev(`JSON.stringify({ sel: document.querySelector('.slide-row.primary')?.dataset.id, want: ${JSON.stringify(ids[3])}, msg: document.getElementById('add-msg')?.textContent, tools: !!document.querySelector('.canvas-tools [data-add="rect"]')?.getClientRects().length, mode: document.body.className })`)}`);
+    const before = await snap();
+    await P.press("#menu-service-btn");
+    await P.press("#media-open");
+    await waitFor(() => modalOpen(P));
+    const focused = await focusInModal();
+    await KEYS();
+    await sleep(1200);
+    const after = await snap();
+    check("요소를 고른 채 창 안에서 ←↑ · Backspace · Delete · ⌘C·⌘V·⌘Z · PageDown = 창 뒤 그대로", focused && after === before && await P.ev(`!document.getElementById('media-modal').hidden`));
+    await key("Escape", "Escape", 27);
+    await sleep(300);
+    check("Esc는 여전히 창을 닫는다", await P.ev(`document.getElementById('media-modal').hidden`));
+    // 장만 고른 채(요소 선택 없음) — 사운드 탭 "올린 음원"
+    await P.ev(`document.querySelector('.slide-row[data-id="${ids[2]}"]')?.click()`);
+    await sleep(400);
+    await P.press("#ptab-sound");
+    await P.press("#sound-pick");
+    await waitFor(() => modalOpen(P));
+    const focused2 = await focusInModal();
+    const before2 = await snap();
+    await KEYS();
+    await sleep(1200);
+    check("장만 고른 채 창 안에서 Backspace · Delete · ⌘Z · ⌘V = 장 그대로(지워지지 않음)", focused2 && (await snap()) === before2);
+    await key("Escape", "Escape", 27);
+    await sleep(300);
+
+    // 올리는 동안 창을 닫고 다른 고르기 창을 열면 — 끝나도 새 창 자리에 넣지 않는다
+    await P.press("#ptab-props");
+    await P.ev(`document.querySelector('.slide-row[data-id="${ids[3]}"]')?.click()`);
+    await sleep(400);
+    const tracks0 = (await api("list_tracks", { service_id: S })).tracks.length;
+    const imgs0 = ((await api("get_slides", { service_id: S, slide_ids: [ids[3]] })).slides[0].elements || []).filter((e) => e.type === "image").length;
+    let paused = null;
+    P.c.on((m) => { if (m.method === "Fetch.requestPaused") paused = m.params.requestId; });
+    await P.c.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/tools/create_upload*", requestStage: "Request" }] });
+    await P.press('.canvas-tools [data-add="image"]');
+    await waitFor(() => modalOpen(P));
+    await P.setFile("#media-file", F.logo);
+    await waitFor(async () => !!paused, 8000);
+    await key("Escape", "Escape", 27);
+    await sleep(300);
+    await P.press("#ptab-sound");
+    await P.press("#sound-pick");
+    await waitFor(() => modalOpen(P));
+    await P.c.send("Fetch.continueRequest", { requestId: paused });
+    await P.c.send("Fetch.disable");
+    const told = await waitFor(() => P.ev(`/창을 닫아 넣지 않았습니다/.test(document.body.innerText)`), 6000);
+    await sleep(800);
+    const tracks1 = (await api("list_tracks", { service_id: S })).tracks.length;
+    const imgs1 = ((await api("get_slides", { service_id: S, slide_ids: [ids[3]] })).slides[0].elements || []).filter((e) => e.type === "image").length;
+    check("올리는 동안 창을 닫고 음원 창을 열면: 그림 트랙이 생기지 않고 이미지도 안 들어간다 · 안내", !!paused && told && tracks1 === tracks0 && imgs1 === imgs0 && await P.ev(`!document.getElementById('media-modal').hidden`),
+      JSON.stringify({ paused: !!paused, told, tracks0, tracks1, imgs0, imgs1 }));
+    await key("Escape", "Escape", 27);
+    // "+ 새로 올리기" = 진짜 단추(둥근 모서리·테두리·여백) — 데스크톱
+    await P.press('.canvas-tools [data-add="image"]');
+    await waitFor(() => modalOpen(P));
+    const ub = await P.ev(`(() => { const b = document.getElementById('media-upload'); const s = getComputedStyle(b); return { tag: b.tagName, radius: parseFloat(s.borderTopLeftRadius), padL: parseFloat(s.paddingLeft), border: parseFloat(s.borderTopWidth), h: Math.round(b.getBoundingClientRect().height) }; })()`);
+    check("“+ 새로 올리기” = 단추 모양(데스크톱 — 둥근 모서리 · 여백 · 테두리)", ub.tag === "BUTTON" && ub.radius >= 4 && ub.padL >= 6 && ub.border >= 1, JSON.stringify(ub));
+    await P.shot("desktop-1440-upload-button.png");
+    await key("Escape", "Escape", 27);
+    check("기본 대화상자 없음 · 페이지 오류 없음(키·올리기 경합)", P.dialogs.length === 0 && P.errors.length === 0, JSON.stringify({ d: P.dialogs, e: P.errors.slice(0, 3) }));
+    await P.close();
+  }
+
   // 지운 파일은 고를 수 없다(목록에서도 빠진다) — 저장소에서 없어진 것처럼(로컬 R2 객체를 직접 지우는 길이 없어 도구로 확인)
   const gone = await call(ED, "use_media", { url: "/uploads/" + "f".repeat(64) + ".mp3" });
   check("없는 파일 고르기 = 404(NOT_FOUND)", gone.status === 404, String(gone.status));
@@ -356,6 +455,21 @@ try {
   check("여러 곳에서 다시 써도 파일 수 그대로(영상 1 · 음원 1 · 이미지 1)", counts2.video === 1 && counts2.audio === 1 && counts2.image === 1, JSON.stringify(counts2));
   const uses = (await api("list_media", { urls: [URL_LOOP] })).items[0].uses;
   check("쓰는 곳 색인 = 두 예배(지난주 배경 · 이번 주 영상·배경)", uses.service_count === 2, JSON.stringify(uses.services.map((s) => [s.title, s.roles])));
+
+  // 찾기 — 한 예배 제목에 파일 키가 100개 넘게 걸려도 500이 아니다(DO SQLite 바인딩 100개 한도 · 리뷰 A-1). workerd에서만 드러난다.
+  {
+    const many = [];
+    for (let i = 0; i < 120; i++) many.push(await upload(`합성 장 그림 ${i}.webp`, crypto.getRandomValues(new Uint8Array(64 + i))));
+    await api("import_service", { payload: { format: "worship-service/v2", title: "합성 주일오전예배 그림 많은", date: "2030-12-08", worship_part: "1부",
+      slides: many.map((u) => ({ background: { type: "image", url: u }, elements: [] })) } });
+    const r = await call(ED, "list_media", { query: "주일오전예배" });
+    check("찾기: 예배 제목에 키 120개가 걸려도 200 · 40개씩 · 다음 쪽 있음", r.status === 200 && r.body.items?.length === 40 && r.body.next_offset === 40, `${r.status} ${r.body.items?.length} ${r.body.next_offset} ${r.body.error || ""}`);
+    const r2 = await call(ED, "list_media", { query: "주일오전예배", offset: 80 });
+    check("찾기: 마지막 쪽 = 나머지 40개", r2.status === 200 && r2.body.items?.length === 40 && r2.body.next_offset === null, `${r2.status} ${r2.body.items?.length}`);
+    await api("save_background", { name: "합성 물결 저장 배경", background: { type: "video", url: URL_LOOP } });
+    const r3 = await call(ED, "list_media", { query: "물결 저장" });
+    check("찾기: 저장한 배경 이름으로도(json_each)", r3.status === 200 && r3.body.items.some((it) => it.url === URL_LOOP), `${r3.status} ${r3.body.error || ""}`);
+  }
 } catch (e) {
   console.error(e);
   results.push(false);

@@ -36,9 +36,13 @@
 > - 도구 `list_media` · `use_media`(`cloud/src/media-library.tools.js` — `min_role: "editor"` + `remote: false`, changed·기록 없음). use_media = R2 HEAD로 있는지 보고(없으면 `status='deleted'` + NOT_FOUND → 편집기 알림창 + 목록 다시) `last_used_on` = 오늘(KST).
 > - **보관 규칙 = `core/lib/media-retention.js` 하나**(서버·편집기 공용, `client/shared/` 사본은 gen-assets 생성·커밋 안 함). 지금은 `RETENTION_DAYS = {}` → 모두 **"자동 삭제 없음"** — 클라우드엔 정리 작업이 아직 없다(README "아직 아닌 것").
 >   마지막 사용일 = 올린 날 · last_used_on · 쓰는 예배 날짜 중 최댓값 · `delete_on = 마지막 사용일 + N일` · `days_left ≤ 0`이면 지울 차례(경계 시험).
-> - 쓰는 곳 색인(DO, 비파괴): `media_usage` + `media_usage_state(dirty)` + 트리거 4개 + 부분 색인 — 목록을 열 때 바뀐 예배만(장 600개 예산 — 남으면 창이 이어 센다) 다시 읽고 바뀐 줄만 쓴다. 처음 색인 때 예전 파일의 last_used_on을 예배 날짜로 채운다.
->   PPT 라이브러리 그림(`pin_reason='library'`)·지운 파일은 목록에 없다. 같은 sha256·크기는 확장자가 달라도 `create_upload`가 `already`.
-> - 시험: `tests/media-retention.test.js` 8 · `cloud/test/media-library.test.js` 12 · **`cloud/test/e2e-media.js` 58개**(데스크톱/아이패드 820/휴대폰 390 — 고르기 여섯 자리 · ▶ 한 번에 하나 · 다시 올리기 = 같은 주소 · 44px · 장 700개 예배 이어 세기 · 검토자/봇 403 · 보기 링크 · 기본 대화상자 없음).
+> - 쓰는 곳 색인(DO, 비파괴): `media_usage` + `media_usage_state(dirty)` + 트리거 4개 + 부분 색인 — 목록을 열 때 바뀐 예배만(장 600개 예산 — 남으면 창이 이어 센다) 다시 읽고 바뀐 줄만 쓴다. 처음 색인 때 예전 파일의 last_used_on을 예배 날짜와 마지막으로 고친 날(updated_at) 중 늦은 쪽으로 채운다(`firstSeenDay` — 오늘을 넘지 않게 · 틀린 날짜 형식은 버림).
+>   PPT 라이브러리 그림(`pin_reason='library'`)·지운 파일은 목록에 없다. 같은 sha256·크기는 확장자가 달라도 **Content-Type이 같을 때만** `create_upload`가 `already`(.jpg/.jpeg ○ · .mov/.mp4 ✕).
+> - **리뷰 손보기(PR #38)**: ① 찾기 = 예배 제목·트랙은 하위 질의 · 저장한 배경·템플릿 이름은 `json_each(?)` — **DO SQLite는 문장 하나에 바인딩 100개까지**(키를 하나씩 바인딩하면 운영 규모에서 500, bun:sqlite는 못 잡는다 → e2e가 workerd에서 키 120개) ·
+>   ② 창(`.modal-overlay`·앱 안 창)이 열려 있으면 편집기 전역 단축키(Delete·Backspace·방향키·⌘Z·⌘C·⌘V·PageUp/Down)는 아무것도 안 한다(`anyModalOpen()` — 창 안 ←/Backspace가 창 뒤의 요소·장을 옮기거나 지웠다, 발표 중인 장도) · Esc 닫기는 그대로 ·
+>   ③ 창 안 "새로 올리기"는 시작한 창(`st.openId`)이 아직 열려 있을 때만 넣는다(닫고 다른 고르기 창을 열면 그림 주소의 트랙이 생기던 것 → 토스트) · ④ "+ 새로 올리기" = 진짜 `<button>` + 숨긴 input(label이라 단추 모양이 안 붙었다).
+> - 시험: `tests/media-retention.test.js` 8 · `cloud/test/media-library.test.js` 13 · **`cloud/test/e2e-media.js` 68개**(데스크톱/아이패드 820/휴대폰 390 — 고르기 여섯 자리 · ▶ 한 번에 하나 · 다시 올리기 = 같은 주소 · 44px · 장 700개 예배 이어 세기 · 검토자/봇 403 · 보기 링크 · 기본 대화상자 없음 ·
+>   창 안 키 새지 않음(요소/장만 고른 채 — 옛 코드에선 실패 확인) · 올리는 동안 창 바꾸기 · 찾기 키 120개(옛 코드 500 "too many SQL variables") · 새로 올리기 단추 모양).
 
 > ⚠️ **v4.49 (캔버스 미리보기가 발표 화면을 따라간다)** — 구현 기준(현행). 2026-12-21 오너 보고 "발표 화면에서는 재생 위치가 옮겨지는데 리스트 탭 프리뷰는 안 따라가서 헷갈린다"
 > - 편집기가 **지금 발표 중인 그 장**(같은 예배 · `presentingSlideId()`)을 보여 주면 가운데 캔버스 `#preview`(휴대폰·아이패드 편집 화면도 같은 요소)의 영상 요소(`v:<장 id>:<n>`)·

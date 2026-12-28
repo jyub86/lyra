@@ -49,7 +49,7 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const icon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("class", "ic"); s.setAttribute("aria-hidden", "true"); const u = document.createElementNS("http://www.w3.org/2000/svg", "use"); u.setAttribute("href", `/shared/icons.svg#${name}`); s.appendChild(u); return s; };
-  const st = { open: false, browse: true, allowed: ["video", "audio", "image"], kind: null, query: "", offset: 0, items: [], more: false, seq: 0, counts: null, onPick: null, busy: false, playing: null };
+  const st = { open: false, browse: true, allowed: ["video", "audio", "image"], kind: null, query: "", offset: 0, items: [], more: false, seq: 0, counts: null, onPick: null, busy: false, playing: null, openId: 0 };
   const keepCache = new Map();   // url → { item, at }
   let wired = false, qTimer = null;
 
@@ -63,6 +63,7 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
       qTimer = setTimeout(() => { st.query = $("media-query").value.trim(); load(); }, 250);
     });
     $("media-more").onclick = () => load({ more: true });
+    $("media-upload").addEventListener("click", () => { if (!st.busy) $("media-file").click(); });
     $("media-file").addEventListener("change", async (e) => {
       const f = e.target.files?.[0];
       e.target.value = "";
@@ -81,6 +82,7 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
     st.allowed = (kinds && kinds.length ? kinds : ["video", "audio", "image"]).filter((k) => KIND_KO[k]);
     st.kind = st.allowed.length === 1 ? st.allowed[0] : null;
     st.onPick = onPick;
+    st.openId++;   // 창을 열 때마다 — 늦게 끝난 올리기가 다른 창의 자리에 들어가지 않게
     st.query = "";
     st.items = [];
     $("media-query").value = "";
@@ -283,15 +285,19 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
     st.busy = true;
     const status = $("media-status");
     status.textContent = `${file.name} 올리는 중…`;
+    // 시작할 때의 창과 고른 뒤 할 일을 잡아 둔다 — 올리는 동안 창을 닫았거나 다른 창을 열었으면 끝나도 넣지 않는다(엉뚱한 자리에 들어가던 것)
+    const done = st.onPick, openId = st.openId;
+    const same = () => st.open && st.openId === openId;
     try {
-      const r = await uploadFile(file, { onProgress: ({ phase, ratio }) => { status.textContent = `${phase === "hash" ? "확인" : phase === "poster" ? "대표 프레임" : "올리는 중"} ${Math.round((ratio || 0) * 100)}%`; } });
+      const r = await uploadFile(file, { onProgress: ({ phase, ratio }) => { if (same()) status.textContent = `${phase === "hash" ? "확인" : phase === "poster" ? "대표 프레임" : "올리는 중"} ${Math.round((ratio || 0) * 100)}%`; } });
       const kind = /^video\//.test(file.type) ? "video" : /^audio\//.test(file.type) ? "audio" : "image";
-      const done = st.onPick;
+      if (!same()) { toast?.(`“${file.name}”을(를) 올렸습니다 — 창을 닫아 넣지 않았습니다. 다시 고르기에서 골라 주세요.`); return; }
       close();
       if (r.already) toast?.("이미 올린 파일이라 저장된 것을 그대로 씁니다(새로 두지 않았습니다)");
       await done?.({ url: r.url, kind, name: file.name, label: file.name.replace(/\.[^.]+$/, ""), named: true });
     } catch (e) {
-      status.textContent = "올리지 못했습니다: " + (e.message || e);
+      if (same()) status.textContent = "올리지 못했습니다: " + (e.message || e);
+      else toast?.("올리지 못했습니다: " + (e.message || e), "error");
     } finally { st.busy = false; }
   }
 

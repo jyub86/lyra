@@ -6611,6 +6611,8 @@ function init() {
   //  - 요소가 선택돼 있으면 요소를, 아니면 슬라이드(리스트·타일 멀티셀렉)를 대상으로.
   document.addEventListener("keydown", (e) => {
     if (isTypingTarget()) return;   // 입력·인라인 편집 중엔 전역 단축키 무시
+    // 창(모달·앱 안 확인창)이 열려 있으면 창 뒤의 장·요소를 건드리지 않는다(Delete·⌘Z·⌘C·⌘V·PageUp/Down) — Esc 닫기는 따로
+    if (anyModalOpen()) return;
     // PageUp/PageDown = 이전/다음 슬라이드 (리스트 모드, 발표 화면과 같은 키)
     if ((e.key === "PageUp" || e.key === "PageDown") && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (state.mode !== "list" || state.editingTemplate || anyModalOpen()) return;
@@ -6669,6 +6671,7 @@ function init() {
   document.addEventListener("keydown", (e) => {
     if (state.mode !== "list" || state.editEl == null) return;
     if (isTypingTarget()) return;   // 입력·인라인 편집 중엔 Del/방향키가 요소를 지우거나 옮기지 않게
+    if (anyModalOpen()) return;     // 창 안에서 누른 ←/Backspace가 창 뒤의 요소를 옮기거나 지우지 않게(발표 중인 장도)
     const group = [...state.editElSet].map((gi) => els()[gi]).filter(Boolean);
     if (!group.length) return;
     if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelectedEls(); }

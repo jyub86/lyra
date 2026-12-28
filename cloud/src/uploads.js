@@ -171,10 +171,12 @@ export function createUploads({ db, bucket, env, now = () => new Date() }) {
       Number.isInteger(meta.crc32) ? meta.crc32 : null, "migrated", (head.uploaded ? new Date(head.uploaded) : now()).toISOString(), actorId ?? null, today);
   }
 
-  // 같은 내용(sha256)이 다른 확장자로 이미 있으면(.jpg ↔ .jpeg, .mp4 ↔ .m4v 등) 그것을 쓴다 — 두 벌 두지 않는다.
-  async function sameBytes(sha256, bytes, kind) {
+  // 같은 내용(sha256)이 다른 확장자로 이미 있으면 그것을 쓴다 — 두 벌 두지 않는다. 단 내려줄 형식(Content-Type)이 같을 때만
+  // (.jpg ↔ .jpeg 등). .mov ↔ .mp4 · .svg ↔ .png처럼 형식이 다르면 먼저 올린 쪽의 확장자가 틀렸을 수 있어 짝으로 보지 않는다.
+  async function sameBytes(sha256, bytes, kind, contentType) {
     const rows = db.all("SELECT key FROM media WHERE key > ? AND key < ? AND status = 'active' AND kind = ? AND bytes = ?", sha256 + ".", sha256 + "/", kind, bytes);
     for (const r of rows) {
+      if (mediaContentType(r.key) !== contentType) continue;
       const head = await bucket.head(`media/${r.key}`);
       if (head && head.size === bytes) return { key: r.key, head };
     }
@@ -227,7 +229,7 @@ export function createUploads({ db, bucket, env, now = () => new Date() }) {
           ensureRow(key, head, meta, actor?.id);
           return { already: true, url, key, bytes };
         }
-        const twin = await sameBytes(sha256, bytes, meta.kind);
+        const twin = await sameBytes(sha256, bytes, meta.kind, contentType);
         if (twin) {
           ensureRow(twin.key, twin.head, meta, actor?.id);
           return { already: true, url: mediaUrl(twin.key), key: twin.key, bytes };

@@ -88,6 +88,20 @@ function serviceRefs(db, s) {
   return { want, slides: slides.length };
 }
 
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * 처음 훑는 예배가 쓰는 파일의 "마지막으로 쓴 날" — 예배 날짜와 그 예배를 마지막으로 고친 날(updated_at, KST) 중 늦은 쪽, 오늘을 넘지 않게.
+ * 예배 날짜만 쓰면 오늘 만든 과거 날짜 예배(스냅샷 되살리기 · 복제 · 가져오기 · 지난 날짜로 만들기)의 파일이 실제보다 이르게 잡힌다.
+ * 형식이 틀린 날짜("2026-1-5" 등)는 쓰지 않는다(글자 비교가 어긋난다).
+ */
+export function firstSeenDay(s, today) {
+  let d = null;
+  if (typeof s.date === "string" && DAY_RE.test(s.date)) d = s.date;
+  const t = Date.parse(s.updated_at || "");
+  if (Number.isFinite(t)) { const u = kstDay(new Date(t)); if (!d || u > d) d = u; }
+  return !d || d > today ? today : d;
+}
+
 const bumpUsed = (db, key, day) =>
   db.run("UPDATE media SET last_used_on = ? WHERE key = ? AND (last_used_on IS NULL OR last_used_on < ?)", day, key, day);
 
@@ -110,7 +124,7 @@ export function refreshUsage(db, { budget = BUDGET, now = () => new Date() } = {
     })();
   }
   const stale = db.all(
-    "SELECT s.id, s.date, s.tracks, s.theme_overrides, st.service_id AS known FROM services s " +
+    "SELECT s.id, s.date, s.updated_at, s.tracks, s.theme_overrides, st.service_id AS known FROM services s " +
     "LEFT JOIN media_usage_state st ON st.service_id = s.id WHERE st.service_id IS NULL OR st.dirty = 1 ORDER BY s.date DESC, s.id");
   let used = 0, indexed = 0;
   for (const s of stale) {
@@ -118,7 +132,7 @@ export function refreshUsage(db, { budget = BUDGET, now = () => new Date() } = {
     const { want, slides } = serviceRefs(db, s);
     used += slides + 1;
     const have = new Map(db.all("SELECT key, role, label FROM media_usage WHERE service_id = ?", s.id).map((r) => [`${r.key}\u0000${r.role}`, r.label]));
-    const addDay = s.known ? today : (s.date && s.date < today ? s.date : today);
+    const addDay = s.known ? today : firstSeenDay(s, today);
     db.transaction(() => {
       const addedKeys = new Set(), removedKeys = new Set();
       for (const [k, label] of want) {
@@ -221,10 +235,15 @@ export function listMedia(db, args = {}, { now = () => new Date() } = {}) {
   if (kinds.length) { where.push(`kind IN (${kinds.map(() => "?").join(",")})`); p.push(...kinds); }
   if (q) {
     // 이름 · 그 파일을 쓰는 예배 제목 · 트랙 이름으로 찾는다
-    const hit = db.all("SELECT DISTINCT u.key FROM media_usage u JOIN services s ON s.id = u.service_id WHERE instr(lower(s.title), ?) > 0 OR instr(lower(coalesce(u.label, '')), ?) > 0", q, q).map((r) => r.key);
-    for (const [key, sh] of shared.byKey) if ([...sh.backgrounds, ...sh.templates].some((n) => n.toLowerCase().includes(q))) hit.push(key);
-    where.push(`(instr(lower(coalesce(name, '')), ?) > 0${hit.length ? ` OR key IN (${hit.map(() => "?").join(",")})` : ""})`);
-    p.push(q, ...hit);
+    // DO SQLite는 문장 하나에 바인딩 100개까지다 — 예배 제목으로 걸린 키는 하위 질의로(운영 예배는 라이브러리 그림이 수십 개라 키가 수천 개),
+    // 저장한 배경·템플릿 이름으로 걸린 키는 JSON 배열 하나로(json_each) 넘긴다.
+    const named = [];
+    for (const [key, sh] of shared.byKey) if ([...sh.backgrounds, ...sh.templates].some((n) => n.toLowerCase().includes(q))) named.push(key);
+    where.push("(instr(lower(coalesce(name, '')), ?) > 0" +
+      " OR key IN (SELECT u.key FROM media_usage u JOIN services s ON s.id = u.service_id WHERE instr(lower(s.title), ?) > 0 OR instr(lower(coalesce(u.label, '')), ?) > 0)" +
+      (named.length ? " OR key IN (SELECT value FROM json_each(?))" : "") + ")");
+    p.push(q, q, q);
+    if (named.length) p.push(JSON.stringify(named));
   }
   const rows = db.all(`SELECT ${COLS} FROM media WHERE ${where.join(" AND ")} ORDER BY uploaded_at DESC, key LIMIT ? OFFSET ?`, ...p, limit + 1, offset);
   const more = rows.length > limit;

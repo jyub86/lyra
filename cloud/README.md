@@ -604,19 +604,27 @@ bun run cloud/test/e2e-library-migrate.js   # 32개 — wrangler dev(포트 8792
 
 - **보기**: 편집기 ⚙예배 → **올린 파일…**(편집자·관리자만). 줄마다 이름 · 종류 · 크기 · 길이 · 올린 날 · 올린 사람 · 쓰는 곳(예배 제목·날짜와 역할 — 트랙/배경/영상/이미지, 저장한 배경·디자인 템플릿·주보 Base) · **보관**(지금은 모두 "자동 삭제 없음").
   ▶는 음원·영상만, 누를 때만, 한 번에 하나(편집기 플레이바 미리보기와 같은 `pbStartPreview`), 창을 닫거나 찾기를 바꾸면 멈춘다. 찾기 = 파일 이름 · 예배 제목 · 트랙 이름 · 저장한 배경 이름.
+  찾기의 예배 제목·트랙 이름은 **하위 질의**, 저장한 배경·템플릿 이름으로 걸린 키는 **`json_each(?)` 한 칸**으로 넘긴다 — DO SQLite는 문장 하나에 바인딩 100개까지라
+  (운영 예배 제목 "…주일오전예배" 하나에 라이브러리 그림 키가 수천 개 걸린다) 키를 하나씩 바인딩하면 500이 났다(리뷰 A-1, bun:sqlite는 한도 32,766이라 단위 시험이 못 잡는다 → e2e가 workerd에서 키 120개로 본다).
+  창이 열려 있으면 편집기 전역 단축키(Delete·Backspace·방향키·⌘Z·⌘C·⌘V·PageUp/Down)가 창 뒤의 장·요소를 건드리지 않는다(`anyModalOpen()` — 모든 창, Esc 닫기는 그대로).
+  창 안 "새로 올리기"는 시작한 그 창이 아직 열려 있을 때만 고른 자리에 넣는다(올리는 동안 닫거나 다른 고르기 창을 열면 토스트로 알리고 넣지 않는다).
 - **고르기**(같은 주소를 다시 쓴다 — 복사 없음): 사운드 탭 **올린 음원** · 영상 요소 속성 **올린 영상에서 고르기** · 배경 창 **올린 파일에서 고르기** · 속성의 배경(이미지/영상) 칸 · 캔버스 이미지 도구(창 안에서 새로 올리기도) · 이미지 속성 **올린 이미지로 바꾸기**.
   이미 쓰는 자리(사운드 탭 트랙 · 영상 속성)에 "보관: 자동 삭제 없음" 한 줄.
 - **도구**(`src/media-library.tools.js`, 둘 다 `min_role: "editor"` + `remote: false` — 원격 MCP 목록 수 그대로, "changed" 없음, 기록 탭에 줄 없음):
   `list_media(kind|kinds, query, offset, limit | urls)` · `use_media(url)` = 고를 때 R2에 정말 있는지 HEAD로 보고(없으면 행을 `status='deleted'`로 · NOT_FOUND) `last_used_on`을 오늘로.
 - **쓰는 곳 색인**(`src/media-library.js`, 비파괴 추가): `media_usage(service_id, key, role, label)` + `media_usage_state(service_id, indexed_at, dirty)` + 트리거 4개(장 넣기·지우기·배경/요소 바꾸기 · 예배 트랙/테마 바꾸기 → 그 예배 `dirty=1`)
   + 부분 색인 `idx_media_list`(라이브러리 그림 제외). 목록을 열 때 **바뀐 예배만** 다시 읽는다(한 번에 장 600개까지 — 남으면 `usage_pending`, 편집기 창이 작은 요청(limit 1)으로 이어 센 뒤 다시 그린다). 바뀐 줄만 쓴다.
-  처음 색인할 때 찾은 파일의 `last_used_on` = 그 예배 날짜(오늘보다 늦으면 오늘)·이후에 새로 쓰거나 뺀 날 = 오늘 → **예전 파일의 마지막 사용일을 채워 둔다**(지금까지 아무도 쓰지 않던 열).
+  처음 색인할 때 찾은 파일의 `last_used_on` = 그 예배 날짜와 그 예배를 마지막으로 고친 날(`updated_at`, KST) 중 늦은 쪽(오늘을 넘지 않게 · `firstSeenDay`)·이후에 새로 쓰거나 뺀 날 = 오늘
+  → **예전 파일의 마지막 사용일을 채워 둔다**(지금까지 아무도 쓰지 않던 열). 고친 날을 보는 까닭: 오늘 만든 과거 날짜 예배(스냅샷 되살리기 · 복제 · 가져오기)의 파일이 예배 날짜로만 잡히면 실제보다 이르다.
+  형식이 틀린 날짜("2026-1-5" 등)는 쓰지 않는다. `list_media`는 `access: "read"`지만 이 색인과 `last_used_on`을 쓴다(읽기 전용 클라우드에서도 — 무해한 보조 기록).
 - **보관 규칙은 하나**: `core/lib/media-retention.js`(`retentionOf` · `isDue` · `retentionText`) — 서버 목록과 편집기 화면이 같은 함수(`client/shared/media-retention.js`는 gen-assets가 만드는 사본). 지금 `RETENTION_DAYS = {}` = 모든 종류 "자동 삭제 없음".
   마지막 사용일 = 올린 날 · `last_used_on` · 그 파일을 쓰는 예배 날짜 중 가장 늦은 날(다가오는 예배가 있으면 그 날까지 늘어난다).
-- **같은 파일 다시 올리기**: `create_upload`가 같은 sha256 + 같은 크기면 확장자가 달라도(`.MP3`/`.mp3` 등) 저장된 것을 돌려준다(`already`) · 올릴 때도 `last_used_on` = 오늘.
+- **같은 파일 다시 올리기**: `create_upload`가 같은 sha256 + 같은 크기면 저장된 것을 돌려준다(`already`) · 확장자가 달라도 **내려줄 형식(Content-Type)이 같을 때만**(`.jpg`/`.jpeg` · `.mp4`/`.m4v` · `.ogg`/`.oga`) — `.mov`/`.mp4` · `.svg`/`.png`처럼 형식이 다르면 새로 둔다(먼저 올린 쪽 확장자가 틀렸을 수 있다) · 올릴 때도 `last_used_on` = 오늘.
 - **목록에서 빼는 것**: PPT 라이브러리 그림(`pin_reason='library'` — 약 9,700장) · 지워진 파일(`status<>'active'`) · 대표 프레임.
-- 되돌리기: 표·트리거는 남아도 예전 Worker가 무시한다(트리거는 `media_usage_state` 한 줄만 고친다 — 예전 Worker에선 그 표에 줄이 없어 아무 일도 없다).
-- 시험: `tests/media-retention.test.js` 8 · `test/media-library.test.js` 12(`_media-probe.js` 따로 띄운 프로세스) · **`test/e2e-media.js` 58개**(스스로 wrangler dev 8802 · CDP 9352 · 데스크톱/아이패드 820/휴대폰 390).
+- 되돌리기: 표·트리거는 남고 예전 Worker는 표를 읽지 않는다. 예전 Worker로 고친 예배도 **트리거가 `dirty=1`로 표시**한다(장 고치기 한 번에 읽기 1 · 0→1일 때만 쓰기 1) → 다시 이 버전을 올리면 그 예배만 다시 세어 색인이 맞는다.
+  sync·prune·rollback 덤프는 표 목록이 명시라 두 표를 옮기지 않는다.
+- 시험: `tests/media-retention.test.js` 8 · `test/media-library.test.js` 13(`_media-probe.js` 따로 띄운 프로세스) · **`test/e2e-media.js` 68개**(스스로 wrangler dev 8802 · CDP 9352 · 데스크톱/아이패드 820/휴대폰 390 ·
+  창 안 키가 창 뒤로 새지 않음(요소를 고른 채 · 장만 고른 채 — 대조: 창이 없으면 ←가 옮긴다) · 올리는 동안 창 바꾸기(CDP Fetch로 create_upload를 잡아 둠) · 찾기 키 120개 · 새로 올리기 단추 모양).
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
 

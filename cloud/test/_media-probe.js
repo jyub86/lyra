@@ -63,6 +63,7 @@ const sa = (await run("add_slide", { service_id: A, background: { type: "video",
 await run("add_track", { service_id: A, url: song.url, name: "합성 트랙 이름", start_slide_id: sa });
 await run("add_slide", { service_id: B, elements: [{ type: "video", url: oldv.url, x: 0, y: 0, w: 1, h: 1 }] });
 const sb2 = (await run("add_slide", { service_id: B, elements: [{ type: "text", text: "합성", x: 0, y: 0, w: 1, h: 1 }] })).slide_id;
+db.run("UPDATE services SET updated_at = '2026-12-20T01:00:00.000Z' WHERE id = ?", A);   // A = 배포 전에 마지막으로 고친 옛 예배
 
 // ── 목록 ──────────────────────────────────────────────────────────────
 changed.length = 0;
@@ -145,6 +146,7 @@ out.dup_same = await up.create({ filename: "다시 올린 루프.mp4", bytes: 10
 out.dup_same_row = db.get("SELECT name, last_used_on FROM media WHERE key = ?", loop.key);
 out.dup_ext = await up.create({ filename: "확장자만 다른 루프.m4v", bytes: 102, sha256: SHA(2) }, who("editor"));
 out.r2_count = [...bucket.objects.keys()].filter((k) => k.startsWith(`media/${SHA(2)}`)).length;
+out.dup_mov = await up.create({ filename: "형식이 다른 루프.mov", bytes: 102, sha256: SHA(2) }, who("editor")).then((r) => ({ already: !!r.already, url: r.url }));   // video/quicktime ≠ video/mp4
 out.dup_other_size = await up.create({ filename: "크기가 다른.m4v", bytes: 999, sha256: SHA(2) }, who("editor")).then((r) => ({ already: !!r.already, url: r.url }));
 
 console.log(JSON.stringify(out));

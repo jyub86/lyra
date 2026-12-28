@@ -3563,6 +3563,8 @@ async function deleteService() {
   toast("예배 순서 삭제됨");
 }
 
+// 가져오기·복제·되살리기에서 없는 날짜(예: 2027-02-30)를 오늘로 바꿨을 때 알리는 글
+const dateReplacedText = (d) => `예배 날짜 ${d.from}는 없는 날짜라 ${d.to}로 바꿨습니다 — 예배 정보에서 고쳐 주세요`;
 // 다른 이름으로 저장 — 현재 예배 전체(슬라이드·테마 포함)를 복제해 새 예배로.
 async function duplicateService() {
   const s = state.service;
@@ -3570,9 +3572,9 @@ async function duplicateService() {
   const title = await ui.prompt({ title: "다른 이름으로 저장", message: "이 예배 전체(슬라이드·테마)를 새 예배로 복제합니다.",
     label: "새 제목", value: `${s.title} (사본)`, confirmText: "저장", maxLength: 120 });
   if (title == null) return;
-  const { service_id } = await callTool("duplicate_service", { service_id: state.serviceId, title: title || undefined });
+  const { service_id, date_replaced } = await callTool("duplicate_service", { service_id: state.serviceId, title: title || undefined });
   await loadServices(service_id);
-  toast("다른 이름으로 저장됨");
+  toast(date_replaced ? `다른 이름으로 저장됨 — ${dateReplacedText(date_replaced)}` : "다른 이름으로 저장됨");
 }
 // ---- 발표 넘기기를 빠르게(2026-12-07) ----
 // ① 같은 브라우저(같은 컴퓨터·같은 프로필)의 발표 창에는 BroadcastChannel로 **바로** 알린다 — 발표 창이 서버를 기다리지 않고 넘기고,
@@ -5066,7 +5068,7 @@ async function openSnapshots() {
   let r;
   try { r = await callTool("restore_snapshot_as_service", { snapshot_id: picked.id, label: `${when} · ${SNAP_REASON(picked.reason)}` }); }
   catch (e) { await ui.alert({ title: "되살리지 못했습니다", message: e?.message || String(e) }); return; }
-  const gone = deletedMediaText(r.deleted_media);
+  const gone = [deletedMediaText(r.deleted_media), r.date_replaced ? dateReplacedText(r.date_replaced) : ""].filter(Boolean).join("\n\n");
   const open = await ui.confirm({ title: "새 예배를 만들었습니다", message: `“${r.title}” — 지금 열까요?${gone ? `\n\n${gone}` : ""}`, confirmText: "열기", cancelText: "그대로" });
   if (open) await loadServices(r.service_id);
   else await loadServices(state.serviceId);

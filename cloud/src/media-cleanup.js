@@ -205,7 +205,7 @@ export function recheckDue(db, key, rc, _shared = null, now = new Date()) {
   }
   const dates = ids.length ? db.all(`SELECT date FROM services WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids).map((r) => r.date) : [];
   const ret = retentionOf(row, { today: kstDay(now), serviceDates: dates, policy: rc.policy, since: rc.since });
-  return ret.auto_delete && ret.days_left <= 0 ? { due: true, services: ids } : { due: false, why: "not-due", services: ids };
+  return ret.auto_delete && ret.days_left <= 0 ? { due: true, services: ids } : { due: false, why: ret.keep || "not-due", services: ids };
 }
 
 function log(db, row) {

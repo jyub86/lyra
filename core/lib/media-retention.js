@@ -27,6 +27,9 @@ const DAY = 86400000;
 const KST = 9 * 3600000;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** 그 파일을 쓰는 예배 중 날짜를 못 읽는 것(2027-02-30 등)이 있으면 지우지 않는다 — 계획·다시 확인·화면이 같은 이유 */
+export const UNREADABLE_DATE = "날짜를 읽을 수 없는 예배";
+
 /** 진짜 있는 날짜인가("YYYY-MM-DD" — 2026-13-01 · 2026-02-30은 아니다). 예배 날짜를 받을 때(create/update_service)와 계산에서 같이 쓴다. */
 export function isValidDay(d) {
   if (typeof d !== "string" || !DAY_RE.test(d)) return false;
@@ -50,7 +53,7 @@ const later = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
 /** row = { uploaded_at, last_used_on }, serviceDates = 그 파일을 쓰는 예배 날짜들 */
 export function lastUsedDay(row, serviceDates = []) {
   let d = later(kstDay(row?.uploaded_at), kstDay(row?.last_used_on));
-  for (const s of serviceDates || []) if (isValidDay(s)) d = later(d, s);   // 없는 날짜(2026-13-01)는 버린다 — 오래된 것으로도 다가오는 것으로도 치지 않는다
+  for (const s of serviceDates || []) if (isValidDay(s)) d = later(d, s);   // 없는 날짜(2026-13-01)는 날짜 계산에선 버리고, retentionOf가 그 파일을 지키게 한다(UNREADABLE_DATE)
   return d;
 }
 
@@ -65,7 +68,8 @@ export function retentionOf(row, { today = Date.now(), serviceDates = [], policy
   if (!canAutoDelete(row?.kind)) return { auto_delete: false, last_used: last };   // 이미지·PDF 등 — 무엇이 와도 지우지 않는다
   const days = policy?.[row?.kind];
   if (!Number.isInteger(days) || days <= 0) return { auto_delete: false, last_used: last };
-  const why = row?.pinned ? (keep || "고정") : keep;
+  const why = (row?.pinned ? (keep || "고정") : keep) ||
+    ((serviceDates || []).some((s) => !isValidDay(s)) ? UNREADABLE_DATE : null);   // 쓰는 예배 날짜를 못 읽으면 지키는 쪽(다가오는 예배일 수 있다)
   if (why) return { auto_delete: false, last_used: last, keep: why };
   const base = later(last || kstDay(today), kstDay(since));
   if (!base || !kstDay(today)) return { auto_delete: false, last_used: last };   // 날짜를 하나도 못 읽었다 — 지울 근거가 없다
@@ -89,7 +93,8 @@ export function retentionText(r) {
 
 /** 풍선 도움말(길게) */
 export function retentionTitle(r) {
-  if (r?.keep) return (r.keep === "고정" ? "고정된 파일이라" : `${r.keep}에서 쓰는 파일이라`) + " 저절로 지우지 않습니다" + (r.last_used ? ` · 마지막으로 쓴 날 ${r.last_used}` : "");
+  if (r?.keep) return (r.keep === "고정" ? "고정된 파일이라" : `${r.keep}에서 쓰는 파일이라`) + " 저절로 지우지 않습니다" +
+    (r.keep === UNREADABLE_DATE ? "(예배 날짜를 고치면 다시 셉니다)" : "") + (r.last_used ? ` · 마지막으로 쓴 날 ${r.last_used}` : "");
   if (!r || !r.auto_delete) return "이 파일은 저절로 지워지지 않습니다" + (r?.last_used ? ` · 마지막으로 쓴 날 ${r.last_used}` : "");
   return `마지막으로 쓴 날 ${r.last_used}부터 ${r.days}일 보관 — ${r.delete_on}에 지워집니다(그 전에 다시 쓰면 늘어납니다)`;
 }

@@ -10,7 +10,7 @@ import { migrateMediaLibrary, refreshUsage, listMedia, useMedia, deletedMediaIn 
 import { migrateCleanup, libraryRef, cleanupMode, cleanupMax, retentionContext, planCleanup, recheckDue, serviceRefsAmong, runCleanup, cleanupReport, nextRunAt, dueNow, markRan, noteDeleteSeen, testClockAllowed } from "../src/media-cleanup.js";
 import { markServiceUsed, recordPutMedia } from "../src/media-library.js";
 import { createUploads } from "../src/uploads.js";
-import { isValidDay, retentionOf, lastUsedDay } from "../../core/lib/media-retention.js";
+import { isValidDay, retentionOf, lastUsedDay, retentionText, UNREADABLE_DATE } from "../../core/lib/media-retention.js";
 import { migrate } from "../../core/db/migrate.js";
 import { migrateLibrary } from "../src/library.js";
 
@@ -596,13 +596,18 @@ describe("리뷰 1 — 끄고 다시 켜면 28일 바닥을 다시 세운다", (
 });
 
 describe("리뷰 3 — 없는 날짜(2026-13-01)", () => {
-  test("isValidDay · 계산에서 버린다(오래된 것으로도 다가오는 것으로도 치지 않는다)", () => {
+  test("isValidDay · 날짜 계산에서 버린다 · 쓰는 예배 날짜를 못 읽으면 지킨다(2차 리뷰 A)", () => {
     expect(isValidDay("2026-12-28")).toBe(true);
     for (const d of ["2026-13-01", "2026-02-30", "2026-00-10", "2026-1-5", "", null, 20261228]) expect(isValidDay(d)).toBe(false);
     expect(isValidDay("2028-02-29")).toBe(true);
     expect(lastUsedDay({ uploaded_at: "2026-10-01T00:00:00Z" }, ["2026-13-01", "2026-02-30"])).toBe("2026-10-01");
-    const r = retentionOf({ kind: "video", uploaded_at: "2026-10-01T00:00:00Z", last_used_on: "2026-13-01" }, { today: "2026-12-28", serviceDates: ["9999-99-99"], since: "2026-12-01" });
-    expect(r).toMatchObject({ auto_delete: true, last_used: "2026-12-01", delete_on: "2026-12-29" });
+    const r = retentionOf({ kind: "video", uploaded_at: "2026-10-01T00:00:00Z", last_used_on: "2026-13-01" }, { today: "2026-12-28", serviceDates: [], since: "2026-12-01" });
+    expect(r).toMatchObject({ auto_delete: true, last_used: "2026-12-01", delete_on: "2026-12-29" });   // 파일의 틀린 last_used_on은 버린다
+    const kept = retentionOf({ kind: "video", uploaded_at: "2026-10-01T00:00:00Z" }, { today: "2026-12-28", serviceDates: ["2026-11-01", "9999-99-99"], since: "2026-12-01" });
+    expect(kept).toMatchObject({ auto_delete: false, keep: UNREADABLE_DATE });
+    expect(retentionText(kept)).toBe("자동 삭제 없음(날짜를 읽을 수 없는 예배)");
+    // 스위치가 꺼져 있으면(policy {}) 이유 없이 "자동 삭제 없음" 그대로
+    expect(retentionOf({ kind: "video", uploaded_at: "2026-10-01T00:00:00Z" }, { today: "2026-12-28", serviceDates: ["9999-99-99"], policy: {} })).toEqual({ auto_delete: false, last_used: "2026-10-01" });
     expect(retentionOf({ kind: "audio", uploaded_at: "nope" }, { today: "2026-13-01" })).toMatchObject({ auto_delete: false });
   });
 
@@ -614,9 +619,88 @@ describe("리뷰 3 — 없는 날짜(2026-13-01)", () => {
     expect(() => listMedia(db, { kind: "video" }, { now: () => NOW, rc: retentionContext(db, "delete") })).not.toThrow();
     const r = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
     expect(r.outcome).toBe("done");
-    // 날짜를 버린다 — 그 날짜로 앞당기지 않는다. 처음 훑은 예배의 날짜를 못 읽으면 색인은 그 파일을 "오늘 쓴 것"으로 친다(안전한 쪽)
+    // 날짜를 못 읽는 예배가 쓰는 파일은 지키고(2차 리뷰 A), 나머지 정리는 그대로 돈다
     expect(statusOf(db, f["옛 영상2"].key)).toBe("active");
+    expect(statusOf(db, f["옛 음원"].key)).toBe("active");
     expect(statusOf(db, f["옛 영상"].key)).toBe("deleted");
+  });
+});
+
+describe("2차 리뷰 A — 날짜를 읽을 수 없는 예배가 쓰는 파일은 지킨다(계획 · 다시 확인 · 화면)", () => {
+  // 리뷰어 재현 D4: import_service 길로 들어온 2027-02-30(2월 말 예배를 뜻함) 예배의 영상 · 마지막으로 고친 날 2026-10-01 → 2027-01-15 새벽 delete
+  test("D4 — 지우지 않는다 · 목록에 '자동 삭제 없음(날짜를 읽을 수 없는 예배)' · 다시 확인도 같은 이유", async () => {
+    const db = createDoDb(fakeDoStorage());
+    migrate(db, readFileSync(new URL("../../core/db/schema.sql", import.meta.url), "utf8"));
+    db.exec(DO_SQL); db.exec(UPLOAD_SQL); migrateMediaLibrary(db); migrateLibrary(db); migrateCleanup(db);
+    const bucket = fakeR2();
+    const key = `${"a".repeat(64)}.mp4`;
+    await bucket.put(`media/${key}`, new Uint8Array(10));
+    db.run("INSERT INTO media (key, kind, name, bytes, verified, uploaded_at) VALUES (?,?,?,?,?,?)", key, "video", "x.mp4", 10, "client", "2026-10-01T00:00:00Z");
+    db.run("INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at) VALUES ('S1','합성 2월 예배','2027-02-30','1부','dark-blue','2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')");
+    db.run("INSERT INTO slides (id, service_id, position, background, elements, transition) VALUES ('S1-1','S1',0,?,?, 'fade')", JSON.stringify({ type: "video", url: `/uploads/${key}` }), "[]");
+    db.run("INSERT INTO do_meta (k, v) VALUES ('media_retention_since','2026-11-01'), ('media_retention_seen','2027-01-14')");
+    const now = () => new Date("2027-01-14T19:00:00Z");   // KST 1/15 04:00
+    refreshUsage(db, { now });
+    const rc = { policy: { video: 28, audio: 28 }, since: "2026-11-01" };
+    expect(planCleanup(db, rc, now()).due.map((d) => d.key)).not.toContain(key);
+    expect(recheckDue(db, key, rc, null, now())).toMatchObject({ due: false, why: UNREADABLE_DATE });
+    const row = listMedia(db, { kind: "video" }, { now, rc }).items.find((m) => m.key === key);
+    expect(row.retention).toMatchObject({ auto_delete: false, keep: UNREADABLE_DATE });
+    const r = await runCleanup({ db, bucket, mode: "delete", now });
+    expect(r.deleted || 0).toBe(0);
+    expect(statusOf(db, key)).toBe("active");
+    expect(!!(await bucket.head(`media/${key}`))).toBe(true);
+    // 날짜를 (오래된 날로) 고치면 다시 센다 — 이제 지울 차례
+    db.run("UPDATE services SET date = '2026-10-04' WHERE id = 'S1'");
+    expect(recheckDue(db, key, rc, null, now()).due).toBe(true);
+  });
+
+  test("다시 확인만 날짜를 못 읽어도 지키지 않는 일이 없다 — 색인엔 없는 예배가 쓰는 파일", async () => {
+    const { db, files: f, service } = await standard();
+    const rc = retentionContext(db, "delete");
+    expect(recheckDue(db, f["옛 영상"].key, rc, null, NOW).due).toBe(true);
+    service("합성 날짜 틀린 예배", "2026-13-01", { els: [{ type: "video", url: f["옛 영상"].url }] });   // 색인을 새로 세지 않는다
+    expect(recheckDue(db, f["옛 영상"].key, rc, null, NOW)).toMatchObject({ due: false, why: UNREADABLE_DATE });
+  });
+});
+
+describe("2차 리뷰 C — 운영 배포 설정: 셸 환경변수는 스위치를 덮지 못한다 · 바뀌면 전 → 후를 찍는다", () => {
+  const { spawnSync } = require("node:child_process");
+  const { rmSync, existsSync: ex } = require("node:fs");
+  const CLOUD = new URL("..", import.meta.url).pathname;
+  const out = `.wrangler.zzct${process.pid}.jsonc`;
+  const gen = (args = [], env = {}, host = "lyra.example.org") => {
+    const p = spawnSync("bun", ["run", "scripts/deploy-config.js", host, "--out", out, ...args], { cwd: CLOUD, encoding: "utf8",
+      env: { ...process.env, LYRA_MEDIA_CLEANUP: "", LYRA_MEDIA_CLEANUP_MAX: "", ...env } });
+    return { code: p.status, text: p.stdout + p.stderr, vars: ex(CLOUD + out) ? JSON.parse(readFileSync(CLOUD + out, "utf8").split("\n").filter((l) => !l.startsWith("//")).join("\n")).vars : null };
+  };
+  const show = (...a) => spawnSync("bun", ["run", "scripts/show-deploy-vars.js", out, ...a], { cwd: CLOUD, encoding: "utf8" }).stdout;
+  test("환경변수 무시(운영) · 인자로만 켬 · 바뀜은 배포 직전에도 · 배포 뒤엔 기준이 배포된 값 · 스테이징은 환경변수 받음", () => {
+    try {
+      expect(gen().vars.LYRA_MEDIA_CLEANUP).toBeUndefined();
+      let r = gen([], { LYRA_MEDIA_CLEANUP: "delete" });   // 스테이징 작업 중 export 해 둔 값
+      expect(r.vars.LYRA_MEDIA_CLEANUP).toBeUndefined();
+      expect(r.text).toMatch(/환경변수 LYRA_MEDIA_CLEANUP="delete"는 운영 설정에서 쓰지 않습니다/);
+      r = gen(["--media-cleanup", "delete", "--media-cleanup-max", "5"]);
+      expect(r.vars).toMatchObject({ LYRA_MEDIA_CLEANUP: "delete", LYRA_MEDIA_CLEANUP_MAX: "5" });
+      expect(r.text).toMatch(/운영 자동 정리 스위치가 바뀝니다: off → delete\(하룻밤 5개\)/);
+      expect(show()).toMatch(/이번 배포로 운영 자동 정리 스위치가 바뀝니다: off → delete\(하룻밤 5개\)/);
+      // 배포 전에 다시 만들어도 경고가 남는다 · 셸의 report가 지난번 delete를 덮지 않는다
+      r = gen([], { LYRA_MEDIA_CLEANUP: "report" });
+      expect(r.vars.LYRA_MEDIA_CLEANUP).toBe("delete");
+      expect(r.text).toMatch(/off → delete\(하룻밤 5개\)/);
+      expect(show("--deployed")).toMatch(/배포됨/);
+      expect(show()).not.toMatch(/바뀝니다/);
+      r = gen();                                             // 이어받기 — 바뀜 없음
+      expect(r.vars.LYRA_MEDIA_CLEANUP).toBe("delete");
+      expect(r.text).not.toMatch(/바뀝니다/);
+      r = gen(["--media-cleanup", "off"]);                   // 끄는 쪽도 크게
+      expect(r.vars.LYRA_MEDIA_CLEANUP).toBeUndefined();
+      expect(r.text).toMatch(/운영 자동 정리 스위치가 바뀝니다: delete\(하룻밤 5개\) → off/);
+      rmSync(CLOUD + out, { force: true });
+      r = gen(["--staging"], { LYRA_MEDIA_CLEANUP: "report" }, "lyra-staging.example.org");
+      expect(r.vars.LYRA_MEDIA_CLEANUP).toBe("report");
+    } finally { rmSync(CLOUD + out, { force: true }); }
   });
 });
 

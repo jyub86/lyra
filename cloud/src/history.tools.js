@@ -192,6 +192,6 @@ register({
     const kst = new Date(Date.parse(s.taken_at) + 9 * 3600_000).toISOString();
     const name = title || `${payload.title || s.title || "예배"} (되살림 ${kst.slice(5, 10).replace("-", "/")} ${kst.slice(11, 16)})`;
     const r = await get("import_service").handler({ payload, title: name }, ctx);
-    return withDeleted({ ok: true, service_id: r.service_id, title: name, from_service_id: s.service_id }, deletedMediaIn(db, s.payload));
+    return withDeleted({ ok: true, service_id: r.service_id, title: name, from_service_id: s.service_id, ...(r.date_replaced ? { date_replaced: r.date_replaced } : {}) }, deletedMediaIn(db, s.payload));
   },
 });

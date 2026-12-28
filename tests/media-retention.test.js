@@ -136,4 +136,27 @@ describe("없는 날짜(리뷰 3 — 2026-13-01 · 2026-02-30)", () => {
     expect(we.message).toMatch(/실제 있는 YYYY-MM-DD/);   // 스키마가 아니라 날짜 검사가 막았다
     await A("delete_service", { service_id });
   });
+
+  test("가져오기·복제·스냅샷 되살리기는 막지 않고 오늘(KST)로 바꿔 알린다 — 예전 예배도 되살릴 수 있게(2차 리뷰 A)", async () => {
+    const { as, db } = await setup();
+    const A = as("tab:zz-date2");
+    const today = kstDay(Date.now());
+    const payload = { format: "worship-service/v2", title: "zz 합성 가져오기", date: "2027-02-30", worship_part: "1부", slides: [{ elements: [] }] };
+    const r = await A("import_service", { payload });
+    expect(db.query("SELECT date FROM services WHERE id = ?").get(r.service_id).date).toBe(today);
+    expect(r.date_replaced).toMatchObject({ from: "2027-02-30", to: today });
+    const ok = await A("import_service", { payload: { ...payload, date: "2027-02-28" } });
+    expect(ok.date_replaced).toBeUndefined();
+    expect(db.query("SELECT date FROM services WHERE id = ?").get(ok.service_id).date).toBe("2027-02-28");
+    // 이 기능 전에 들어간 없는 날짜 예배를 복제해도 막히지 않는다
+    db.query("UPDATE services SET date = '2026-13-01' WHERE id = ?").run(ok.service_id);
+    const d = await A("duplicate_service", { service_id: ok.service_id });
+    expect(d.date_replaced).toMatchObject({ from: "2026-13-01", to: today });
+    expect(db.query("SELECT date FROM services WHERE id = ?").get(d.service_id).date).toBe(today);
+    for (const id of [r.service_id, ok.service_id, d.service_id]) await A("delete_service", { service_id: id });
+    // 스냅샷 되살리기(클라우드)는 import_service를 그대로 부르고 알림을 넘긴다 — 소스 가드
+    const hist = readFileSync(new URL("../cloud/src/history.tools.js", import.meta.url), "utf8");
+    expect(hist).toMatch(/get\("import_service"\)\.handler/);
+    expect(hist).toMatch(/r\.date_replaced \? \{ date_replaced: r\.date_replaced \}/);
+  });
 });

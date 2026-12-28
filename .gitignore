@@ -44,3 +44,4 @@ client/shared/bible-ref.js
 
 # LibreOffice 한글 글꼴 대체 설정 (실행 시 생성)
 data/lo-fonts.conf
+client/shared/media-retention.js

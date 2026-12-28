@@ -19,6 +19,8 @@ import { peerLabel, groupByPerson, personTitle, peopleBySlide } from "/shared/pr
 import { trackWindow, slideSoundMap, soundVideos, rangeText, soundTitle } from "/shared/sound-usage.js";
 import { createPlayBar } from "./playbar.js";
 import { createLiveMedia } from "./live-media.js";
+// 올린 파일 창(클라우드 · 편집자·관리자) — 이미 올린 영상·음원·이미지를 골라 다시 쓴다(같은 주소 — 새로 올리지 않는다)
+import { createMediaLibrary } from "./media-library.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -165,6 +167,22 @@ function fillFontSelect(sel, current) {
 
 // 잠깐 뜨는 알림(복사/붙여넣기 등 피드백) — 막지 않는다.
 function toast(text) { ui.toast(text); }
+// 올린 파일 창 — 미리 듣기는 편집기의 "한 번에 하나" 규칙을 따른다(pbStartPreview가 다른 미리 듣기를 멈춘다)
+const mlib = createMediaLibrary({
+  callTool: (name, args) => callTool(name, args), ui, uploadFile,
+  claim: (m) => pbStartPreview(m, null),
+  toast: (text, kind) => (kind === "error" ? ui.toast(text, { kind: "error" }) : ui.toast(text)),
+});
+// 올린 파일에서 고르기 — 클라우드의 편집자·관리자만(서버도 같은 규칙: list_media·use_media min_role editor). 설치판·검토자는 단추가 없다.
+function canMedia() { return !!state.cloud && ["editor", "admin"].includes(state.role) && !state.readonly; }
+// "올린 파일에서 고르기" 단추 하나(설치판·검토자는 만들지 않는다)
+function mediaPickButton(label, kinds, onPick) {
+  if (!canMedia()) return null;
+  const b = elx("button", "mini media-pick-btn", label);
+  b.type = "button";
+  b.onclick = () => mlib.open({ kinds, onPick });
+  return b;
+}
 // 실패 알림 — 예전엔 브라우저 알림창이었다. 6초 + ✕로 읽을 시간을 주되 아무것도 막지 않는다.
 function failed(what, e) { ui.toast(`${what}: ${e?.message || e}`, { kind: "error" }); }
 
@@ -2450,6 +2468,13 @@ function renderDesignPanel() {
   } else if (el.type === "image") {
     group("image-style", "이미지");
     target.appendChild(elx("p", "muted", "이미지는 캔버스에서 드래그·크기조절하세요."));
+    const sid = selectedSlide()?.id, idx = state.editEl;
+    const pick = mediaPickButton("올린 이미지로 바꾸기", ["image"], (got) => {
+      const cur = selectedSlide()?.id === sid && state.editEl === idx ? els()[idx] : null;
+      if (!cur || cur.type !== "image") return;
+      cur.url = got.url; repaintEls(); commitEls(["url"]);
+    });
+    if (pick) target.appendChild(pick);
     group("effects", "효과 · 투명도", false);
   } else if (el.type === "video") {
     group("video-style", "영상");
@@ -2470,6 +2495,16 @@ function renderDesignPanel() {
         catch (e) { msg("add-msg", e.message, true); }
       };
       target.appendChild(file);
+      const sid = selectedSlide()?.id, idx = state.editEl;
+      const pick = mediaPickButton("올린 영상에서 고르기", ["video"], (got) => {
+        const cur = selectedSlide()?.id === sid && state.editEl === idx ? els()[idx] : null;
+        if (!cur || cur.type !== "video") return;   // 그사이 다른 요소·장을 골랐다
+        if (got.url !== cur.url) { delete cur.play_start; delete cur.play_end; }   // 파일이 바뀌면 예전 구간은 지운다(URL·올리기와 같다)
+        cur.url = got.url; repaintEls(); commitEls(["url", "play_start", "play_end"]);
+        msg("add-msg", `“${got.label}” 다시 씀`);
+      });
+      if (pick) target.appendChild(pick);
+      if (canMedia() && el.url) { const k = elx("div", "media-keep-inline"); k.dataset.keepUrl = el.url; k.hidden = true; target.appendChild(k); mlib.fillKeep(target); }
     }
     field("반복 재생", "check", "loop");
     // 재생 구간(중간부터 · 여기까지) — 발표 화면이 이 구간만 튼다(반복이면 구간 안에서)
@@ -3232,6 +3267,12 @@ function renderBgFields(bg) {
       catch (e) { msg("insp-msg", e.message, true); }
     };
     wrap.appendChild(file);
+    const slideId = selectedSlide()?.id;
+    const pick = mediaPickButton(type === "video" ? "올린 영상에서 고르기" : "올린 이미지에서 고르기", [type], async (got) => {
+      if (selectedSlide()?.id !== slideId || !$("bg-url")) return;   // 그사이 다른 장을 골랐다
+      $("bg-url").value = got.url; msg("insp-msg", `“${got.label}” 다시 씀`); await saveInspector();
+    });
+    if (pick) wrap.appendChild(pick);
   }
 }
 
@@ -4506,6 +4547,18 @@ function bgLabel(bg) {
   return bg.value || "색";
 }
 
+// 올린 파일에서 고른 영상·이미지를 선택한 슬라이드에 배경으로 깐다(올리기와 같은 기본값).
+async function pickBackground(got) {
+  const bg = got.kind === "video"
+    ? { type: "video", url: got.url, loop: true, muted: true, overlay_dim: 0.4 }
+    : { type: "image", url: got.url, fit: "cover", overlay_dim: 0.35 };
+  try {
+    await applyBackgroundTo(bgTargetIds(), bg);
+    msg("bg-status", `“${got.label}” 적용(올린 파일 다시 씀)`);
+    if (!$("bg-modal").hidden) renderBgPicker();
+  } catch (e) { msg("bg-status", e.message, true); }
+}
+
 // 영상/이미지를 올려 바로 선택한 슬라이드에 배경으로 깐다.
 async function uploadBackground(file) {
   if (!file) return;
@@ -5039,6 +5092,8 @@ function renderSoundList(force) {
   const refocus = fe && $("sound-pane").contains(fe) ? fe.dataset.fkey : null;
   list.replaceChildren();
   $("sound-add").disabled = !state.serviceId;
+  $("sound-pick").hidden = !canMedia();
+  $("sound-pick").disabled = !state.serviceId;
   if (!state.serviceId) { list.appendChild(elx("p", "muted", "예배 순서를 먼저 선택하세요.")); $("sound-videos").hidden = true; return; }
   if (!items.length) {
     list.appendChild(elx("p", "muted", "아직 사운드 트랙이 없습니다. “＋ 음악 파일 추가”로 mp3·m4a·wav 파일을 올리세요."));
@@ -5100,6 +5155,8 @@ function renderSoundList(force) {
       lab.append(n, elx("span", "sd-unit", "초")); opts.appendChild(lab); }
 
     row.append(head, where, range, opts);
+    // 보관(올린 파일 — 자동 삭제까지 남은 날). 클라우드 편집자·관리자만 · 한 번의 요청으로 채운다(mlib.fillKeep)
+    if (t.url && canMedia()) { const k = elx("div", "media-keep-inline"); k.dataset.keepUrl = t.url; k.hidden = true; row.appendChild(k); }
     // 재생 구간 — 음악 파일의 어디부터 어디까지(▶ = 미리듣기). 발표는 시작 장에서 이 지점부터, 끝 지점이나 끝 장 중 먼저 오는 곳에서 멈춘다.
     if (t.url) {
       const m = pbMediaFor("audio", t.id, t.url);
@@ -5113,6 +5170,7 @@ function renderSoundList(force) {
     list.appendChild(row);
   }
 
+  if (canMedia()) mlib.fillKeep(list);
   // 소리 켠 영상(영상 요소 · 배경 영상) — 트랙과 따로, 장마다 한 줄
   const vbox = $("sound-videos");
   vbox.replaceChildren();
@@ -5159,6 +5217,21 @@ async function removeTrack(track_id, name) {
   await callTool("remove_track", { service_id: state.serviceId, track_id });
   await refresh();
   renderSoundList(true);
+}
+
+// 올린 음원에서 고르기 → 트랙 추가(같은 주소 — 새로 올리지 않는다). 기본 구간은 올리기와 같다.
+async function addTrackFromLibrary(got) {
+  if (!state.serviceId) return;
+  try {
+    await callTool("add_track", {
+      service_id: state.serviceId, url: got.url,
+      name: String(got.label || got.name || "트랙").replace(/\.[^.]+$/, ""),
+      start_slide_id: state.selected || slides()[0]?.id,
+    });
+    await refresh();
+    renderSoundList(true);
+    msg("sound-status", "추가됨(올린 파일 다시 씀) — 시작·끝 슬라이드를 지정하세요");
+  } catch (e) { msg("sound-status", e.message, true); }
 }
 
 // 음악 파일 업로드 → 트랙 추가(기본 구간: 선택한 슬라이드 ~ 예배 끝).
@@ -5762,6 +5835,8 @@ document.addEventListener("focusin", (e) => {
 document.addEventListener("pointerdown", (e) => {
   if (!document.body.classList.contains("props-open")) return;
   if (document.body.dataset.pane) return;
+  // 서랍에서 연 창(올린 파일에서 고르기 등) 안을 누른 것은 바깥이 아니다 — 고르고 나면 서랍의 그 자리로 돌아온다
+  if (e.target.closest(".modal-overlay") || isDialogOpen()) return;
   if (e.target.closest(".col.panel") || e.target.closest("#props-toggle")) return;
   togglePropsDrawer(false);
 });
@@ -5769,7 +5844,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   closeMenus();
   // 열려 있는 모달도 Esc로 닫는다(추가·템플릿·성구·라이브러리).
-  for (const [id, close] of [["add-modal", closeAddSlide], ["tpl-modal", closeTemplates],
+  for (const [id, close] of [["media-modal", () => mlib.close()], ["add-modal", closeAddSlide], ["tpl-modal", closeTemplates],
     ["bibleref-modal", closeBibleRef], ["library-modal", closeLibrary], ["clib-modal", closeCloudLibrary],
     ["bg-modal", closeBgPicker], ["song-modal", closeSongs], ["export-modal", closeExport], ["viewlink-modal", closeViewLinks], ["members-modal", closeMembers],
     ["diag-modal", closeDiag]]) {
@@ -6227,6 +6302,11 @@ function applyCloudUi(w = {}) {
   if (ht) ht.hidden = !canHistory();
   const ho = $("history-open");
   if (ho) ho.hidden = !canHistory();
+  // 올린 파일(보기·고르기)은 편집자·관리자만(서버도 같은 규칙 — list_media·use_media min_role editor · 원격 MCP에는 없다)
+  const mo = $("media-open");
+  if (mo) mo.hidden = !canMedia();
+  const bp = $("bg-lib-btn");
+  if (bp) bp.hidden = !canMedia();
   if (!canHistory() && panelTab === "history") setPanelTab("props");
   const sub = $("import-ppt")?.querySelector(".mi-sub");
   if (sub) sub.textContent = "PDF · 이미지 (PPT는 PDF로 저장해서)";
@@ -6531,6 +6611,8 @@ function init() {
   //  - 요소가 선택돼 있으면 요소를, 아니면 슬라이드(리스트·타일 멀티셀렉)를 대상으로.
   document.addEventListener("keydown", (e) => {
     if (isTypingTarget()) return;   // 입력·인라인 편집 중엔 전역 단축키 무시
+    // 창(모달·앱 안 확인창)이 열려 있으면 창 뒤의 장·요소를 건드리지 않는다(Delete·⌘Z·⌘C·⌘V·PageUp/Down) — Esc 닫기는 따로
+    if (anyModalOpen()) return;
     // PageUp/PageDown = 이전/다음 슬라이드 (리스트 모드, 발표 화면과 같은 키)
     if ((e.key === "PageUp" || e.key === "PageDown") && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (state.mode !== "list" || state.editingTemplate || anyModalOpen()) return;
@@ -6574,7 +6656,10 @@ function init() {
 
   // element toolbar + design panel
   document.querySelectorAll(".canvas-tools [data-add]").forEach((b) => {
-    b.onclick = () => (b.dataset.add === "image" ? $("el-image-file").click() : addElement(b.dataset.add));
+    // 이미지: 클라우드 편집자·관리자는 "올린 이미지에서 고르기" 창(안에 ＋새로 올리기) — 같은 그림을 두 번 올리지 않게. 그 밖은 바로 파일 고르기.
+    b.onclick = () => (b.dataset.add !== "image" ? addElement(b.dataset.add)
+      : canMedia() ? mlib.open({ kinds: ["image"], title: "이미지 넣기 — 올린 이미지에서 고르기 또는 새로 올리기", onPick: (got) => addElement("image", { url: got.url }) })
+      : $("el-image-file").click());
   });
   $("el-image-file").onchange = async (e) => {
     if (!e.target.files[0]) return;
@@ -6586,6 +6671,7 @@ function init() {
   document.addEventListener("keydown", (e) => {
     if (state.mode !== "list" || state.editEl == null) return;
     if (isTypingTarget()) return;   // 입력·인라인 편집 중엔 Del/방향키가 요소를 지우거나 옮기지 않게
+    if (anyModalOpen()) return;     // 창 안에서 누른 ←/Backspace가 창 뒤의 요소를 옮기거나 지우지 않게(발표 중인 장도)
     const group = [...state.editElSet].map((gi) => els()[gi]).filter(Boolean);
     if (!group.length) return;
     if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelectedEls(); }
@@ -6668,6 +6754,9 @@ function init() {
   $("hist-snaps").onclick = openSnapshots;
   $("insp-last-hist").onclick = openSlideHistory;
   $("sound-add").onclick = () => $("sound-file").click();
+  $("sound-pick").onclick = () => mlib.open({ kinds: ["audio"], onPick: addTrackFromLibrary });
+  $("bg-lib-btn").onclick = () => mlib.open({ kinds: ["video", "image"], onPick: pickBackground });
+  $("media-open").onclick = () => { closeMenus(); mlib.open({ browse: true }); };
   $("sound-file").onchange = (e) => { const f = e.target.files[0]; if (f) addTrackFile(f); e.target.value = ""; };
   // 상태 점검 모달
   $("diag-btn").onclick = openDiag;

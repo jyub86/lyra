@@ -28,6 +28,23 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.50 (올린 파일 보관함 — 이미 올린 영상·음원·이미지를 골라 다시 쓰기)** — 구현 기준(현행). 2026-12-28 오너 요청 "이미 사용했던 음원을 다시 쓰려면 또 올려야 해서 중복된다 · 며칠 뒤 삭제되는지도 보이면"
+> - **클라우드 편집자·관리자만**(설치판·검토자·자동화 봇·공개 보기 링크엔 없다): ⚙예배 → **올린 파일…**(`#media-open`, 보기만) · 사운드 탭 **올린 음원**(`#sound-pick`) · 영상 요소 속성 "올린 영상에서 고르기" ·
+>   배경 창 "올린 파일에서 고르기"(`#bg-lib-btn`) · 속성 배경(이미지/영상) 칸 · 캔버스 이미지 도구(창 = 올린 이미지 + 새로 올리기) · 이미지 속성 "올린 이미지로 바꾸기". 창 = `client/editor/media-library.js`(`#media-modal`, PPT 라이브러리 창 모양 — 칩·찾기·줄 40개씩 더 보기).
+>   줄 = 이름(없으면 "‘예배’에서 쓴 음원"·트랙 이름 등) · 종류·크기·길이·올린 날·올린 사람 · 쓰는 곳 · **보관 배지** · ▶(음원·영상만 · 누를 때만 · `pbStartPreview`로 한 번에 하나 · 창 닫기/찾기에 멈춤) · 고르기. 고르면 **같은 주소**(복사 없음).
+>   이미 쓰는 자리(사운드 탭 트랙 · 영상 속성)에 "보관: …" 한 줄(`mlib.fillKeep` — 60초 캐시). 발표 출력·캔버스(늘 음소거)는 그대로.
+> - 도구 `list_media` · `use_media`(`cloud/src/media-library.tools.js` — `min_role: "editor"` + `remote: false`, changed·기록 없음). use_media = R2 HEAD로 있는지 보고(없으면 `status='deleted'` + NOT_FOUND → 편집기 알림창 + 목록 다시) `last_used_on` = 오늘(KST).
+> - **보관 규칙 = `core/lib/media-retention.js` 하나**(서버·편집기 공용, `client/shared/` 사본은 gen-assets 생성·커밋 안 함). 지금은 `RETENTION_DAYS = {}` → 모두 **"자동 삭제 없음"** — 클라우드엔 정리 작업이 아직 없다(README "아직 아닌 것").
+>   마지막 사용일 = 올린 날 · last_used_on · 쓰는 예배 날짜 중 최댓값 · `delete_on = 마지막 사용일 + N일` · `days_left ≤ 0`이면 지울 차례(경계 시험).
+> - 쓰는 곳 색인(DO, 비파괴): `media_usage` + `media_usage_state(dirty)` + 트리거 4개 + 부분 색인 — 목록을 열 때 바뀐 예배만(장 100개 예산 `LIST_BUDGET` — 남으면 창이 `list_media({refresh:true})`로 250개씩(`BUDGET`, 목록 없이) 이어 센다) 다시 읽고 바뀐 줄만 쓴다. PPT 라이브러리 그림(`pin_reason='library'`)은 색인하지 않는다(라이브러리 항목을 지우면 dirty로 다시 센다).
+>   **스테이징 CPU 실측(무료 플랜 · 운영 모양 합성 — 예배 29×130장 · 라이브러리 그림 1,740)**: 처음 열기 DO 9ms · 이어 세기 3~5 · 다시 열기 3~5 · 찾기 4 · use_media 1 · 장 고치기(트리거) 2 · Worker 0~2ms (손보기 전: 장 600개 한 번에 12~19ms, 한 번 33ms). 처음 색인 때 예전 파일의 last_used_on을 예배 날짜와 마지막으로 고친 날(updated_at) 중 늦은 쪽으로 채운다(`firstSeenDay` — 오늘을 넘지 않게 · 틀린 날짜 형식은 버림).
+>   PPT 라이브러리 그림(`pin_reason='library'`)·지운 파일은 목록에 없다. 같은 sha256·크기는 확장자가 달라도 **Content-Type이 같을 때만** `create_upload`가 `already`(.jpg/.jpeg ○ · .mov/.mp4 ✕).
+> - **리뷰 손보기(PR #38)**: ① 찾기 = 예배 제목·트랙은 하위 질의 · 저장한 배경·템플릿 이름은 `json_each(?)` — **DO SQLite는 문장 하나에 바인딩 100개까지**(키를 하나씩 바인딩하면 운영 규모에서 500, bun:sqlite는 못 잡는다 → e2e가 workerd에서 키 120개) ·
+>   ② 창(`.modal-overlay`·앱 안 창)이 열려 있으면 편집기 전역 단축키(Delete·Backspace·방향키·⌘Z·⌘C·⌘V·PageUp/Down)는 아무것도 안 한다(`anyModalOpen()` — 창 안 ←/Backspace가 창 뒤의 요소·장을 옮기거나 지웠다, 발표 중인 장도) · Esc 닫기는 그대로 ·
+>   ③ 창 안 "새로 올리기"는 시작한 창(`st.openId`)이 아직 열려 있을 때만 넣는다(닫고 다른 고르기 창을 열면 그림 주소의 트랙이 생기던 것 → 토스트) · ④ "+ 새로 올리기" = 진짜 `<button>` + 숨긴 input(label이라 단추 모양이 안 붙었다).
+> - 시험: `tests/media-retention.test.js` 8 · `cloud/test/media-library.test.js` 13 · **`cloud/test/e2e-media.js` 68개**(데스크톱/아이패드 820/휴대폰 390 — 고르기 여섯 자리 · ▶ 한 번에 하나 · 다시 올리기 = 같은 주소 · 44px · 장 700개 예배 이어 세기 · 검토자/봇 403 · 보기 링크 · 기본 대화상자 없음 ·
+>   창 안 키 새지 않음(요소/장만 고른 채 — 옛 코드에선 실패 확인) · 올리는 동안 창 바꾸기 · 찾기 키 120개(옛 코드 500 "too many SQL variables") · 새로 올리기 단추 모양).
+
 > ⚠️ **v4.49 (캔버스 미리보기가 발표 화면을 따라간다)** — 구현 기준(현행). 2026-12-21 오너 보고 "발표 화면에서는 재생 위치가 옮겨지는데 리스트 탭 프리뷰는 안 따라가서 헷갈린다"
 > - 편집기가 **지금 발표 중인 그 장**(같은 예배 · `presentingSlideId()`)을 보여 주면 가운데 캔버스 `#preview`(휴대폰·아이패드 편집 화면도 같은 요소)의 영상 요소(`v:<장 id>:<n>`)·
 >   소리 켠 배경 영상(`bg:<주소>`)이 발표 화면이 알린 위치·재생/멈춤을 따른다(`editor.js` `followPreview` — 이 편집기·다른 편집기·리모컨·present_media 모두). **새 서버 요청 없음**: `liveMedia.snapshot()`(이미 받는 media-state + 보낸 값) ·

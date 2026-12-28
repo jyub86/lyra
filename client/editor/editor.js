@@ -7,6 +7,7 @@ import { renderSlideWithLayers, renderElements } from "/shared/layer-renderer.js
 import { matchKeys, keyLabel, patchElements, copyStyleElements } from "/shared/element-match.js";
 // 남이 바꾼 것 반영 — 알림에 실린 바뀐 장만 다시 받는다(발표 화면과 같은 규칙).
 import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
+import { isValidDay } from "/shared/media-retention.js";
 // 계정 메뉴(클라우드) — 로그아웃 주소·확인 문장(순수 함수, 시험 tests/account.test.js)
 import { ROLE_KO, logoutUrl, accountBadge, logoutQuestion } from "/shared/account.js";
 import { loginDeadline, loginStage, bannerStage, loginText, isAuthLost, RELOGIN_HINT } from "/shared/login-expiry.js";
@@ -172,6 +173,7 @@ const mlib = createMediaLibrary({
   callTool: (name, args) => callTool(name, args), ui, uploadFile,
   claim: (m) => pbStartPreview(m, null),
   toast: (text, kind) => (kind === "error" ? ui.toast(text, { kind: "error" }) : ui.toast(text)),
+  isAdmin: () => state.role === "admin" && !state.readonly,
 });
 // 올린 파일에서 고르기 — 클라우드의 편집자·관리자만(서버도 같은 규칙: list_media·use_media min_role editor). 설치판·검토자는 단추가 없다.
 function canMedia() { return !!state.cloud && ["editor", "admin"].includes(state.role) && !state.readonly; }
@@ -3224,6 +3226,26 @@ function renderInspector() {
   const row = hide?.closest(".insp-hide-row");
   if (row) row.hidden = !!state.editingTemplate;
   if (hide) { hide.checked = !!slide.hidden; hide.onchange = () => toggleHidden(slide.id); }
+  renderMissing(slide);
+}
+
+// 이 장이 쓰는 파일 중 지워진 것(영상·음원 자동 정리 — 4주) — 편집기에만 알린다. 발표 화면은 아무것도 그리지 않는다(없는 배경 = 이전 배경 그대로).
+const KIND_NAME = { video: "영상", audio: "음원", image: "이미지" };
+async function renderMissing(slide) {
+  const box = $("insp-missing");
+  if (!box) return;
+  if (!canMedia() || state.editingTemplate) { box.hidden = true; return; }
+  const urls = [slide.background?.url, ...(slide.elements || []).map((e) => e?.url)].filter(Boolean);
+  if (!urls.length) { box.hidden = true; return; }
+  let gone = [];
+  try { gone = await mlib.deletedAmong(urls); } catch { box.hidden = true; return; }
+  if (selectedSlide()?.id !== slide.id) return;   // 그사이 다른 장
+  if (!gone.length) { box.hidden = true; return; }
+  const kinds = {};
+  for (const g of gone) kinds[g.kind] = (kinds[g.kind] || 0) + 1;
+  const what = Object.entries(kinds).map(([k, n]) => `${KIND_NAME[k] || "파일"} ${n}개`).join(" · ");
+  box.textContent = `이 장의 ${what}: 4주 동안 쓰지 않아 지워졌습니다 — 다시 쓰려면 새로 올려 주세요(발표 화면엔 아무것도 나오지 않습니다).`;
+  box.hidden = false;
 }
 
 const BG_FIELDS = {
@@ -3273,6 +3295,13 @@ function renderBgFields(bg) {
       $("bg-url").value = got.url; msg("insp-msg", `“${got.label}” 다시 씀`); await saveInspector();
     });
     if (pick) wrap.appendChild(pick);
+    const url = bg?.url;
+    if (canMedia() && url && /^\/uploads\//.test(url)) {
+      const keep = elx("div", "media-keep-inline");
+      keep.dataset.keepUrl = url; keep.hidden = true;
+      wrap.appendChild(keep);
+      mlib.fillKeep(wrap);
+    }
   }
 }
 
@@ -3490,12 +3519,11 @@ async function deleteSelected() {
   await removeSlides(ids);
 }
 // 예배 정보 입력창(새로 만들기·고치기 공용) — 예전엔 브라우저 입력창을 세 번 띄웠다.
-const YMD = /^\d{4}-\d{2}-\d{2}$/;
 function serviceFields({ title, date, worship_part }) {
   return [
     { name: "title", label: "예배 제목", value: title, maxLength: 120 },
     { name: "date", label: "날짜", type: "date", value: date,
-      validate: (v) => (YMD.test(v.trim()) ? "" : "날짜를 YYYY-MM-DD 모양으로 넣으세요(예: 2030-12-22).") },
+      validate: (v) => (isValidDay(v.trim()) ? "" : "실제 있는 날짜를 YYYY-MM-DD 모양으로 넣으세요(예: 2030-12-22).") },
     { name: "worship_part", label: "예배부", value: worship_part, placeholder: "1부 · 2부 · 연합", required: false, maxLength: 40 },
   ];
 }
@@ -3535,6 +3563,8 @@ async function deleteService() {
   toast("예배 순서 삭제됨");
 }
 
+// 가져오기·복제·되살리기에서 없는 날짜(예: 2027-02-30)를 오늘로 바꿨을 때 알리는 글
+const dateReplacedText = (d) => `예배 날짜 ${d.from}는 없는 날짜라 ${d.to}로 바꿨습니다 — 예배 정보에서 고쳐 주세요`;
 // 다른 이름으로 저장 — 현재 예배 전체(슬라이드·테마 포함)를 복제해 새 예배로.
 async function duplicateService() {
   const s = state.service;
@@ -3542,9 +3572,9 @@ async function duplicateService() {
   const title = await ui.prompt({ title: "다른 이름으로 저장", message: "이 예배 전체(슬라이드·테마)를 새 예배로 복제합니다.",
     label: "새 제목", value: `${s.title} (사본)`, confirmText: "저장", maxLength: 120 });
   if (title == null) return;
-  const { service_id } = await callTool("duplicate_service", { service_id: state.serviceId, title: title || undefined });
+  const { service_id, date_replaced } = await callTool("duplicate_service", { service_id: state.serviceId, title: title || undefined });
   await loadServices(service_id);
-  toast("다른 이름으로 저장됨");
+  toast(date_replaced ? `다른 이름으로 저장됨 — ${dateReplacedText(date_replaced)}` : "다른 이름으로 저장됨");
 }
 // ---- 발표 넘기기를 빠르게(2026-12-07) ----
 // ① 같은 브라우저(같은 컴퓨터·같은 프로필)의 발표 창에는 BroadcastChannel로 **바로** 알린다 — 발표 창이 서버를 기다리지 않고 넘기고,
@@ -4902,6 +4932,20 @@ function histActions(g, top, first) {
 // 판 → 썸네일용 장 객체
 const versionSlide = (v) => v && ({ id: `v-${v.slide_id}-${v.rev}`, background: v.background, elements: v.elements || [], hidden: v.hidden, transition: v.transition });
 
+// 되돌린 장·예배 안에 정리 작업이 이미 지운 파일(deleted_media)이 있으면 알린다 — 기록·스냅샷은 "쓰는 곳"이 아니라 파일이 남아 있지 않을 수 있다
+function deletedMediaText(list) {
+  if (!list?.length) return "";
+  const KO = { video: "영상", audio: "음원", image: "이미지" };
+  const by = {};
+  for (const m of list) by[KO[m.kind] || "파일"] = (by[KO[m.kind] || "파일"] || 0) + 1;
+  const what = Object.entries(by).map(([k, n]) => `${k} ${n}개`).join(" · ");
+  return `4주 동안 쓰지 않아 지워진 파일(${what})이 들어 있습니다 — 그 자리는 비어 보이고 발표 화면에도 나오지 않습니다. 다시 쓰려면 파일을 새로 올려 주세요.`;
+}
+async function noteDeletedMedia(r, title) {
+  const msg = deletedMediaText(r?.deleted_media);
+  if (msg) await ui.alert({ title, message: msg });
+}
+
 async function restoreFromHistory(slideId, top, first) {
   const n = slides().findIndex((s) => s.id === slideId) + 1;
   const cur = slides().find((s) => s.id === slideId);
@@ -4957,8 +5001,9 @@ async function restoreFromHistory(slideId, top, first) {
   const v = pick === "before" ? before : after;
   const label = `${when} ${top.summary} — ${pick === "before" ? "고치기 전" : "고친 뒤"}으로`;
   await doRestore(async () => {
-    await callTool("restore_slide_version", { service_id: state.serviceId, slide_id: slideId, rev: v.rev, base_rev: baseRev, label });
+    const r = await callTool("restore_slide_version", { service_id: state.serviceId, slide_id: slideId, rev: v.rev, base_rev: baseRev, label });
     toast(`${n}번 장을 되돌렸습니다 — 기록에서 다시 되돌릴 수 있습니다`);
+    await noteDeletedMedia(r, `${n}번 장을 되돌렸습니다 — 파일이 지워졌습니다`);
   });
 }
 
@@ -4967,6 +5012,7 @@ async function undeleteFromHistory(top, gone) {
   await doRestore(async () => {
     const r = await callTool("undelete_slides", { service_id: state.serviceId, slide_ids: gone });
     toast(`${r.restored.length}장을 되살렸습니다${r.skipped?.length ? ` · ${r.skipped.length}장은 건너뜀` : ""}`);
+    await noteDeletedMedia(r, `${r.restored.length}장을 되살렸습니다 — 파일이 지워졌습니다`);
   }, { ask: { title: `지운 장 ${n}장을 되살릴까요?`, message: `${whenText(top.at)}에 지운 ${top.detail || `${n}장`}을 원래 자리 가까이에 되살립니다.`, confirmText: "되살리기" } });
 }
 
@@ -5022,7 +5068,8 @@ async function openSnapshots() {
   let r;
   try { r = await callTool("restore_snapshot_as_service", { snapshot_id: picked.id, label: `${when} · ${SNAP_REASON(picked.reason)}` }); }
   catch (e) { await ui.alert({ title: "되살리지 못했습니다", message: e?.message || String(e) }); return; }
-  const open = await ui.confirm({ title: "새 예배를 만들었습니다", message: `“${r.title}” — 지금 열까요?`, confirmText: "열기", cancelText: "그대로" });
+  const gone = [deletedMediaText(r.deleted_media), r.date_replaced ? dateReplacedText(r.date_replaced) : ""].filter(Boolean).join("\n\n");
+  const open = await ui.confirm({ title: "새 예배를 만들었습니다", message: `“${r.title}” — 지금 열까요?${gone ? `\n\n${gone}` : ""}`, confirmText: "열기", cancelText: "그대로" });
   if (open) await loadServices(r.service_id);
   else await loadServices(state.serviceId);
 }

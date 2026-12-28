@@ -18,7 +18,7 @@
 import { register, execute, get } from "./registry.js";
 import { validate } from "../lib/validate.js";
 import { assetKey } from "../lib/uploads.js";
-import { slidesOf, parseTracks, writeService } from "./service.tools.js";
+import { slidesOf, parseTracks, writeService, assertServiceDate } from "./service.tools.js";
 import { templateSlides } from "./template.tools.js";
 import { takeSnapshot } from "./snapshot.tools.js";
 
@@ -306,6 +306,7 @@ register({
   },
   handler: async ({ spec, base_service_id, title, worship_part, dry_run }, ctx) => {
     const { db, storage, actor } = ctx;
+    assertServiceDate(spec?.date);
     const baseId = base_service_id || db.query("SELECT value FROM settings WHERE key = 'weekly_base_service_id'").get()?.value;
     if (!baseId) throw new Error("base_service_id가 필요합니다(또는 설정 weekly_base_service_id)");
     const svc = db.query("SELECT * FROM services WHERE id = ?").get(baseId);

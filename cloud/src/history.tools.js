@@ -7,6 +7,10 @@
 //   restore_snapshot_as_service  예배 스냅샷 → **새 예배**(지금 예배는 덮어쓰지 않는다)
 import { register, get } from "../../core/tools/registry.js";
 import { readEditLog, slideVersion, slideVersionBefore, deletedVersion, PAGE, KEEP_DAYS } from "./edit-log.js";
+import { deletedMediaIn } from "./media-library.js";
+
+// 되돌린 장·예배에 정리 작업이 이미 지운 파일이 있으면 결과에 deleted_media(편집기가 알린다) — 없으면 필드도 없다
+const withDeleted = (out, list) => (list.length ? { ...out, deleted_media: list } : out);
 
 export const HISTORY_TOOL_NAMES = new Set(["list_edit_log", "get_slide_versions", "restore_slide_version", "undelete_slides", "restore_snapshot_as_service"]);
 
@@ -95,7 +99,7 @@ register({
     if (!v) throw fail("NOT_FOUND", `그 판(${rev})이 남아 있지 않습니다(${KEEP_DAYS}일이 지났거나 기록 전의 것)`);
     // 실행 취소와 같은 길(restore_slides — 검사 · rev 올리기 · 알림 목록)을 그대로 쓴다
     const r = get("restore_slides").handler({ service_id, ops: [{ op: "update", slide_id, base_rev, slide: v }] }, ctx);
-    return { ok: true, slide_id, from_rev: rev, rev: r.revs[slide_id], revs: r.revs };
+    return withDeleted({ ok: true, slide_id, from_rev: rev, rev: r.revs[slide_id], revs: r.revs }, deletedMediaIn(db, v.background, v.elements));
   },
 });
 
@@ -158,7 +162,7 @@ register({
     const ops = found.map((v) => ({ op: "insert", slide: { id: v.slide_id, elements: v.elements, background: v.background, transition: v.transition, hidden: v.hidden }, position: at.get(v.slide_id), prev_rev: v.rev }));
     if (!ops.length) throw fail("NOT_FOUND", skipped.length && skipped.every((s) => s.reason === "이미 있음") ? "이미 모두 되살아나 있습니다" : "되살릴 장이 없습니다(판이 남아 있지 않습니다)", { skipped });
     const r = get("restore_slides").handler({ service_id, ops }, ctx);
-    return { ok: true, restored: ops.map((o) => o.slide.id), revs: r.revs, skipped };
+    return withDeleted({ ok: true, restored: ops.map((o) => o.slide.id), revs: r.revs, skipped }, deletedMediaIn(db, ...found.flatMap((v) => [v.background, v.elements])));
   },
 });
 
@@ -188,6 +192,6 @@ register({
     const kst = new Date(Date.parse(s.taken_at) + 9 * 3600_000).toISOString();
     const name = title || `${payload.title || s.title || "예배"} (되살림 ${kst.slice(5, 10).replace("-", "/")} ${kst.slice(11, 16)})`;
     const r = await get("import_service").handler({ payload, title: name }, ctx);
-    return { ok: true, service_id: r.service_id, title: name, from_service_id: s.service_id };
+    return withDeleted({ ok: true, service_id: r.service_id, title: name, from_service_id: s.service_id, ...(r.date_replaced ? { date_replaced: r.date_replaced } : {}) }, deletedMediaIn(db, s.payload));
   },
 });

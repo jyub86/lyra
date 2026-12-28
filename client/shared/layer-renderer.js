@@ -237,6 +237,17 @@ export function renderElements(root, elements, opts = {}) {
       // 영상 요소(로컬 업로드 /uploads/… 또는 URL). 소리는 발표에서만.
       n = document.createElement("video");
       n.className = "el el-video";
+      // 파일을 못 받으면(자동 정리로 지워진 영상 · 404) 상자째 감춘다 — .el-video의 검정 바탕이 출력(크로마키)에 남지 않게. 편집기는 속성 칸에서 따로 알린다.
+      n.addEventListener("error", () => n.classList.add("el-missing"), { once: true });
+      if (opts.live) {
+        // 발표 출력: 첫 장면이 올 때까지 감춘 채 둔다(배경 영상의 .bg-fade와 같은 발상) — 지워진 파일의 404가 늦거나(느린 망) 안 오면(오프라인)
+        // 그동안 검정 상자가 크로마키에 남던 것. 받아지는 영상은 발표 화면이 넘기기 전에 첫 장면을 기다리므로(waitVideoReady 400ms) 늦게 뜨지 않는다.
+        // 안전장치: 메타데이터는 왔는데 첫 장면이 늦으면(아이패드 사파리의 소리 켠 영상 등) 1.2초 뒤 보인다 — 없는 파일은 메타데이터도 오지 않아 계속 감춘다.
+        n.classList.add("el-pending");
+        const show = () => n.classList.remove("el-pending");
+        n.addEventListener("loadeddata", show, { once: true });
+        n.addEventListener("loadedmetadata", () => setTimeout(show, VIDEO_FADE_FALLBACK_MS), { once: true });
+      }
       if (e.url) n.src = e.url;
       n.style.objectFit = e.fit || "contain";
       n.loop = e.loop !== false;

@@ -4,6 +4,23 @@ import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
 import { nowIso, parseSlide, writeServiceRow } from "./_helpers.js";
 import { actorLabel, actorKey } from "./access.js";
+import { isValidDay, kstDay } from "../lib/media-retention.js";
+
+/** 예배 날짜는 진짜 있는 날짜만(2026-13-01 · 2026-02-30 거절) — 보관 계산·정렬이 이 글자를 날짜로 읽는다 */
+export function assertServiceDate(date) {
+  if (!isValidDay(date)) throw Object.assign(new Error(`날짜는 실제 있는 YYYY-MM-DD여야 합니다: ${JSON.stringify(date)}`), { code: "INVALID_INPUT" });
+}
+
+/**
+ * 가져오기·복제·스냅샷 되살리기의 날짜 — 없는 날짜(2027-02-30 등)여도 **막지 않고** 오늘(KST)로 바꿔 넣고 알린다
+ * (예전에 들어간 예배도 되살릴 수 있어야 한다). 날짜가 비었으면 예전처럼 오늘.
+ */
+export function importableDate(date) {
+  if (isValidDay(date)) return { date };
+  const today = kstDay(Date.now());
+  if (date == null || date === "") return { date: today };
+  return { date: today, date_replaced: { from: String(date), to: today, reason: "없는 날짜라 오늘 날짜로 바꿨습니다 — 예배 정보에서 고쳐 주세요" } };
+}
 
 // 예배 정보 쓰기의 기준 버전(services.rev). 주면 그 버전일 때만 고친다(아니면 CONFLICT).
 const BASE_REV = { type: "integer", description: "내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함" };
@@ -111,6 +128,7 @@ register({
     required: ["title", "date", "worship_part"],
   },
   handler: ({ title, date, worship_part, theme_id }, { db, actor }) => {
+    assertServiceDate(date);
     const id = ulid();
     const ts = nowIso();
     db.query(
@@ -135,6 +153,7 @@ register({
     const allowed = ["title", "date", "worship_part", "theme_id", "transition"];
     const keys = Object.keys(fields).filter((k) => allowed.includes(k));
     if (keys.length === 0) throw new Error("no updatable fields provided");
+    if (keys.includes("date")) assertServiceDate(fields.date);
     const cols = Object.fromEntries(keys.map((k) => [k, fields[k]]));
     return { ok: true, rev: writeServiceRowOrIgnore(db, service_id, cols, base_rev, actor) };
   },
@@ -247,9 +266,10 @@ register({
     const src = db.query("SELECT * FROM services WHERE id = ?").get(service_id);
     if (!src) throw new Error(`unknown service: ${service_id}`);
     const slides = slidesOf(db, service_id);
-    const meta = { ...src, title: title || `${src.title} (사본)`, tracks: tracksToPortable(parseTracks(src.tracks), slides) };
+    const d = importableDate(src.date);
+    const meta = { ...src, date: d.date, title: title || `${src.title} (사본)`, tracks: tracksToPortable(parseTracks(src.tracks), slides) };
     const newId = writeService(db, meta, slides, actor);
-    return { service_id: newId };
+    return d.date_replaced ? { service_id: newId, date_replaced: d.date_replaced } : { service_id: newId };
   },
 });
 
@@ -359,9 +379,10 @@ register({
     }
     const slidesIn = Array.isArray(payload.slides) ? payload.slides : [];
     const slides = Object.keys(map).length ? slidesIn.map((s) => remapAssets(s, map)) : slidesIn;
+    const d = importableDate(payload.date);
     const meta = {
       title: title || payload.title || "가져온 예배",
-      date: payload.date || nowIso().slice(0, 10),
+      date: d.date,
       worship_part: payload.worship_part || "1부",
       theme_id: payload.theme_id || "dark-blue",
       theme_overrides: payload.theme_overrides || null,
@@ -369,6 +390,6 @@ register({
       tracks: remapTracks(payload.tracks, map),
     };
     const id = writeService(db, meta, slides, actor);
-    return { service_id: id };
+    return d.date_replaced ? { service_id: id, date_replaced: d.date_replaced } : { service_id: id };
   },
 });

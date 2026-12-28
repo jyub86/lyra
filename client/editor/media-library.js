@@ -9,7 +9,7 @@
 //   음원은 한 줄. 아래에 플레이바(▶/⏸ · 시간 · 위치 막대 — playbar.js 구간 없는 모양) · [고르기](고르기 창) · [✕ 닫기](목록으로).
 //   줄(.media-row)은 재생해도 높이가 바뀌지 않는다. 줄의 ▶ 단추는 재생 상태가 **바뀔 때만** 아이콘을 바꾼다(예전: timeupdate마다 svg를 갈아 끼워 깜빡였다).
 //   전체 화면(브라우저 기본)·PIP 없음 · 발표 출력엔 아무것도 없다.
-import { retentionText, retentionTitle } from "/shared/media-retention.js";
+import { retentionText, retentionTitle, DELETED_TEXT, DELETED_TITLE } from "/shared/media-retention.js";
 import { createPlayBar } from "./playbar.js";
 
 const KIND_KO = { video: "영상", audio: "음원", image: "이미지" };
@@ -50,7 +50,7 @@ export function usesText(u) {
   return parts.length ? parts.join(" · ") : "아직 쓰는 예배 없음";
 }
 
-export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onOpenChange = () => {} }) {
+export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, isAdmin = () => false, onOpenChange = () => {} }) {
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const icon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("class", "ic"); s.setAttribute("aria-hidden", "true"); const u = document.createElementNS("http://www.w3.org/2000/svg", "use"); u.setAttribute("href", `/shared/icons.svg#${name}`); s.appendChild(u); return s; };
@@ -172,6 +172,7 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
       $("media-count").textContent = `${total}개${size ? ` · ${fmtBytes(size)}` : ""}`;
       renderKinds();
       render(more ? r.items : null);
+      if (!more) ruleNote(r.cleanup);
       if (r.usage_pending > 0 && !more) catchUp(seq);
     } catch (e) {
       if (seq !== st.seq) return;
@@ -197,6 +198,55 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
       }
     }
     if (seq === st.seq && st.open) status.textContent = "쓰는 곳을 아직 다 세지 못했습니다 — 다시 열면 이어서 셉니다.";
+  }
+
+  // 자동 정리 스위치를 창 위에 한 줄. 꺼짐·기록만(report) = 아무 말 없음(줄마다 "자동 삭제 없음" — 지우지 않을 것을 지운다고 말하지 않는다).
+  // 지우기(delete) = 규칙 한 줄. 관리자에게만 [자동 정리 미리 보기…](기록만일 때도 — 켜기 전에 지울 목록을 보는 곳).
+  function ruleNote(c) {
+    const n = $("media-rule");
+    if (!n) return;
+    const mode = c?.mode || "off";
+    const media = st.allowed.some((k) => k === "video" || k === "audio");
+    const admin = isAdmin() && mode !== "off";
+    n.hidden = !media || (mode !== "delete" && !admin);
+    n.replaceChildren();
+    if (n.hidden) return;
+    if (mode === "delete") n.appendChild(document.createTextNode("영상·음원은 마지막으로 쓴 뒤 4주가 지나면 저절로 지워집니다(이미지 · 저장한 배경 · 디자인 템플릿 · Base 예배 · PPT 라이브러리 파일은 그대로). 다시 고르거나 예배에 넣으면 4주가 새로 시작됩니다. "));
+    if (admin) {
+      const b = el("button", "mini media-rule-btn", mode === "delete" ? "지울 목록 보기…" : "자동 정리 미리 보기…(관리자 · 아직 아무것도 지우지 않습니다)");
+      b.type = "button";
+      b.onclick = () => openReport();
+      n.appendChild(b);
+    }
+  }
+
+  // 관리자: 지울 목록(media_cleanup_report — 아무것도 지우지 않는다)
+  async function openReport() {
+    let r;
+    try { r = await callTool("media_cleanup_report", {}); }
+    catch (e) { await ui.alert({ title: "목록을 읽지 못했습니다", message: e?.message || String(e) }); return; }
+    const list = r.upcoming || [];
+    const head = r.mode === "delete"
+      ? `지우기 켜짐 · ${r.since}부터 셈 · 하루 새벽 3시에 ${r.max}개까지.`
+      : `지금은 기록만(아무것도 지우지 않습니다). 오늘 지우기를 켜면 ${r.since}부터 28일을 세어 아래 순서로 지웁니다(하루 ${r.max}개까지).`;
+    const sum = `지울 수 있는 영상·음원 ${r.upcoming_count}개 · ${fmtBytes(r.upcoming_bytes) || "0B"}${r.due?.length ? ` · 오늘 차례 ${r.due.length}개` : ""}${r.usage_pending ? " · 쓰는 곳을 아직 다 세지 못함(다시 열면 이어 셈)" : ""}`;
+    await ui.sheet({
+      title: "자동 정리 미리 보기", wide: true,
+      message: `${head}\n${sum}\n이미지 · 저장한 배경 · 디자인 템플릿 · Base 예배 · PPT 라이브러리 파일은 목록에 없습니다(지우지 않음).`,
+      build: () => {
+        const box = el("div", "media-report");
+        if (!list.length) { box.appendChild(el("p", "muted", "지울 수 있는 파일이 없습니다.")); return box; }
+        for (const d of list) {
+          const row = el("div", "media-report-row");
+          row.appendChild(el("span", "mr-name", d.name || "(이름 없음)"));
+          row.appendChild(el("span", "mr-meta", [KIND_KO[d.kind], fmtBytes(d.bytes), `마지막 ${d.last_used}`].filter(Boolean).join(" · ")));
+          row.appendChild(el("span", "mr-day" + (d.days_left <= 7 ? " soon" : ""), d.days_left <= 0 ? `${d.delete_on} (오늘 차례)` : `${d.delete_on} 삭제 · ${d.days_left}일 뒤`));
+          box.appendChild(row);
+        }
+        if (r.upcoming_count > list.length) box.appendChild(el("p", "muted", `… 그 밖 ${r.upcoming_count - list.length}개`));
+        return box;
+      },
+    });
   }
 
   function render(appended = null) {
@@ -355,11 +405,25 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
       const it = keepCache.get(c.dataset.keepUrl)?.item;
       if (!it) { c.hidden = true; continue; }
       c.hidden = false;
-      c.textContent = it.status === "deleted" ? "파일이 지워졌습니다" : `보관: ${retentionText(it.retention)}`;
-      c.title = it.status === "deleted" ? "저장소에서 지워진 파일입니다 — 다시 올려 주세요" : retentionTitle(it.retention);
+      c.textContent = it.status === "deleted" ? DELETED_TEXT : `보관: ${retentionText(it.retention)}`;
+      c.title = it.status === "deleted" ? DELETED_TITLE : retentionTitle(it.retention);
+      c.classList.toggle("gone", it.status === "deleted");
       c.classList.toggle("soon", !!it.retention?.auto_delete && it.retention.days_left <= 7);
     }
   }
 
-  return { open, close, isOpen: () => st.open, fillKeep, stopPreview };
+  /** 이 주소들 중 지워진 파일(정리 작업 · 저장소에 없음) — 슬라이드 속성의 알림용. 60초 캐시를 같이 쓴다. */
+  async function deletedAmong(urls) {
+    const list = [...new Set((urls || []).filter((u) => /^\/uploads\/[0-9a-f]{64}\./.test(u || "")))];
+    if (!list.length) return [];
+    const now = Date.now();
+    const need = list.filter((u) => !(keepCache.get(u)?.at > now - 60000));
+    if (need.length) {
+      const r = await callTool("list_media", { urls: need });
+      for (const it of r.items || []) keepCache.set(it.url, { item: it, at: now });
+    }
+    return list.map((u) => keepCache.get(u)?.item).filter((it) => it?.status === "deleted");
+  }
+
+  return { open, close, isOpen: () => st.open, fillKeep, stopPreview, deletedAmong };
 }

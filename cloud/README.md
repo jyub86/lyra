@@ -613,7 +613,8 @@ bun run cloud/test/e2e-library-migrate.js   # 32개 — wrangler dev(포트 8792
 - **도구**(`src/media-library.tools.js`, 둘 다 `min_role: "editor"` + `remote: false` — 원격 MCP 목록 수 그대로, "changed" 없음, 기록 탭에 줄 없음):
   `list_media(kind|kinds, query, offset, limit | urls)` · `use_media(url)` = 고를 때 R2에 정말 있는지 HEAD로 보고(없으면 행을 `status='deleted'`로 · NOT_FOUND) `last_used_on`을 오늘로.
 - **쓰는 곳 색인**(`src/media-library.js`, 비파괴 추가): `media_usage(service_id, key, role, label)` + `media_usage_state(service_id, indexed_at, dirty)` + 트리거 4개(장 넣기·지우기·배경/요소 바꾸기 · 예배 트랙/테마 바꾸기 → 그 예배 `dirty=1`)
-  + 부분 색인 `idx_media_list`(라이브러리 그림 제외). 목록을 열 때 **바뀐 예배만** 다시 읽는다(한 번에 장 600개까지 — 남으면 `usage_pending`, 편집기 창이 작은 요청(limit 1)으로 이어 센 뒤 다시 그린다). 바뀐 줄만 쓴다.
+  + 부분 색인 `idx_media_list`(라이브러리 그림 제외). 목록을 열 때 **바뀐 예배만** 다시 읽는다(한 번에 장 100개까지 `LIST_BUDGET` — 남으면 `usage_pending`, 편집기 창이 `list_media({refresh:true})`(목록 없이 장 250개 `BUDGET`)로 이어 센 뒤 다시 그린다). 바뀐 줄만 쓴다. 라이브러리 그림(`pin_reason='library'`)은 색인하지 않는다.
+  스테이징 CPU(무료 플랜, 운영 모양 합성 — 예배 29×130장 · 라이브러리 그림 1,740 · 그림 200 · 음원 14 · 영상 19, `wrangler tail`): 처음 열기 DO 9ms · 이어 세기 3~5 · 다시 열기 3~5 · 찾기(긴 말·한 글자) 4 · urls 2 · use_media 1 · 장 고치기 2 · 고친 뒤 다시 열기 5 · Worker 0~2ms. 손보기 전에는 장 600개를 한 번에 세느라 12~19ms(한 번 33ms)였다.
   처음 색인할 때 찾은 파일의 `last_used_on` = 그 예배 날짜와 그 예배를 마지막으로 고친 날(`updated_at`, KST) 중 늦은 쪽(오늘을 넘지 않게 · `firstSeenDay`)·이후에 새로 쓰거나 뺀 날 = 오늘
   → **예전 파일의 마지막 사용일을 채워 둔다**(지금까지 아무도 쓰지 않던 열). 고친 날을 보는 까닭: 오늘 만든 과거 날짜 예배(스냅샷 되살리기 · 복제 · 가져오기)의 파일이 예배 날짜로만 잡히면 실제보다 이르다.
   형식이 틀린 날짜("2026-1-5" 등)는 쓰지 않는다. `list_media`는 `access: "read"`지만 이 색인과 `last_used_on`을 쓴다(읽기 전용 클라우드에서도 — 무해한 보조 기록).

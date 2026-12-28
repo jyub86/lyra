@@ -29,20 +29,24 @@
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
 > ⚠️ **v4.51 (올린 영상·음원 자동 정리 — 마지막으로 쓴 뒤 4주 · 스위치로 켠다)** — 구현 기준(현행). 2026-12-28 오너 결정 "영상·음원은 4주 뒤 삭제 · PPT용 PDF 같은 이미지는 지우면 안 된다"
-> - **배포만으로는 아무것도 안 지운다**: 교회 DO env `LYRA_MEDIA_CLEANUP` = `off`(기본 — 비었거나 모르는 값도) | `report`(하루 한 번 "켜면 지울 것"을 `media_cleanup_log`에 기록만) | `delete`(실제로). 상한 `LYRA_MEDIA_CLEANUP_MAX`(기본 10 · 최대 100).
+> - **배포만으로는 아무것도 안 지운다**: 교회 DO env `LYRA_MEDIA_CLEANUP` = `off`(기본 — 비었거나 모르는 값도) | `report`(하루 한 번 "켜면 지울 것"을 `media_cleanup_log`에 기록만) | `delete`(실제로). 상한 `LYRA_MEDIA_CLEANUP_MAX`(**하룻밤** 합계 — 기본 10 · 최대 100 · 수동 경로·알람 다시 돌기 포함, `do_meta media_cleanup_count`).
+>   **스위치는 배포 설정에 둔다**: `cloud/scripts/deploy-config.js --media-cleanup <모드> [--media-cleanup-max N]` — 값을 안 주면 지난번 `.wrangler.*.jsonc`의 값을 이어받고(다시 만들어도 조용히 꺼지지 않게) 만들 때·`bun run deploy` 직전에 배포할 값을 찍는다(`scripts/show-deploy-vars.js`). 대시보드 변수는 다음 배포가 지운다(keep_vars 없음).
 >   **off·report의 화면은 같다**(줄마다 "자동 삭제 없음" — 지우지 않을 것을 "며칠 뒤 삭제"라 하지 않는다). delete일 때만 올린 파일 창·사운드 탭·영상/배경 속성에 "N일 뒤 삭제"와 창 위 규칙 한 줄.
->   delete를 **처음 본 날**을 `do_meta media_retention_since`에 남기고 모든 파일을 그날 이후로 센다 → 켠 뒤 28일 동안은 아무것도 지워지지 않는다(그동안 화면에 남은 날이 보인다 · 한꺼번에 만료 없음). report는 그날을 남기지 않고 "오늘 켜면"으로 계산한다.
+>   delete를 켠 날을 `do_meta media_retention_since`(바닥)에 남기고 모든 파일을 그날 이후로 센다 → 켠 뒤 28일 동안은 아무것도 지워지지 않는다(그동안 화면에 남은 날이 보인다 · 한꺼번에 만료 없음).
+>   **바닥은 이어서 켜 둔 동안만**(`noteDeleteSeen`): 알람이 날마다 `media_retention_seen`을 남기고(발표 창 때문에 건너뛰는 날도), 그 날이 오늘·어제가 아니면(처음 · off/report · Worker 되돌림 · 배포가 스위치를 뺌) 바닥을 오늘로 다시 세운다 → 끄고 다시 켜면 무엇 때문이든 28일. report는 쓰지 않고 "오늘 delete로 켜면"으로 계산한다.
+>   **발표 = 쓴 것**: 발표 소식(church.js "present")이 그 예배의 장·트랙·테마의 영상·음원 last_used_on을 오늘로(`markServiceUsed` — 예배·날마다 한 번 · 행 쓰기 = 처음 바뀌는 파일 수). 예배 날짜는 실제 있는 날짜만(`isValidDay` — create/update_service·build_weekly_service 거절 · 예전 값은 계산에서 버림).
 > - **규칙 = `core/lib/media-retention.js` 하나**(화면·작업 공용): 지우는 종류 허용 목록 `DELETABLE_KINDS = ["video","audio"]` · `RETENTION_DAYS = {video:28, audio:28}` · 지우는 날 = max(올린 날 · last_used_on(올리기·고르기·예배에 새로 들어가거나 빠진 날) · 쓰는 예배 날짜들 · 켠 날) + 28(KST 날짜) · 남은 날 ≤ 0이면 차례.
 >   **지우지 않는 것**(`keepReason` + 다시 확인): 이미지·PDF 등 영상·음원 밖 전부 · PPT 라이브러리가 가리키는 파일(종류와 상관없이) · 고정(핀) · 저장한 배경 · 디자인 템플릿 · **Base 예배**(설정 `weekly_base_service_id` + 제목에 "Base" + 주보 자동화가 본뜬 예배 = `build_weekly_service` 스냅샷 — `baseServiceIds`) · 다가오는 예배(그 날짜 + 28일까지).
 >   기록(slide_versions)·스냅샷 속 주소는 쓰는 곳이 아니다 → 되돌리기·되살리기·스냅샷 되살리기 결과에 `deleted_media`(편집기 알림창 "4주 동안 쓰지 않아 지워진 파일 … 새로 올려 주세요").
 > - **작업**(`cloud/src/media-cleanup.js`, DO 알람 — cron 없음): 새벽 **3~6시 KST**에 하루 한 번(낮에 다른 알람이 깨워도 안 돈다). 순서: ① 발표 화면이 붙어 있으면 건너뜀(1시간 뒤 · 6시 넘으면 그날 끝 · 기록은 하루 한 줄) ② 쓰는 곳 색인을 **끝까지**(알람마다 장 250개 · 1분 뒤 이어서 · 한 시간 안에 못 끝내면 그날 건너뜀)
 >   ③ 지울 차례를 오래된 것부터 상한만큼 골라 **모두** 다시 확인(색인을 믿지 않고 장·트랙·테마·설정·템플릿·라이브러리를 직접 훑고 Base를 새로 읽는다) — **하나라도 오류면 아무것도 안 지운다**
->   ④ 확인과 같은 동기 구간(await 없음)에서 `status='deleted'` → 그 뒤 고르기(use_media)는 NOT_FOUND ⑤ R2 `media/<key>` + 대표 프레임(`poster_key` 비움) 지우기 — 기다리는 사이 다시 올려 되살아난 파일은 건너뜀 · R2 실패면 그것과 남은 것을 active로 되돌리고 멈춤. media 행은 남긴다(같은 파일을 다시 올리면 되살아남).
-> - **지워진 파일**: 편집기 = 장 속성 "이 장의 영상 1개: 4주 동안 쓰지 않아 지워졌습니다"(`#insp-missing`) · 배경/트랙 보관 줄 · 올린 파일 목록에서 빠짐. **발표 출력엔 아무것도 없다**: 배경 영상 = 이전 배경 그대로(v4.42) · 영상 요소 = 못 받으면 상자째 감춤(`.el-video.el-missing` — 검정 바탕이 크로마키에 남지 않게) · 음원 = 소리 없음.
+>   ④ 확인과 같은 동기 구간(await 없음)에서 `status='deleted'` → 그 뒤 고르기(use_media)는 NOT_FOUND ⑤ R2 `media/<key>` + 대표 프레임(`poster_key` 비움) 지우기 — 기다리는 사이 다시 올려 되살아난 파일은 건너뜀 · 지운 뒤 되살아났는데 R2에 없으면 다시 deleted(`create_upload`도 지워진 행엔 "이미 있음"을 주지 않는다 · 서버 저장(`recordPutMedia`)으로 되살리면 사용일 = 오늘) · R2 실패면 그것과 남은 것을 active로 되돌리고 멈춤. media 행은 남긴다(같은 파일을 다시 올리면 되살아남).
+> - **지워진 파일**: 편집기 = 장 속성 "이 장의 영상 1개: 4주 동안 쓰지 않아 지워졌습니다"(`#insp-missing`) · 배경/트랙 보관 줄 · 올린 파일 목록에서 빠짐. **발표 출력엔 아무것도 없다**: 배경 영상 = 이전 배경 그대로(v4.42) · 영상 요소 = 첫 장면이 올 때까지 감춤(`.el-pending` — 발표 출력만, 404가 늦거나 오프라인이어도) · 못 받으면 상자째 감춤(`.el-video.el-missing` — 검정 바탕이 크로마키에 남지 않게) · 음원 = 소리 없음.
 > - 관리자: 올린 파일 창 → **[자동 정리 미리 보기…]**(report·delete일 때만) = 도구 `media_cleanup_report`(`min_role: "admin"` · `remote:false` — 지우는 날 순 100개 · 수 · 크기 · 최근 실행). 원격 MCP 목록 수 그대로. 표 `media_cleanup_log`(200줄 · 이름은 DO 안에만, Cloudflare 로그엔 수만).
->   `/_migrate/media-cleanup`(이전 도구 토큰이 있을 때만 — 운영은 은퇴) = 지금 한 번(스위치보다 세게 못 돈다). 시험 시계 `LYRA_MEDIA_CLEANUP_CLOCK_DAYS`는 localhost 개발 우회 또는 스테이징 전용 `LYRA_MEDIA_CLEANUP_TEST_CLOCK=1`에서만.
+>   `/_migrate/media-cleanup`(이전 도구 토큰이 있을 때만 — 운영은 은퇴) = 지금 한 번(스위치보다 세게 못 돈다). 시험 시계 `LYRA_MEDIA_CLEANUP_CLOCK_DAYS`는 **주소로 가른다**(`testClockAllowed` — 개발 우회 + 주소 없음/localhost · 스테이징 스위치 + 첫 이름에 "staging") — 운영 주소면 어떤 변수가 있어도 진짜 시계.
 > - 켜기·끄기·되돌리기 = `cloud/README.md` "자동 정리". 스테이징(운영 모양 합성 — 장 20,541): report 실행 DO CPU 6ms · delete 실행(상한 3) 15~25ms(다시 확인을 한 번에 훑기 전 29~38).
-  시험: `tests/media-retention.test.js` · `cloud/test/media-cleanup.test.js` 36(KST 경계 · 보호 · 막 고른 파일 · 확인 실패 = 0개 · 한 번에 훑기 = 파일마다 묻기 · 상한 · R2 실패 · 되살아남 · Base 새로 읽기 · report 화면) · **`cloud/test/e2e-cleanup.js` 52개**(wrangler dev 8803 · 데스크톱/아이패드 820/휴대폰 390 · 발표 출력 배경·영상 요소 · 되살리기 알림 · 관리자 미리 보기).
+  시험: `tests/media-retention.test.js` · `cloud/test/media-cleanup.test.js` 55(KST 경계 · 보호 · 막 고른 파일 · 확인 실패 = 0개 · 한 번에 훑기 = 파일마다 묻기 · 상한 · R2 실패 · 되살아남 · Base 새로 읽기 · report 화면 ·
+  리뷰(PR #40) 손보기: 끄고 30일 뒤 다시 켜면 첫날 0개 · 없는 날짜 · 시험 시계 주소 · 하룻밤 상한 · 서버 저장 되살림 · 지우는 사이 다시 올림 · 발표 = 쓴 것 · 테마/use_media 경합/고정 단독) · **`cloud/test/e2e-cleanup.js` 52개**(wrangler dev 8803 · 데스크톱/아이패드 820/휴대폰 390 · 발표 출력 배경·영상 요소 · 되살리기 알림 · 관리자 미리 보기).
 
 > ⚠️ **v4.50 (올린 파일 보관함 — 이미 올린 영상·음원·이미지를 골라 다시 쓰기)** — 구현 기준(현행). 2026-12-28 오너 요청 "이미 사용했던 음원을 다시 쓰려면 또 올려야 해서 중복된다 · 며칠 뒤 삭제되는지도 보이면"
 > - **클라우드 편집자·관리자만**(설치판·검토자·자동화 봇·공개 보기 링크엔 없다): ⚙예배 → **올린 파일…**(`#media-open`, 보기만) · 사운드 탭 **올린 음원**(`#sound-pick`) · 영상 요소 속성 "올린 영상에서 고르기" ·

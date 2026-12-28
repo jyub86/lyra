@@ -4,6 +4,12 @@ import { register } from "./registry.js";
 import { ulid } from "../lib/ulid.js";
 import { nowIso, parseSlide, writeServiceRow } from "./_helpers.js";
 import { actorLabel, actorKey } from "./access.js";
+import { isValidDay } from "../lib/media-retention.js";
+
+/** 예배 날짜는 진짜 있는 날짜만(2026-13-01 · 2026-02-30 거절) — 보관 계산·정렬이 이 글자를 날짜로 읽는다 */
+export function assertServiceDate(date) {
+  if (!isValidDay(date)) throw Object.assign(new Error(`날짜는 실제 있는 YYYY-MM-DD여야 합니다: ${JSON.stringify(date)}`), { code: "INVALID_INPUT" });
+}
 
 // 예배 정보 쓰기의 기준 버전(services.rev). 주면 그 버전일 때만 고친다(아니면 CONFLICT).
 const BASE_REV = { type: "integer", description: "내가 본 이 예배의 rev(낙관적 잠금). 다르면 CONFLICT — 생략하면 검사 안 함" };
@@ -111,6 +117,7 @@ register({
     required: ["title", "date", "worship_part"],
   },
   handler: ({ title, date, worship_part, theme_id }, { db, actor }) => {
+    assertServiceDate(date);
     const id = ulid();
     const ts = nowIso();
     db.query(
@@ -135,6 +142,7 @@ register({
     const allowed = ["title", "date", "worship_part", "theme_id", "transition"];
     const keys = Object.keys(fields).filter((k) => allowed.includes(k));
     if (keys.length === 0) throw new Error("no updatable fields provided");
+    if (keys.includes("date")) assertServiceDate(fields.date);
     const cols = Object.fromEntries(keys.map((k) => [k, fields[k]]));
     return { ok: true, rev: writeServiceRowOrIgnore(db, service_id, cols, base_rev, actor) };
   },

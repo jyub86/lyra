@@ -11,7 +11,7 @@
 // PPT 라이브러리 그림(pin_reason 'library', 약 9,700장)은 목록에 넣지 않는다. 대표 프레임(posters/)은 media 행이 아니다.
 //
 // 표·트리거는 모두 IF NOT EXISTS로 더하기만 한다 — 예전 Worker로 되돌려도 그 Worker는 이 표를 모르고, 트리거는 남은 표만 건드린다(무해).
-import { retentionOf, kstDay } from "../../core/lib/media-retention.js";
+import { retentionOf, kstDay, isValidDay } from "../../core/lib/media-retention.js";
 import { mediaKeyOf, mediaUrl, posterUrl } from "./uploads.js";
 
 export const MEDIA_LIB_SQL = `
@@ -112,7 +112,6 @@ function dropLibrary(db, want) {
   for (const k of [...want.keys()]) if (lib.has(k.split("\u0000")[0])) want.delete(k);
 }
 
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 /**
  * 처음 훑는 예배가 쓰는 파일의 "마지막으로 쓴 날" — 예배 날짜와 그 예배를 마지막으로 고친 날(updated_at, KST) 중 늦은 쪽, 오늘을 넘지 않게.
  * 예배 날짜만 쓰면 오늘 만든 과거 날짜 예배(스냅샷 되살리기 · 복제 · 가져오기 · 지난 날짜로 만들기)의 파일이 실제보다 이르게 잡힌다.
@@ -120,7 +119,7 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
  */
 export function firstSeenDay(s, today) {
   let d = null;
-  if (typeof s.date === "string" && DAY_RE.test(s.date)) d = s.date;
+  if (isValidDay(s.date)) d = s.date;
   const t = Date.parse(s.updated_at || "");
   if (Number.isFinite(t)) { const u = kstDay(new Date(t)); if (!d || u > d) d = u; }
   return !d || d > today ? today : d;
@@ -128,6 +127,37 @@ export function firstSeenDay(s, today) {
 
 const bumpUsed = (db, key, day) =>
   db.run("UPDATE media SET last_used_on = ? WHERE key = ? AND (last_used_on IS NULL OR last_used_on < ?)", day, key, day);
+
+/**
+ * 서버 안에서 저장소에 넣은 파일(storage.put → onPut — upload_media 등)의 media 행. 같은 파일이 이미 있으면(지워진 것을 되살린 것 포함)
+ * = 오늘 쓴 것: active · 지우는 날 비움 · 마지막으로 쓴 날 오늘(예전 사용일 그대로면 되살린 파일이 다음 밤 다시 지울 차례가 됐다).
+ */
+export function recordPutMedia(db, key, kind, { size, name, verified } = {}, nowMs = Date.now()) {
+  if (!/^[0-9a-f]{64}\.[a-z0-9]{1,10}$/.test(key)) return;   // 내용 주소가 아닌 이름(예전 ULID)은 표에 넣지 않는다
+  db.run("INSERT INTO media (key, kind, name, bytes, verified, uploaded_at, last_used_on) VALUES (?,?,?,?,?,?,?) " +
+    "ON CONFLICT(key) DO UPDATE SET status = 'active', deleted_at = NULL, delete_on = NULL, " +
+    "last_used_on = CASE WHEN media.last_used_on IS NULL OR media.last_used_on < excluded.last_used_on THEN excluded.last_used_on ELSE media.last_used_on END",
+    key, kind, name ?? null, size ?? 0, verified || "client", new Date(nowMs).toISOString(), kstDay(nowMs));
+}
+
+const KEY_IN_TEXT = /\/uploads\/([0-9a-f]{64}\.[a-z0-9]{1,10})/g;
+/**
+ * 예배를 발표했다 = 그 예배의 영상·음원을 오늘 쓴 것(예배 날짜가 옛날이어도 — 매주 다시 여는 "상시 광고" 예배 등).
+ * 색인(media_usage)을 믿지 않고 그 예배의 장·트랙·테마에서 주소를 바로 뽑는다(아직 색인 안 된 예배도). 행 쓰기 = 오늘 처음 바뀌는 파일 수만
+ * (같은 날 다시 불러도 0 — WHERE가 거른다). 그림·고정 파일은 건드리지 않는다(지우지 않는 종류라 뜻이 없다).
+ * @returns {number} 바꾼 파일 수
+ */
+export function markServiceUsed(db, serviceId, day) {
+  if (!serviceId || !day) return 0;
+  const keys = new Set();
+  const take = (t) => { if (t) for (const m of String(t).matchAll(KEY_IN_TEXT)) keys.add(m[1]); };
+  for (const r of db.all("SELECT background, elements FROM slides WHERE service_id = ? AND (instr(background, '/uploads/') > 0 OR instr(elements, '/uploads/') > 0)", serviceId)) { take(r.background); take(r.elements); }
+  const svc = db.get("SELECT tracks, theme_overrides FROM services WHERE id = ?", serviceId);
+  take(svc?.tracks); take(svc?.theme_overrides);
+  if (!keys.size) return 0;
+  return db.run("UPDATE media SET last_used_on = ? WHERE key IN (SELECT value FROM json_each(?)) AND status = 'active' AND kind IN ('video','audio') " +
+    "AND (last_used_on IS NULL OR last_used_on < ?)", day, JSON.stringify([...keys]), day)?.changes ?? 0;
+}
 
 /**
  * 바뀐 예배만 다시 훑어 media_usage를 맞춘다.

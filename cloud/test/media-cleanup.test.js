@@ -7,19 +7,24 @@ import { fakeR2 } from "./_fake-r2.js";
 import { createDoDb, DO_SQL } from "../src/do-runtime.js";
 import { UPLOAD_SQL } from "../src/uploads.js";
 import { migrateMediaLibrary, refreshUsage, listMedia, useMedia, deletedMediaIn } from "../src/media-library.js";
-import { migrateCleanup, libraryRef, cleanupMode, cleanupMax, retentionContext, planCleanup, recheckDue, serviceRefsAmong, runCleanup, cleanupReport, nextRunAt, dueNow, markRan } from "../src/media-cleanup.js";
+import { migrateCleanup, libraryRef, cleanupMode, cleanupMax, retentionContext, planCleanup, recheckDue, serviceRefsAmong, runCleanup, cleanupReport, nextRunAt, dueNow, markRan, noteDeleteSeen, testClockAllowed } from "../src/media-cleanup.js";
+import { markServiceUsed, recordPutMedia } from "../src/media-library.js";
+import { createUploads } from "../src/uploads.js";
+import { isValidDay, retentionOf, lastUsedDay } from "../../core/lib/media-retention.js";
 import { migrate } from "../../core/db/migrate.js";
 import { migrateLibrary } from "../src/library.js";
 
 const SINCE = "2026-12-01";            // 처음 켠 날(시험마다 고정 — 진짜 오늘과 무관하게)
 const NOW = new Date("2027-03-01T03:00:00Z");   // KST 2027-03-01 정오
 const SHA = (n) => n.toString(16).padStart(64, "0");
+const REAL_TODAY = () => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);   // 바닥·seen·하룻밤 상한은 진짜 시계
 
 async function world() {
   const db = createDoDb(fakeDoStorage());
   migrate(db, readFileSync(new URL("../../core/db/schema.sql", import.meta.url), "utf8"));
   db.exec(DO_SQL); db.exec(UPLOAD_SQL); migrateMediaLibrary(db); migrateLibrary(db); migrateCleanup(db); migrateCleanup(db);
   db.run("INSERT INTO do_meta (k, v) VALUES ('media_retention_since', ?)", SINCE);
+  db.run("INSERT INTO do_meta (k, v) VALUES ('media_retention_seen', ?)", REAL_TODAY());   // delete를 이어서 켜 둔 상태(끊기지 않음)
   const bucket = fakeR2();
   const files = {};
   const file = async (name, n, ext, kind, extra = {}) => {
@@ -204,6 +209,8 @@ describe("자동 정리 — 무엇을 지우나", () => {
     const r = await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW });
     expect(r.deleted).toBe(2);
     expect(r.items.map((d) => d.name)).toEqual(["합성 옛 영상2.mp4", "합성 옛 영상.mp4"]);   // 12-29 둘 먼저(같은 날이면 정말 마지막으로 쓴 날이 이른 것 — 10-01 올림 · 11-15 예배) · 01-17 · 01-29는 다음 날
+    expect((await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW })).outcome).toBe("cap-reached");   // 상한은 하룻밤 누적(리뷰 5)
+    db.run("DELETE FROM do_meta WHERE k = 'media_cleanup_count'");   // 다음 밤
     expect((await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW })).items.map((d) => d.name)).toEqual(["합성 더 옛 음원.mp3", "합성 옛 음원.mp3"]);
   });
 });
@@ -510,12 +517,256 @@ describe("자동 정리 — 시각 · 보고 · 기록", () => {
     const church = readFileSync(new URL("../src/church.js", import.meta.url), "utf8");
     expect(church).toMatch(/migrateCleanup\(this\.db\)/);
     expect(church).toMatch(/getWebSockets\("presenter"\)\.length > 0/);
-    expect(church).toMatch(/LYRA_DEV_AUTH_BYPASS === "1" \|\| this\.env\.LYRA_MEDIA_CLEANUP_TEST_CLOCK === "1"/);   // 시험 시계는 개발 우회·스테이징 스위치에서만
+    expect(church).toMatch(/if \(!testClockAllowed\(this\.env\)\)/);   // 시험 시계는 주소로 가른다(아래 시험)
     // Cloudflare 로그(console)에는 수만 — 파일 이름·주소를 찍지 않는다
     for (const line of church.split("\n").filter((l) => /console\.log\(`media cleanup/.test(l))) expect(line).not.toMatch(/name|key|url/);
     const wr = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
     expect(wr).not.toMatch(/LYRA_MEDIA_CLEANUP"\s*:\s*"(report|delete)"/);   // 배포 설정에 켜 두지 않는다(오너가 켠다)
     expect(wr).not.toMatch(/LYRA_MEDIA_CLEANUP_(TEST_CLOCK|CLOCK_DAYS)/);   // 시험 시계는 배포 설정에 없다
-    expect(read("../scripts/deploy-config.js")).not.toMatch(/LYRA_MEDIA_CLEANUP/);
+    // 배포 설정은 스위치를 지난번 파일에서 이어받고(조용히 꺼지지 않게) 배포 직전에 찍는다 · 운영 설정엔 시험 시계를 이어받지 않는다
+    const dc = read("../scripts/deploy-config.js");
+    expect(dc).toMatch(/지난번 설정에서 이어받음/);
+    expect(dc).toMatch(/staging \? \["LYRA_MEDIA_CLEANUP_TEST_CLOCK", "LYRA_MEDIA_CLEANUP_CLOCK_DAYS"\] : \[\]/);
+    expect(JSON.parse(read("../package.json")).scripts.deploy).toMatch(/show-deploy-vars\.js \.wrangler\.deploy\.jsonc && wrangler deploy/);
+  });
+});
+
+// ── PR #40 리뷰 손보기(2026-12-28) ─────────────────────────────────────────────────────────────
+const dayShift = (d, n) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400_000).toISOString().slice(0, 10);
+const atKst = (d, h = 3) => new Date(Date.parse(d + "T00:00:00Z") + (h - 9) * 3600_000);   // 그 KST 날짜의 h시
+
+describe("리뷰 1 — 끄고 다시 켜면 28일 바닥을 다시 세운다", () => {
+  test("delete → off(30일) → delete: 첫날 밤 아무것도 안 지운다 · 이어서 켜 둔 대조군은 지운다", async () => {
+    const today = REAL_TODAY();
+    // 대조군: 어제까지 delete를 봤다(이어짐) · 바닥 60일 전 → 오늘 지울 차례 3개
+    const a = await standard();
+    a.db.run("UPDATE do_meta SET v = ? WHERE k = 'media_retention_since'", dayShift(today, -60));
+    a.db.run("UPDATE do_meta SET v = ? WHERE k = 'media_retention_seen'", dayShift(today, -1));
+    expect((await runCleanup({ db: a.db, bucket: a.bucket, mode: "delete", now: () => atKst(today) })).deleted).toBe(3);
+    // 끊김: 마지막으로 delete를 본 날이 30일 전(그 뒤 off) → 다시 켠 첫날 밤 0개 · 바닥 = 오늘
+    const b = await standard();
+    b.db.run("UPDATE do_meta SET v = ? WHERE k = 'media_retention_since'", dayShift(today, -60));
+    b.db.run("UPDATE do_meta SET v = ? WHERE k = 'media_retention_seen'", dayShift(today, -30));
+    const before = b.bucket.objects.size;
+    const r = await runCleanup({ db: b.db, bucket: b.bucket, mode: "delete", now: () => atKst(today) });
+    expect(r).toMatchObject({ outcome: "done", due: 0, deleted: 0 });
+    expect(b.bucket.objects.size).toBe(before);
+    expect(b.db.get("SELECT v FROM do_meta WHERE k = 'media_retention_since'").v).toBe(today);
+    expect(b.db.get("SELECT v FROM do_meta WHERE k = 'media_retention_seen'").v).toBe(today);
+    // 화면도 "28일 뒤 삭제"부터 다시
+    const it = listMedia(b.db, { urls: [b.files["옛 음원"].url] }, { now: () => atKst(today), rc: retentionContext(b.db, "delete") }).items[0];
+    expect(it.retention).toMatchObject({ auto_delete: true, days_left: 28 });
+    // 27일 뒤에도 0 · 28일 뒤에 차례(그동안 날마다 delete를 봤다고 친다)
+    expect(planCleanup(b.db, { policy: { video: 28, audio: 28 }, since: today }, atKst(dayShift(today, 27))).due.length).toBe(0);
+    expect(planCleanup(b.db, { policy: { video: 28, audio: 28 }, since: today }, atKst(dayShift(today, 28))).due.length).toBe(3);
+  });
+
+  test("noteDeleteSeen: 날마다 보면 바닥 그대로 · 하루 비어도 그대로 · 이틀 넘게 비면(끔·되돌림·변수 빠짐) 오늘로 · 처음이면 오늘 · seen 없는 예전 DO도 오늘로", async () => {
+    const { db } = await world();
+    db.run("DELETE FROM do_meta WHERE k IN ('media_retention_since', 'media_retention_seen')");
+    const ms = (d) => atKst(d, 4).getTime();
+    expect(noteDeleteSeen(db, ms("2027-01-01"))).toBe("2027-01-01");
+    expect(noteDeleteSeen(db, ms("2027-01-02"))).toBe("2027-01-01");
+    expect(noteDeleteSeen(db, ms("2027-01-03"))).toBe("2027-01-01");
+    expect(noteDeleteSeen(db, ms("2027-01-05"))).toBe("2027-01-05");   // 하루(01-04)를 못 봤다 = 이틀 전이 마지막 → 다시 세운다(알람은 날마다 돈다)
+    expect(noteDeleteSeen(db, ms("2027-02-10"))).toBe("2027-02-10");   // 한 달 꺼져 있다 다시 켬
+    expect(noteDeleteSeen(db, ms("2027-02-11"))).toBe("2027-02-10");
+    // 이 기능 전 DO(since만 있고 seen 없음)
+    db.run("DELETE FROM do_meta WHERE k = 'media_retention_seen'");
+    expect(noteDeleteSeen(db, ms("2027-03-01"))).toBe("2027-03-01");
+    // 같은 날 다시 불러도 행 쓰기 없음
+    const v = db.get("SELECT v FROM do_meta WHERE k = 'media_retention_seen'").v;
+    noteDeleteSeen(db, ms("2027-03-01"));
+    expect(db.get("SELECT v FROM do_meta WHERE k = 'media_retention_seen'").v).toBe(v);
+  });
+
+  test("report는 'delete를 오늘 켜면'(이어지지 않았으면 바닥 = 오늘) — 아무것도 쓰지 않는다", async () => {
+    const { db } = await standard();
+    db.run("UPDATE do_meta SET v = ? WHERE k = 'media_retention_seen'", dayShift(REAL_TODAY(), -5));
+    const rc = retentionContext(db, "report", NOW, { plan: true });
+    expect(rc.since).toBe("2027-03-01");
+    expect(db.get("SELECT v FROM do_meta WHERE k = 'media_retention_since'").v).toBe(SINCE);
+    expect(cleanupReport(db, "report", 10, NOW).due).toEqual([]);
+  });
+
+  test("알람은 delete인 동안 날마다 seen을 남긴다(발표 창 때문에 건너뛰는 날도) — 소스 가드", () => {
+    const church = read("../src/church.js");
+    expect(church).toMatch(/if \(mode === "delete"\) \{ try \{ noteDeleteSeen\(this\.db\); \}[^\n]*\n\s*if \(mode !== "off" && dueNow\(this\.db\)\)/);
+  });
+});
+
+describe("리뷰 3 — 없는 날짜(2026-13-01)", () => {
+  test("isValidDay · 계산에서 버린다(오래된 것으로도 다가오는 것으로도 치지 않는다)", () => {
+    expect(isValidDay("2026-12-28")).toBe(true);
+    for (const d of ["2026-13-01", "2026-02-30", "2026-00-10", "2026-1-5", "", null, 20261228]) expect(isValidDay(d)).toBe(false);
+    expect(isValidDay("2028-02-29")).toBe(true);
+    expect(lastUsedDay({ uploaded_at: "2026-10-01T00:00:00Z" }, ["2026-13-01", "2026-02-30"])).toBe("2026-10-01");
+    const r = retentionOf({ kind: "video", uploaded_at: "2026-10-01T00:00:00Z", last_used_on: "2026-13-01" }, { today: "2026-12-28", serviceDates: ["9999-99-99"], since: "2026-12-01" });
+    expect(r).toMatchObject({ auto_delete: true, last_used: "2026-12-01", delete_on: "2026-12-29" });
+    expect(retentionOf({ kind: "audio", uploaded_at: "nope" }, { today: "2026-13-01" })).toMatchObject({ auto_delete: false });
+  });
+
+  test("그런 예배가 있어도 정리·목록이 멈추지 않는다(예전: RangeError)", async () => {
+    const { db, bucket, files: f, service } = await standard();
+    service("합성 날짜 틀린 예배", "2026-13-01", { els: [{ type: "video", url: f["옛 영상2"].url }] });
+    service("합성 없는 날 예배", "2026-02-30", { tracks: [{ id: "t9", url: f["옛 음원"].url, name: "합성" }] });
+    refreshUsage(db, { now: () => NOW });
+    expect(() => listMedia(db, { kind: "video" }, { now: () => NOW, rc: retentionContext(db, "delete") })).not.toThrow();
+    const r = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(r.outcome).toBe("done");
+    // 날짜를 버린다 — 그 날짜로 앞당기지 않는다. 처음 훑은 예배의 날짜를 못 읽으면 색인은 그 파일을 "오늘 쓴 것"으로 친다(안전한 쪽)
+    expect(statusOf(db, f["옛 영상2"].key)).toBe("active");
+    expect(statusOf(db, f["옛 영상"].key)).toBe("deleted");
+  });
+});
+
+describe("리뷰 4 — 시험 시계는 운영 주소에서 듣지 않는다", () => {
+  test("주소로 가른다 — 운영 주소면 어떤 변수가 있어도 거짓", () => {
+    const all = { LYRA_DEV_AUTH_BYPASS: "1", LYRA_MEDIA_CLEANUP_TEST_CLOCK: "1", LYRA_MEDIA_CLEANUP_CLOCK_DAYS: "40" };
+    expect(testClockAllowed({ ...all, LYRA_HOSTNAME: "lyra.example.org" })).toBe(false);
+    expect(testClockAllowed({ ...all, LYRA_HOSTNAME: "worship.example.org" })).toBe(false);
+    expect(testClockAllowed({ LYRA_DEV_AUTH_BYPASS: "1" })).toBe(true);                                     // wrangler dev(주소 없음)
+    expect(testClockAllowed({ LYRA_DEV_AUTH_BYPASS: "1", LYRA_HOSTNAME: "localhost" })).toBe(true);
+    expect(testClockAllowed({ LYRA_MEDIA_CLEANUP_TEST_CLOCK: "1", LYRA_HOSTNAME: "lyra-staging.example.org" })).toBe(true);
+    expect(testClockAllowed({ LYRA_MEDIA_CLEANUP_TEST_CLOCK: "1" })).toBe(false);                           // 스테이징 스위치만으로는 아니다
+    expect(testClockAllowed({ LYRA_MEDIA_CLEANUP_TEST_CLOCK: "1", LYRA_HOSTNAME: "example.org.staging.evil" })).toBe(false);
+    expect(testClockAllowed({ LYRA_HOSTNAME: "lyra-staging.example.org" })).toBe(false);
+  });
+});
+
+describe("리뷰 5 — 상한은 하룻밤 누적(수동 경로·알람 다시 돌기 포함)", () => {
+  test("max 2: 첫 실행 2개 · 같은 밤 다시 부르면 0개(cap-reached) · R2 실패로 되돌린 것은 세지 않는다", async () => {
+    const { db, bucket } = await standard();
+    expect((await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW })).deleted).toBe(2);
+    const again = await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW });
+    expect(again).toMatchObject({ outcome: "cap-reached", deleted: 0, due: 1 });
+    expect(db.get("SELECT outcome FROM media_cleanup_log ORDER BY id DESC").outcome).toBe("cap-reached");
+    // 어제 센 수는 오늘 상한에 들지 않는다
+    db.run("UPDATE do_meta SET v = '2000-01-01:2' WHERE k = 'media_cleanup_count'");
+    expect((await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW })).deleted).toBe(1);
+  });
+
+  test("R2 실패로 되돌린 파일은 그날 수에서 뺀다", async () => {
+    const { db, bucket } = await standard();
+    const del = bucket.delete.bind(bucket);
+    let n = 0;
+    bucket.delete = async (k) => { if (k.startsWith("media/") && ++n === 2) throw new Error("합성 R2 실패"); return del(k); };
+    const r = await runCleanup({ db, bucket, mode: "delete", max: 3, now: () => NOW });
+    expect(r).toMatchObject({ outcome: "error", deleted: 1 });
+    expect(db.get("SELECT v FROM do_meta WHERE k = 'media_cleanup_count'").v).toBe(`${REAL_TODAY()}:1`);
+  });
+
+  test("수동 경로도 같은 runCleanup(같은 상한) — 소스 가드", () => {
+    const church = read("../src/church.js");
+    const manual = church.slice(church.indexOf('p === "/_migrate/media-cleanup"'), church.indexOf("return handleMigrate("));
+    expect(manual).toMatch(/runCleanup\(\{ db: this\.db, bucket: this\.env\.MEDIA, mode, max: cleanupMax\(this\.env\)/);
+  });
+});
+
+describe("리뷰 6·7 — 되살린 파일", () => {
+  test("서버 안 저장(recordPutMedia)으로 되살리면 오늘 쓴 것 — 다음 밤 다시 차례가 되지 않는다", async () => {
+    const { db, bucket, files: f } = await standard();
+    await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(statusOf(db, f["옛 음원"].key)).toBe("deleted");
+    recordPutMedia(db, f["옛 음원"].key, "audio", { size: 1002, name: "합성 옛 음원.mp3" }, NOW.getTime());
+    const row = db.get("SELECT status, last_used_on, delete_on, deleted_at FROM media WHERE key = ?", f["옛 음원"].key);
+    expect(row).toEqual({ status: "active", last_used_on: "2027-03-01", delete_on: null, deleted_at: null });
+    expect(planCleanup(db, retentionContext(db, "delete"), new Date("2027-03-02T03:00:00Z")).due.map((d) => d.key)).not.toContain(f["옛 음원"].key);
+  });
+
+  test("지우는 사이 같은 파일을 다시 올려(행 active) 파일이 없어졌으면 지워진 것으로 되돌린다 · 파일이 있으면 그대로", async () => {
+    const { db, bucket, files: f } = await standard();
+    const del = bucket.delete.bind(bucket);
+    // 옛 음원: R2 지우기를 기다리는 사이 "이미 있음"이 행을 active로(파일은 지우기가 없앤다)
+    // 옛 영상2: 그 사이 새로 올려 지우기 뒤 다시 들어왔다
+    bucket.delete = async (k) => {
+      const r = await del(k);
+      if (k === `media/${f["옛 음원"].key}`) db.run("UPDATE media SET status = 'active', deleted_at = NULL WHERE key = ?", f["옛 음원"].key);
+      if (k === `media/${f["옛 영상2"].key}`) { db.run("UPDATE media SET status = 'active', deleted_at = NULL WHERE key = ?", f["옛 영상2"].key); await bucket.put(k, new Uint8Array(5)); }
+      return r;
+    };
+    const r = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(statusOf(db, f["옛 음원"].key)).toBe("deleted");
+    expect(statusOf(db, f["옛 영상2"].key)).toBe("active");
+    expect(r.items.map((i) => i.action).sort()).toEqual(["deleted", "revived-kept", "revived-lost"]);
+  });
+
+  test("create_upload: 지워진(지우는 중인) 행이면 R2에 아직 보여도 '이미 있음'으로 되살리지 않는다 — 새로 올리게", async () => {
+    const { db, bucket, files: f } = await standard();
+    db.run("UPDATE media SET status = 'deleted', deleted_at = ? WHERE key = ?", NOW.toISOString(), f["옛 음원"].key);
+    const up = createUploads({ db, bucket, env: { LYRA_UPLOAD_SECRET: "합성-비밀" } });
+    const actor = { kind: "user", id: "editor@example.org", role: "editor" };
+    const c = await up.create({ filename: "x.mp3", bytes: 1002, sha256: SHA(2) }, actor);
+    expect(c.already).toBeUndefined();
+    expect(c.upload_id).toBeTruthy();
+    expect(statusOf(db, f["옛 음원"].key)).toBe("deleted");
+    // 대조: active 행이면 예전처럼 "이미 있음"
+    const c2 = await up.create({ filename: "y.mp4", bytes: 1012, sha256: SHA(12) }, actor);
+    expect(c2.already).toBe(true);
+  });
+});
+
+describe("리뷰 10 — 발표하면 그날 쓴 것", () => {
+  test("옛 날짜 예배를 발표하면 그 예배의 영상·음원 = 오늘(그림·다른 예배 파일은 그대로) · 같은 날 다시 = 행 쓰기 0", async () => {
+    const { db, files: f, service } = await standard();
+    const sid = service("합성 상시 광고", "2026-06-01", { bg: { type: "video", url: f["옛 영상2"].url }, els: [{ type: "image", url: f["옛 이미지"].url }], tracks: [{ id: "t", url: f["옛 음원"].url }] });
+    const imgBefore = db.get("SELECT last_used_on FROM media WHERE key = ?", f["옛 이미지"].key).last_used_on;
+    expect(markServiceUsed(db, sid, "2027-03-01")).toBe(2);
+    expect(markServiceUsed(db, sid, "2027-03-01")).toBe(0);
+    const lu = (n) => db.get("SELECT last_used_on FROM media WHERE key = ?", f[n].key).last_used_on;
+    expect(lu("옛 영상2")).toBe("2027-03-01");
+    expect(lu("옛 음원")).toBe("2027-03-01");
+    expect(lu("옛 이미지")).toBe(imgBefore);
+    expect(lu("옛 영상")).toBe("2026-11-15");   // 다른 예배의 파일은 그대로
+    expect(planCleanup(db, retentionContext(db, "delete"), NOW).due.map((d) => d.name)).toEqual(["합성 옛 영상.mp4"]);
+  });
+
+  test("교회 DO: 발표 소식에서 예배·날마다 한 번 — 소스 가드", () => {
+    const church = read("../src/church.js");
+    expect(church).toMatch(/if \(!this\.presentUsed\.has\(rest\.service_id\)\) \{\n\s*this\.presentUsed\.add\(rest\.service_id\);\n\s*try \{ markServiceUsed\(this\.db, rest\.service_id, day\);/);
+  });
+});
+
+describe("리뷰 13 — 마지막 방어선 단독 시험", () => {
+  test("M3: 테마(theme_overrides)에만 든 파일도 한 번에 훑기가 찾고, 다가오는 예배면 안 지운다(색인이 비어 있어도)", async () => {
+    const { db, bucket, files: f, service } = await standard();
+    const sid = service("합성 테마 예배", "2027-03-15");
+    db.run("UPDATE services SET theme_overrides = ? WHERE id = ?", JSON.stringify({ background: { type: "video", url: f["옛 음원"].url } }), sid);
+    expect(serviceRefsAmong(db, [f["옛 음원"].key]).get(f["옛 음원"].key)).toEqual([sid]);
+    db.run("DELETE FROM media_usage WHERE key = ?", f["옛 음원"].key);
+    db.run("UPDATE media_usage_state SET dirty = 0");
+    const rc = retentionContext(db, "delete");
+    const fresh = { baseIds: new Set(), refs: serviceRefsAmong(db, [f["옛 음원"].key]), lib: new Set() };
+    expect(recheckDue(db, f["옛 음원"].key, rc, fresh, NOW)).toMatchObject({ due: false, why: "not-due" });
+    await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(statusOf(db, f["옛 음원"].key)).toBe("active");
+  });
+
+  test("M8: use_media — R2를 기다리는 사이 지워지면(상태 deleted) NOT_FOUND · 사용일을 올리지 않는다", async () => {
+    const { db, bucket, files: f } = await standard();
+    const head = bucket.head.bind(bucket);
+    bucket.head = async (k) => { const r = await head(k); db.run("UPDATE media SET status = 'deleted' WHERE key = ?", f["옛 음원"].key); return r; };
+    await expect(useMedia(db, bucket, f["옛 음원"].url, { now: () => NOW })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(db.get("SELECT last_used_on FROM media WHERE key = ?", f["옛 음원"].key).last_used_on).toBeNull();
+  });
+
+  test("M17: 다시 확인만으로 — 계획 뒤 고정(pinned)·고정 이유(pin_reason)가 붙으면 안 지운다", async () => {
+    const { db, files: f } = await standard();
+    const rc = retentionContext(db, "delete");
+    const fresh = () => ({ baseIds: new Set(), refs: new Map(), lib: new Set() });
+    expect(recheckDue(db, f["옛 음원"].key, rc, fresh(), NOW).due).toBe(true);
+    db.run("UPDATE media SET pinned = 1 WHERE key = ?", f["옛 음원"].key);
+    expect(recheckDue(db, f["옛 음원"].key, rc, fresh(), NOW)).toMatchObject({ due: false, why: "고정" });
+    db.run("UPDATE media SET pinned = 0, pin_reason = 'library' WHERE key = ?", f["옛 음원"].key);
+    expect(recheckDue(db, f["옛 음원"].key, rc, fresh(), NOW)).toMatchObject({ due: false, why: "PPT 라이브러리" });
+  });
+});
+
+describe("리뷰 9 — 발표 출력의 영상 요소는 첫 장면 전 감춘다", () => {
+  test("소스 가드 — live일 때만 el-pending · loadeddata에 보임 · 메타데이터만 오면 1.2초 뒤 · CSS visibility hidden", () => {
+    const lr = read("../../client/shared/layer-renderer.js");
+    expect(lr).toMatch(/if \(opts\.live\) \{[\s\S]{0,600}n\.classList\.add\("el-pending"\)[\s\S]{0,200}addEventListener\("loadeddata", show/);
+    expect(lr).toMatch(/addEventListener\("loadedmetadata", \(\) => setTimeout\(show, VIDEO_FADE_FALLBACK_MS\)/);
+    expect(read("../../client/shared/styles/slide.css")).toMatch(/\.el-video\.el-pending \{ visibility: hidden; \}/);
   });
 });

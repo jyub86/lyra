@@ -323,6 +323,37 @@ try {
     check("되살리기(편집기): 페이지 오류 없음", !E.errors.length, JSON.stringify(E.errors));
     await E.close();
   }
+  // ⑦ (리뷰 9 — 맨 끝: 발표 상태를 바꾸므로) 404가 오지 않는(느린 망·오프라인) 지운 영상 요소도 감춘 채 — 요청을 붙잡아 둔다 · 대조: 받아지는 영상 요소는 늦지 않게 보인다
+  {
+    // 1장에서 연다(넷째 장을 열면서 요청이 먼저 나가지 않게) → 요청을 붙잡게 한 뒤 넷째 장으로
+    const i4 = (await api("get_service", { service_id: past })).slides.findIndex((x) => x.id === s4);
+    await api("present_goto", { service_id: past, page_index: 0 });
+    const P3 = await openPage(D, `${BASE}/presenter/?start=${past}`);
+    await waitFor(() => P3.ev(`!!document.querySelector('.slide-layers') && !location.search.includes('start=') && document.body.innerText.includes('합성 첫 장')`), 15000);
+    await P3.c.send("Fetch.enable", { patterns: [{ urlPattern: `*${U.oldVid.split("/").pop()}*` }] });   // 붙잡고 답하지 않는다
+    let held = 0;
+    P3.c.on((m) => { if (m.method === "Fetch.requestPaused") held++; });
+    await api("present_goto", { service_id: past, page_index: i4 });
+    await waitFor(() => P3.ev(`[...document.querySelectorAll('.slide-layers')].some((s) => s.innerText.includes('합성 넷째 장'))`), 6000);
+    let worst = 255;
+    for (let k = 0; k < 12; k++) {
+      await sleep(150);
+      const f = await P3.png();
+      worst = Math.min(worst, f.px[(Math.round(f.h * 0.45) * f.w + Math.round(f.w / 2)) * 3]);
+    }
+    const st = await P3.ev(`(() => { const v = [...document.querySelectorAll('.el-video')].pop(); return v ? { pending: v.classList.contains('el-pending'), missing: v.classList.contains('el-missing'), vis: getComputedStyle(v).visibility, rs: v.readyState } : null; })()`);
+    check("발표: 응답이 오지 않는 지운 영상 요소도 감춤(검정 상자 없음 — 바탕 빨강)", held > 0 && worst > 150 && st?.pending && !st.missing && st.vis === "hidden", JSON.stringify({ held, worst, st }));
+    // 대조: 받아지는 영상 요소 — 넘긴 직후(발표 화면이 첫 장면을 기다린 뒤 붙인다) 바로 보인다
+    const ok2 = (await api("create_service", { title: "합성 발표 대조", date: plusDays(-2), worship_part: "1부" })).service_id;
+    await api("add_slide", { service_id: ok2, background: { type: "color", value: RED }, elements: [{ type: "video", url: U.upVid, x: 0.25, y: 0.2, w: 0.5, h: 0.5, muted: true }, txt("합성 대조 장")] });
+    await api("present_goto", { service_id: ok2, page_index: 0 });
+    await waitFor(() => P3.ev(`[...document.querySelectorAll('.slide-layers')].some((s) => s.innerText.includes('합성 대조 장'))`), 6000);
+    const shown = await P3.ev(`(() => { const v = [...document.querySelectorAll('.el-video')].pop(); return v ? { pending: v.classList.contains('el-pending'), vis: getComputedStyle(v).visibility, rs: v.readyState } : null; })()`);
+    check("발표: 받아지는 영상 요소는 장이 바뀐 그때 이미 보인다(늦게 뜨지 않음)", shown && !shown.pending && shown.vis === "visible" && shown.rs >= 2, JSON.stringify(shown));
+    await api("delete_service", { service_id: ok2 }).catch(() => {});
+    await P3.close();
+  }
+
 } catch (e) {
   console.error(e);
   results.push(false);

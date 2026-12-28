@@ -36,6 +36,7 @@
 .el-image { object-fit: contain; }
 .el-video { object-fit: contain; background: #000; }
 .el-video.el-missing { visibility: hidden; }   /* 못 받은 영상(지워진 파일) — 검정 상자를 남기지 않는다 */
+.el-video.el-pending { visibility: hidden; }   /* 발표 출력: 첫 장면 전(404가 늦거나 오프라인이어도 검정 상자가 보이지 않게) */
 .el-ellipse { border-radius: 50%; }
 
 /* content elements (bible / hymn / reading) — sized by element font-size (em-relative inside) */

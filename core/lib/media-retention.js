@@ -27,10 +27,17 @@ const DAY = 86400000;
 const KST = 9 * 3600000;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Date | ms | ISO 문자열 → KST 날짜 "YYYY-MM-DD" (못 읽으면 null) */
+/** 진짜 있는 날짜인가("YYYY-MM-DD" — 2026-13-01 · 2026-02-30은 아니다). 예배 날짜를 받을 때(create/update_service)와 계산에서 같이 쓴다. */
+export function isValidDay(d) {
+  if (typeof d !== "string" || !DAY_RE.test(d)) return false;
+  const ms = Date.parse(d + "T00:00:00Z");
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === d;
+}
+
+/** Date | ms | ISO 문자열 → KST 날짜 "YYYY-MM-DD" (못 읽으면 null — 없는 날짜도 null: 계산에서 버린다 = 그 날짜로는 지울 차례가 되지 않는다) */
 export function kstDay(t) {
   if (t == null || t === "") return null;
-  if (typeof t === "string" && DAY_RE.test(t)) return t;
+  if (typeof t === "string" && DAY_RE.test(t)) return isValidDay(t) ? t : null;
   const ms = typeof t === "number" ? t : t instanceof Date ? t.getTime() : Date.parse(t);
   if (!Number.isFinite(ms)) return null;
   return new Date(ms + KST).toISOString().slice(0, 10);
@@ -43,7 +50,7 @@ const later = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
 /** row = { uploaded_at, last_used_on }, serviceDates = 그 파일을 쓰는 예배 날짜들 */
 export function lastUsedDay(row, serviceDates = []) {
   let d = later(kstDay(row?.uploaded_at), kstDay(row?.last_used_on));
-  for (const s of serviceDates || []) if (typeof s === "string" && DAY_RE.test(s)) d = later(d, s);
+  for (const s of serviceDates || []) if (isValidDay(s)) d = later(d, s);   // 없는 날짜(2026-13-01)는 버린다 — 오래된 것으로도 다가오는 것으로도 치지 않는다
   return d;
 }
 
@@ -61,6 +68,7 @@ export function retentionOf(row, { today = Date.now(), serviceDates = [], policy
   const why = row?.pinned ? (keep || "고정") : keep;
   if (why) return { auto_delete: false, last_used: last, keep: why };
   const base = later(last || kstDay(today), kstDay(since));
+  if (!base || !kstDay(today)) return { auto_delete: false, last_used: last };   // 날짜를 하나도 못 읽었다 — 지울 근거가 없다
   const deleteOn = numDay(dayNum(base) + days);
   return { auto_delete: true, last_used: base, days, delete_on: deleteOn, days_left: dayNum(deleteOn) - dayNum(kstDay(today)) };
 }

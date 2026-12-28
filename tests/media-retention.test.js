@@ -1,7 +1,8 @@
 // 올린 파일 보관 규칙(core/lib/media-retention.js) — 화면의 "남은 날"과 정리 작업의 "지울 차례"가 같은 함수인지 · 경계 날. 합성 값만.
 import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
-import { RETENTION_DAYS, DELETABLE_KINDS, canAutoDelete, retentionOf, isDue, lastUsedDay, kstDay, retentionText, retentionTitle } from "../core/lib/media-retention.js";
+import { RETENTION_DAYS, DELETABLE_KINDS, canAutoDelete, retentionOf, isDue, lastUsedDay, kstDay, retentionText, retentionTitle, isValidDay } from "../core/lib/media-retention.js";
+import { setup, rejects } from "./_setup.js";
 
 const P = { video: 28, audio: 28 };   // 오너 결정(2026-12-28)과 같은 값 — RETENTION_DAYS가 이것과 같은지도 본다
 
@@ -106,5 +107,33 @@ describe("보관 규칙", () => {
     const ed = readFileSync(new URL("../client/editor/media-library.js", import.meta.url), "utf8");
     expect(ed).toMatch(/from "\/shared\/media-retention\.js"/);
     expect(readFileSync(new URL("../scripts/gen-assets.js", import.meta.url), "utf8")).toMatch(/"media-retention\.js"/);
+  });
+});
+
+describe("없는 날짜(리뷰 3 — 2026-13-01 · 2026-02-30)", () => {
+  test("계산은 버리고(던지지 않는다) · kstDay는 null", () => {
+    expect(kstDay("2026-13-01")).toBeNull();
+    expect(kstDay("2026-02-30")).toBeNull();
+    expect(isValidDay("2028-02-29")).toBe(true);
+    expect(() => retentionOf({ kind: "video", uploaded_at: "2026-10-01T00:00:00Z", last_used_on: "2026-99-99" }, { today: "2026-12-28", serviceDates: ["2026-13-01"] })).not.toThrow();
+    expect(lastUsedDay({ uploaded_at: "2026-10-01T00:00:00Z" }, ["2026-13-01"])).toBe("2026-10-01");
+  });
+
+  test("예배를 만들거나 날짜를 고칠 때 거절(INVALID_INPUT) — 주보 자동화도", async () => {
+    const { as } = await setup();
+    const A = as("tab:zz-date");
+    for (const date of ["2026-13-01", "2026-02-30", "2026-1-5"]) {
+      const e = await rejects(A("create_service", { title: "zz 날짜", date, worship_part: "1부" }));
+      expect(e.code).toBe("INVALID_INPUT");
+    }
+    const { service_id } = await A("create_service", { title: "zz 날짜", date: "2028-02-29", worship_part: "1부" });
+    expect((await rejects(A("update_service", { service_id, fields: { date: "2026-02-30" } }))).code).toBe("INVALID_INPUT");
+    expect((await A("update_service", { service_id, fields: { title: "zz 날짜 2" } })).ok).toBe(true);
+    const spec = { date: "2026-13-01", hymn1: { title: "합성" }, hymn2: { title: "합성" }, reading: { number: 1, title: "합성" },
+      scripture: { book: "요한복음", chapter: 1, verse_start: 1, verse_end: 2, ref_text: "합성", page_text: "합성" }, sermon: { title: "합성", preacher: "합성" } };
+    const we = await rejects(A("build_weekly_service", { spec, base_service_id: service_id, dry_run: true }));
+    expect(we.code).toBe("INVALID_INPUT");
+    expect(we.message).toMatch(/실제 있는 YYYY-MM-DD/);   // 스키마가 아니라 날짜 검사가 막았다
+    await A("delete_service", { service_id });
   });
 });

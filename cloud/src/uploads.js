@@ -225,7 +225,10 @@ export function createUploads({ db, bucket, env, now = () => new Date() }) {
         meta.kind = kindOf(key);
         // 같은 내용이 이미 있으면 올리지 않는다(내용 주소).
         const head = await bucket.head(r2Key);
-        if (head && head.size === bytes) {
+        // 자동 정리가 지운(지우는 중인) 파일이면 R2에 아직 보여도 믿지 않고 새로 올리게 한다 — 지우기가 곧 그 객체를 없앤다
+        // (예전: "이미 있음"으로 행만 active로 되돌려 목록엔 있는데 파일은 없는 행이 남을 수 있었다)
+        const gone = db.get("SELECT 1 FROM media WHERE key = ? AND status = 'deleted'", key);
+        if (head && head.size === bytes && !gone) {
           ensureRow(key, head, meta, actor?.id);
           return { already: true, url, key, bytes };
         }
@@ -307,7 +310,7 @@ export function createUploads({ db, bucket, env, now = () => new Date() }) {
         } else {
           const key = s.r2_key.slice(6);
           db.run("INSERT INTO media (key, kind, name, bytes, duration, width, height, codec, crc32, verified, uploaded_at, uploaded_by, last_used_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) " +
-            "ON CONFLICT(key) DO UPDATE SET status = 'active', deleted_at = NULL, bytes = excluded.bytes, last_used_on = excluded.last_used_on, name = COALESCE(media.name, excluded.name), " +
+            "ON CONFLICT(key) DO UPDATE SET status = 'active', deleted_at = NULL, delete_on = NULL, bytes = excluded.bytes, last_used_on = excluded.last_used_on, name = COALESCE(media.name, excluded.name), " +
             "crc32 = COALESCE(media.crc32, excluded.crc32), duration = COALESCE(excluded.duration, media.duration), " +
             "width = COALESCE(excluded.width, media.width), height = COALESCE(excluded.height, media.height), codec = COALESCE(excluded.codec, media.codec)",
             key, meta.kind, meta.name, s.bytes, meta.duration, meta.width, meta.height, meta.codec, meta.crc32, verified, at, actor?.id ?? null, kstDay(at));

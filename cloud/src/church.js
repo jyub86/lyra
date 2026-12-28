@@ -30,8 +30,9 @@ import { MCP_LOG_SQL, createMcpGuard } from "./mcp-guard.js";
 import { migrateEditLog, createEditLog } from "./edit-log.js";
 import { servicePayload } from "../../core/tools/service.tools.js";
 import { migrateLibrary, LIBRARY_TOOL_NAMES } from "./library.js";
-import { migrateMediaLibrary, MEDIA_TOOL_NAMES } from "./media-library.js";
-import { migrateCleanup, cleanupMode, cleanupMax, runCleanup, nextRunAt, dueNow, markRan } from "./media-cleanup.js";
+import { migrateMediaLibrary, MEDIA_TOOL_NAMES, markServiceUsed, recordPutMedia } from "./media-library.js";
+import { kstDay } from "../../core/lib/media-retention.js";
+import { migrateCleanup, cleanupMode, cleanupMax, runCleanup, nextRunAt, dueNow, markRan, noteDeleteSeen, testClockAllowed } from "./media-cleanup.js";
 import { signDownload } from "./uploads.js";
 import { teamOrigin } from "./access.js";
 
@@ -128,6 +129,15 @@ export class Church extends DurableObject {
       const runChanged = (rest.session_id ?? null) !== (this.lastRun.get(sid) ?? null);
       this.lastRun.set(sid, rest.session_id ?? null);
       if (LIST_ACTIONS.has(rest.action) || runChanged) this.broadcastViewers(this.sessionsMsg());
+      // 발표 = 그 예배의 영상·음원을 오늘 쓴 것(자동 정리 — 예배 날짜가 옛날이어도). 예배·날마다 한 번만(메모리) · 행 쓰기 = 오늘 처음 바뀌는 파일 수
+      if (rest.service_id) {
+        const day = kstDay(Date.now());
+        if (this.presentUsedDay !== day) { this.presentUsedDay = day; this.presentUsed = new Set(); }
+        if (!this.presentUsed.has(rest.service_id)) {
+          this.presentUsed.add(rest.service_id);
+          try { markServiceUsed(this.db, rest.service_id, day); } catch (e) { console.error("[present used]", e?.message || e); }
+        }
+      }
     });
     // 발표 중 재생 조작(present_media) → 그 세션의 발표 화면에만. 남기지 않는다(메모리로 전하기만 — 행 쓰기 0).
     this.events.subscribe("present-media", (cmd) => {
@@ -175,11 +185,7 @@ export class Church extends DurableObject {
     });
   }
 
-  recordMedia(key, { size, name, verified }) {
-    if (!/^[0-9a-f]{64}\.[a-z0-9]{1,10}$/.test(key)) return;   // 내용 주소가 아닌 이름(예전 ULID)은 표에 넣지 않는다
-    this.db.run("INSERT INTO media (key, kind, name, bytes, verified, uploaded_at) VALUES (?,?,?,?,?,?) " +
-      "ON CONFLICT(key) DO UPDATE SET status = 'active', deleted_at = NULL", key, kindOf(key), name, size, verified || "client", new Date().toISOString());
-  }
+  recordMedia(key, info) { recordPutMedia(this.db, key, kindOf(key), info); }
 
   // ── media 표 채우기(알람) ────────────────────────────────────────────────────────
   mediaScanNeeded() {
@@ -193,12 +199,17 @@ export class Church extends DurableObject {
     const want = Date.now() + delayMs;
     if (at == null || at > want) await this.ctx.storage.setAlarm(want);
   }
-  // 시험용 시계: LYRA_MEDIA_CLEANUP_CLOCK_DAYS = 오늘에서 며칠 뒤로 친다. localhost 개발 우회 또는 스테이징 전용 스위치
-  // LYRA_MEDIA_CLEANUP_TEST_CLOCK=1(합성 데이터 스테이징에서 실제 지우기를 볼 때만 — 운영 설정엔 두지 않는다. 시험이 wrangler.jsonc를 지킨다)에서만. 운영에선 늘 진짜 시계.
+  // 시험용 시계: LYRA_MEDIA_CLEANUP_CLOCK_DAYS = 오늘에서 며칠 뒤로 친다. **주소로 가른다**(변수는 어디에든 복사될 수 있다 — 운영에 무엇이 들어 있어도 듣지 않게):
+  //   · 개발(wrangler dev): LYRA_DEV_AUTH_BYPASS=1 + 주소(LYRA_HOSTNAME)가 없거나 localhost/127.0.0.1
+  //   · 스테이징: LYRA_MEDIA_CLEANUP_TEST_CLOCK=1 + 주소의 첫 이름에 "staging"(deploy-config --staging의 주소)
+  // 그 밖(운영 주소)은 늘 진짜 시계 — 변수가 있으면 한 번 알린다.
   cleanupClock() {
     const days = Number(this.env.LYRA_MEDIA_CLEANUP_CLOCK_DAYS);
-    const allowed = this.env.LYRA_DEV_AUTH_BYPASS === "1" || this.env.LYRA_MEDIA_CLEANUP_TEST_CLOCK === "1";
-    if (!allowed || !Number.isFinite(days) || !days) return () => new Date();
+    if (!Number.isFinite(days) || !days) return () => new Date();
+    if (!testClockAllowed(this.env)) {
+      if (!this.clockWarned) { this.clockWarned = true; console.warn("[media cleanup] 시험 시계 변수를 무시합니다(개발·스테이징 주소가 아님)"); }
+      return () => new Date();
+    }
     return () => new Date(Date.now() + days * 86400_000);
   }
   // 자동 정리(media-cleanup.js) — 스위치가 켜져 있으면 다음 새벽 3시(KST) 알람을 건다. 꺼져 있으면 아무것도 하지 않는다.
@@ -215,6 +226,8 @@ export class Church extends DurableObject {
       if (!r.done) { await this.ctx.storage.setAlarm(Date.now() + 1000); return; }
     }
     const mode = cleanupMode(this.env);
+    // delete를 켜 둔 동안 날마다 "봤다"를 남긴다(발표 창 때문에 건너뛰는 날도) — 끊기면(끔·되돌림·배포가 스위치를 뺌) 다시 켤 때 28일 바닥을 오늘로 다시 세운다
+    if (mode === "delete") { try { noteDeleteSeen(this.db); } catch (e) { console.error("[media cleanup seen]", e?.message || e); } }
     if (mode !== "off" && dueNow(this.db)) {
       let r;
       try {

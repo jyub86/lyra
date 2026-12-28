@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS media_cleanup_log (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
   run_at  TEXT NOT NULL,
   mode    TEXT NOT NULL,          -- report | delete
-  outcome TEXT NOT NULL,          -- done | reported | skipped-live | skipped-index | aborted-recheck | error
+  outcome TEXT NOT NULL,          -- done | reported | skipped-live | skipped-index | aborted-recheck | cap-reached | error
   due     INTEGER NOT NULL DEFAULT 0,
   deleted INTEGER NOT NULL DEFAULT 0,
   bytes   INTEGER NOT NULL DEFAULT 0,
@@ -57,26 +57,55 @@ export function cleanupMax(env) {
   return Number.isInteger(n) && n > 0 ? Math.min(n, 100) : DEFAULT_MAX;
 }
 
+/** 시험 시계(LYRA_MEDIA_CLEANUP_CLOCK_DAYS)를 들어도 되는 곳인가 — 변수가 아니라 **주소**로 가른다(운영에 어떤 변수가 복사돼도 운영 주소면 거짓).
+ *  개발 = 개발 우회 + 주소 없음/localhost · 스테이징 = 스테이징 스위치 + 주소 첫 이름에 "staging". */
+export function testClockAllowed(env) {
+  const host = String(env?.LYRA_HOSTNAME ?? "").trim().toLowerCase();
+  if (env?.LYRA_DEV_AUTH_BYPASS === "1" && (host === "" || host === "localhost" || host === "127.0.0.1")) return true;
+  if (env?.LYRA_MEDIA_CLEANUP_TEST_CLOCK === "1" && /^[a-z0-9-]*staging[a-z0-9-]*\./.test(host)) return true;
+  return false;
+}
+
 const metaGet = (db, k) => db.get("SELECT v FROM do_meta WHERE k = ?", k)?.v ?? null;
 const metaSet = (db, k, v) => db.run("INSERT INTO do_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
 
 export function migrateCleanup(db) { db.exec(CLEANUP_SQL); }
 
+const DAY_MS = 86400_000;
+const prevDay = (day) => new Date(Date.parse(day + "T00:00:00Z") - DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * delete를 **이어서** 보고 있는가 — 마지막으로 delete를 본 날(media_retention_seen)이 오늘이나 어제면 이어서다.
+ * 아니면(처음 · 끄고(off·report) 있었음 · Worker를 예전 것으로 되돌렸음 · 배포가 스위치를 빼먹었음) 28일 바닥(since)을 오늘로 다시 세운다
+ * → 끄고 다시 켜면 무엇 때문에 꺼졌든 켠 뒤 28일 동안 아무것도 지우지 않는다(그동안 화면에 남은 날이 보인다).
+ * 날짜는 진짜 시계(시험 시계 LYRA_MEDIA_CLEANUP_CLOCK_DAYS는 "오늘"만 옮긴다). 행 쓰기는 하루 한 번(seen) + 다시 세울 때 한 번(since).
+ * delete 알람은 날마다 새벽에 이것을 부른다(발표 창이 열려 건너뛰는 날도 — alarm()) — 그래서 켜 둔 동안 seen이 끊기지 않는다.
+ */
+export function noteDeleteSeen(db, nowMs = Date.now()) {
+  const today = kstDay(nowMs);
+  let since = metaGet(db, "media_retention_since");
+  const seen = metaGet(db, "media_retention_seen");
+  if (!since || !seen || seen < prevDay(today)) { since = today; metaSet(db, "media_retention_since", since); }
+  if (seen !== today) metaSet(db, "media_retention_seen", today);
+  return since;
+}
+
+/** 지금 delete로 켜면 쓸 바닥 — 이어서 켜 둔 상태가 아니면 오늘(쓰기 없음 · report 보고용). 오늘 = 보고의 시계(now — 시험 시계면 그 날) */
+function hypotheticalSince(db, now) {
+  const since = metaGet(db, "media_retention_since");
+  const seen = metaGet(db, "media_retention_seen");
+  return since && seen && seen >= prevDay(kstDay(Date.now())) ? since : kstDay(now);
+}
+
 /**
  * 화면·정리 작업이 같이 쓰는 문맥 — 꺼져 있으면 policy = {}(아무것도 지우지 않는다고 말한다).
- * 켜져 있으면 처음 켠 날(since)을 남긴다(한 번만 — 읽기 도구가 불러도 1행 쓰기 한 번).
+ * delete면 noteDeleteSeen(바닥을 이어 가거나 오늘로 다시 세운다).
  */
 export function retentionContext(db, mode, _now = new Date(), { plan = false } = {}) {
-  const stored = metaGet(db, "media_retention_since");
-  if (mode === "delete") {
-    // 처음 켠 날은 진짜 시계로(시험용 시계 LYRA_MEDIA_CLEANUP_CLOCK_DAYS는 "오늘"만 옮긴다 — 켠 날까지 옮기면 시험이 아무것도 못 지운다)
-    let since = stored;
-    if (!since) { since = kstDay(Date.now()); metaSet(db, "media_retention_since", since); }
-    return { mode, policy: RETENTION_DAYS, since };
-  }
-  // off · report — 화면은 "자동 삭제 없음"(policy {}). 보고(plan)만 "오늘 켜면"으로 계산한다(쓰기 없음).
-  if (mode === "report" && plan) return { mode, policy: RETENTION_DAYS, since: stored || kstDay(_now), hypothetical: !stored };
-  return { mode, policy: {}, since: stored };
+  if (mode === "delete") return { mode, policy: RETENTION_DAYS, since: noteDeleteSeen(db) };
+  // off · report — 화면은 "자동 삭제 없음"(policy {}). 보고(plan)만 "오늘 delete로 켜면"으로 계산한다(쓰기 없음 — 지금 켜면 바닥이 오늘로 다시 서므로 since = 오늘).
+  if (mode === "report" && plan) { const since = hypotheticalSince(db, _now); return { mode, policy: RETENTION_DAYS, since, hypothetical: true }; }
+  return { mode, policy: {}, since: metaGet(db, "media_retention_since") };
 }
 
 
@@ -221,7 +250,15 @@ export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = f
     return { outcome: "reported", due: plan.due.length, items: plan.due, since: rc.since, hypothetical: !!rc.hypothetical,
       upcoming: plan.all.length, upcoming_bytes: plan.all.reduce((n, d) => n + (d.bytes || 0), 0), first_delete_on: plan.all[0]?.delete_on ?? null };
   }
-  const pick = plan.due.slice(0, max);
+  // ④ 상한은 **하루(KST, 진짜 시계)** 누적 — 알람이 다시 돌거나(지운 뒤 markRan 전에 끊김) 수동 경로(/_migrate/media-cleanup)를 여러 번 불러도 그날 max개까지
+  const night = kstDay(Date.now());
+  const done0 = nightCount(db, night);
+  const room = Math.max(0, max - done0);
+  if (!room && plan.due.length) {
+    log(db, { run_at: at, mode, outcome: "cap-reached", due: plan.due.length });
+    return { outcome: "cap-reached", due: plan.due.length, deleted: 0, bytes: 0, items: [] };
+  }
+  const pick = plan.due.slice(0, room);
   const detail = [];
   // ③ 이번에 지울 파일을 **모두** 먼저 다시 확인한다(await 없음). 하나라도 오류면 아무것도 지우지 않는다.
   const go = [];
@@ -243,6 +280,7 @@ export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = f
   }
   // 확인과 같은 동기 구간에서 상태를 먼저 바꾼다 — 이 뒤로 들어온 use_media는 NOT_FOUND, 고르기 창·보관 글자도 지워진 것으로 본다.
   for (const d of go) db.run("UPDATE media SET status = 'deleted', deleted_at = ?, delete_on = ? WHERE key = ? AND status = 'active'", at, d.delete_on, d.key);
+  setNightCount(db, night, done0 + go.length);   // 같은 동기 구간 — 이 뒤에 끊겨도 그날 상한에 들어간다(되돌린 것은 아래에서 뺀다)
   let deleted = 0, bytes = 0, outcome = "done";
   for (let i = 0; i < go.length; i++) {
     const d = go[i];
@@ -253,7 +291,19 @@ export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = f
     } catch (e) {
       // 파일을 못 지웠으면 이것과 남은 것을 되돌린다(파일은 그대로 있다) — 멈춘다
       for (const r of go.slice(i)) db.run("UPDATE media SET status = 'active', deleted_at = NULL, delete_on = NULL WHERE key = ? AND status = 'deleted' AND deleted_at = ?", r.key, at);
+      setNightCount(db, night, Math.max(0, nightCount(db, night) - (go.length - i)));
       outcome = "error"; detail.push({ key: d.key, action: "r2-failed", error: String(e?.message || e).slice(0, 200) }); break;
+    }
+    // 지우는 사이 같은 파일을 다시 올렸으면(create_upload의 "이미 있음"이 지우기 직전의 R2를 봤다 · 새로 올린 것을 지우기가 덮었다)
+    // 행은 active인데 파일이 없을 수 있다 — R2를 다시 보고 없으면 지워진 것으로 되돌린다(편집기가 "새로 올려 주세요"를 보인다)
+    if (db.get("SELECT 1 FROM media WHERE key = ? AND status = 'active'", d.key)) {
+      let still = null;
+      try { still = await bucket.head(`media/${d.key}`); } catch {}
+      if (!still) {
+        db.run("UPDATE media SET status = 'deleted', deleted_at = ?, delete_on = ? WHERE key = ? AND status = 'active'", at, d.delete_on, d.key);
+        detail.push({ key: d.key, action: "revived-lost" });
+      } else detail.push({ key: d.key, action: "revived-kept" });
+      continue;
     }
     // 대표 프레임(보기 링크 /v/<토큰>/p/가 서빙) — 못 지워도 파일은 이미 지워졌으니 행은 deleted 그대로, 기록만(작은 그림 하나)
     let posterLeft = false;
@@ -267,6 +317,14 @@ export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = f
   log(db, { run_at: at, mode, outcome, due: plan.due.length, deleted, bytes, detail });
   return { outcome, due: plan.due.length, deleted, bytes, items: detail };
 }
+
+// 그날 지운(지우기로 바꾼) 수 — 한 줄("YYYY-MM-DD:n")만 둔다(날이 바뀌면 덮어쓴다)
+function nightCount(db, day) {
+  const v = metaGet(db, "media_cleanup_count");
+  const [d, n] = String(v || "").split(":");
+  return d === day ? Number(n) || 0 : 0;
+}
+function setNightCount(db, day, n) { metaSet(db, "media_cleanup_count", `${day}:${n}`); }
 
 /** 다음 실행 시각(ms) — 새벽 3시(KST). 오늘 아직 안 돌았고 3~6시 사이면 지금(1분 뒤), 아니면 다음 3시. */
 export function nextRunAt(db, nowMs = Date.now()) {

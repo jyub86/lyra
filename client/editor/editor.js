@@ -7,6 +7,7 @@ import { renderSlideWithLayers, renderElements } from "/shared/layer-renderer.js
 import { matchKeys, keyLabel, patchElements, copyStyleElements } from "/shared/element-match.js";
 // 남이 바꾼 것 반영 — 알림에 실린 바뀐 장만 다시 받는다(발표 화면과 같은 규칙).
 import { mergeChange, planSync, applyPartial } from "/shared/live-sync.js";
+import { isValidDay } from "/shared/media-retention.js";
 // 계정 메뉴(클라우드) — 로그아웃 주소·확인 문장(순수 함수, 시험 tests/account.test.js)
 import { ROLE_KO, logoutUrl, accountBadge, logoutQuestion } from "/shared/account.js";
 import { loginDeadline, loginStage, bannerStage, loginText, isAuthLost, RELOGIN_HINT } from "/shared/login-expiry.js";
@@ -3518,12 +3519,11 @@ async function deleteSelected() {
   await removeSlides(ids);
 }
 // 예배 정보 입력창(새로 만들기·고치기 공용) — 예전엔 브라우저 입력창을 세 번 띄웠다.
-const YMD = /^\d{4}-\d{2}-\d{2}$/;
 function serviceFields({ title, date, worship_part }) {
   return [
     { name: "title", label: "예배 제목", value: title, maxLength: 120 },
     { name: "date", label: "날짜", type: "date", value: date,
-      validate: (v) => (YMD.test(v.trim()) ? "" : "날짜를 YYYY-MM-DD 모양으로 넣으세요(예: 2030-12-22).") },
+      validate: (v) => (isValidDay(v.trim()) ? "" : "실제 있는 날짜를 YYYY-MM-DD 모양으로 넣으세요(예: 2030-12-22).") },
     { name: "worship_part", label: "예배부", value: worship_part, placeholder: "1부 · 2부 · 연합", required: false, maxLength: 40 },
   ];
 }

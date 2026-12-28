@@ -59,6 +59,7 @@ async function upload(filename, bytes, extra = {}) {
 const ff = (args, out) => { const r = Bun.spawnSync(["ffmpeg", "-loglevel", "error", "-y", ...args, out]); if (r.exitCode) throw new Error("ffmpeg " + r.stderr); return out; };
 const F = {
   song: ff(["-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:a", "aac", "-b:a", "64k"], join(work, "합성 전주곡.m4a")),
+  tall: ff(["-f", "lavfi", "-i", "testsrc=size=180x320:rate=15:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"], join(work, "합성 세로 영상.mp4")),
   loop: ff(["-f", "lavfi", "-i", "testsrc=size=320x180:rate=15:duration=2", "-f", "lavfi", "-i", "sine=frequency=660:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-movflags", "+faststart"], join(work, "합성 물결 루프.mp4")),
   logo: ff(["-f", "lavfi", "-i", "testsrc=size=640x360:duration=1", "-frames:v", "1"], join(work, "합성 로고.png")),
 };
@@ -215,21 +216,49 @@ try {
     check("보기: 셋 다 · 고르기·새로 올리기 없음 · 종류 칩(전체·영상·음원·이미지)", browse.rows.length >= 3 && browse.rows.every((r) => !r.pick) && browse.upload && browse.chips.length === 4, JSON.stringify(browse.chips));
     check("줄 = 이름 · 종류·크기·올린 날·올린 사람 · 쓰는 곳 · “자동 삭제 없음”", song && /음원 · \d+KB · .*올림 · editor/.test(song.meta) && /합성 (지난주|이번 주) 예배\(12\/(15|22)\) 트랙/.test(song.uses) && browse.rows.every((r) => r.keep === "자동 삭제 없음"), JSON.stringify(song));
     check("▶ 미리 듣기는 음원·영상에만", browse.rows.filter((r) => r.play).length === 2 && !browse.rows.find((r) => r.name.includes("로고")).play);
-    // 미리 듣기: 한 번에 하나 · 캔버스는 음소거 그대로
+    // 미리 듣기·보기: 한 번에 하나 · 캔버스는 음소거 그대로 · 창 위쪽 칸(#media-player)에서 재생 — 줄 높이는 그대로
+    const rowH = () => P.ev(`[...document.querySelectorAll('#media-list .media-row')].map((r) => Math.round(r.getBoundingClientRect().height))`);
+    const h0 = await rowH();
     await pressInRow(P, "전주곡", ".media-play");
-    await waitFor(() => P.ev(`(() => { const a = ${rowSel("전주곡")}.querySelector('audio'); return a && !a.paused && a.currentTime > 0; })()`), 5000);
-    const p1 = await P.ev(`({ a: !${rowSel("전주곡")}.querySelector('audio')?.paused })`);
+    await waitFor(() => P.ev(`(() => { const a = document.querySelector('#media-player audio'); return a && !a.paused && a.currentTime > 0; })()`), 5000);
+    const p1 = await P.ev(`({ a: !document.querySelector('#media-player audio')?.paused, name: document.getElementById('mp-name').textContent, stage: document.getElementById('mp-stage').hidden, bar: !!document.querySelector('#mp-bar .playbar .pb-track'), on: ${rowSel("전주곡")}.querySelector('.media-play').classList.contains('on') })`);
+    const h1 = await rowH();
     await pressInRow(P, "물결", ".media-play");
-    await waitFor(() => P.ev(`(() => { const v = ${rowSel("물결")}.querySelector('video'); return v && !v.paused; })()`), 5000);
-    const p2 = await P.ev(`({ a: !${rowSel("전주곡")}.querySelector('audio')?.paused, v: !${rowSel("물결")}.querySelector('video')?.paused, canvasMuted: [...document.querySelectorAll('#preview video')].every((x) => x.muted) })`);
-    check("▶ = 누를 때만 · 다른 줄을 누르면 앞의 것은 멈춘다(한 번에 하나) · 캔버스 영상은 음소거", p1.a && !p2.a && p2.v && p2.canvasMuted, JSON.stringify({ p1, p2 }));
-    if (d.tag === "desktop-1440") await P.shot(`${d.tag}-media-preview.png`);
+    await waitFor(() => P.ev(`(() => { const v = document.querySelector('#media-player video'); return v && !v.paused && v.videoWidth > 0; })()`), 5000);
+    const p2 = await P.ev(`({ audios: document.querySelectorAll('#media-modal audio').length, v: !document.querySelector('#media-player video')?.paused, name: document.getElementById('mp-name').textContent, songOn: ${rowSel("전주곡")}.querySelector('.media-play').classList.contains('on'), canvasMuted: [...document.querySelectorAll('#preview video')].every((x) => x.muted), fs: document.querySelector('#media-player video').disablePictureInPicture && !document.querySelector('#media-player video').controls })`);
+    check("▶ = 누를 때만 · 창 위 미리 보기 칸(이름 · 플레이바) · 다른 줄을 누르면 앞의 것은 멈춘다(한 번에 하나) · 캔버스 영상은 음소거 · 기본 조작·PIP 없음",
+      p1.a && /전주곡/.test(p1.name) && p1.stage && p1.bar && p1.on && p2.audios === 0 && p2.v && /물결/.test(p2.name) && !p2.songOn && p2.canvasMuted && p2.fs, JSON.stringify({ p1, p2 }));
+    check("재생해도 줄 높이가 그대로", JSON.stringify(h0) === JSON.stringify(h1) && JSON.stringify(h0) === JSON.stringify(await rowH()), JSON.stringify({ h0, h1 }));
+    // ▶ 단추 아이콘 노드가 재생 중 바뀌지 않는다(예전: timeupdate마다 svg를 갈아 끼워 깜빡였다)
+    await P.ev(`(() => { const b = ${rowSel("물결")}.querySelector('.media-play'); window.__ic = b.querySelector('svg'); window.__icUse = b.querySelector('use'); window.__icMut = 0; window.__lbMut = 0;
+      new MutationObserver((ms) => { for (const m of ms) { if (m.type === 'childList') window.__icMut++; else if (m.attributeName === 'aria-label') window.__lbMut++; } }).observe(b, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label'] });
+      const pb = document.querySelector('#mp-bar .pb-play'); window.__pbMut = 0; new MutationObserver((ms) => { window.__pbMut += ms.length; }).observe(pb, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['aria-label'] }); })()`);
+    const t0 = await P.ev(`document.querySelector('#media-player video').currentTime`);
+    await sleep(3000);   // 2초 영상이라 한 번 끝나고 — 끝(ended)에서 한 번 바뀌는 것만 허용
+    const ic = await P.ev(`(() => { const b = ${rowSel("물결")}.querySelector('.media-play'); return { same: b.querySelector('svg') === window.__ic && b.querySelector('use') === window.__icUse, mut: window.__icMut, lb: window.__lbMut, pb: window.__pbMut, href: b.querySelector('use').getAttribute('href') }; })()`);
+    check("재생 중 ▶ 단추의 아이콘 노드는 그대로(갈아 끼우지 않음) · 상태가 바뀔 때만 이름이 바뀐다 · 플레이바 ▶도 틱마다 다시 쓰지 않는다", ic.same && ic.mut === 0 && ic.lb <= 1 && ic.pb <= 3 && t0 >= 0, JSON.stringify(ic));
+    // 영상 크기 — 창 너비의 대부분(휴대폰은 화면 너비) · 비율 그대로 · 화면 높이를 넘지 않는다
+    await pressInRow(P, "물결", ".media-play");   // 끝났으면 다시 재생
+    await sleep(300);
+    const vs = await P.ev(`(() => { const v = document.querySelector('#media-player video'); const b = v.getBoundingClientRect(); const m = document.querySelector('#media-modal .modal').getBoundingClientRect();
+      const r = v.videoWidth / v.videoHeight; const cw = Math.min(b.width, b.height * r), ch = Math.min(b.height, b.width / r);
+      return { cw: Math.round(cw), ch: Math.round(ch), bw: Math.round(b.width), bh: Math.round(b.height), mw: Math.round(m.width), vw: innerWidth, vh: innerHeight, bottom: Math.round(b.bottom), ratio: +(cw / ch).toFixed(3), want: +r.toFixed(3) }; })()`);
+    const wide = d.phone ? vs.cw >= vs.vw * 0.9 : vs.cw >= vs.mw * 0.6;
+    check(`영상 미리 보기가 크다(${d.phone ? "화면 너비" : "창 너비의 60%↑"}) · 비율 그대로 · 화면 높이 안`, wide && Math.abs(vs.ratio - vs.want) < 0.02 && vs.bottom <= vs.vh && vs.bh <= vs.vh * 0.5 + 1, JSON.stringify(vs));
+    await P.shot(`${d.tag}-media-preview.png`);
+    // 닫기 = 목록으로 — 칸이 닫히고 줄엔 남은 글자 없음
+    await P.press("#mp-close");
+    await sleep(200);
+    const shut = await P.ev(`({ hidden: document.getElementById('media-player').hidden, media: document.querySelectorAll('#media-modal audio, #media-modal video').length, leftover: [...document.querySelectorAll('#media-list .media-row')].some((r) => /\\d:\\d\\d \\//.test(r.textContent)), on: document.querySelectorAll('#media-list .media-play.on').length })`);
+    check("✕ 닫기 = 칸 닫힘 · 미리 보기 요소 없음 · 줄에 “0:00 / –” 같은 남은 글자 없음 · ▶ 원래대로", shut.hidden && shut.media === 0 && !shut.leftover && shut.on === 0, JSON.stringify(shut));
+    await pressInRow(P, "전주곡", ".media-play");
+    await waitFor(() => P.ev(`!!document.querySelector('#media-player audio') && !document.querySelector('#media-player audio').paused`), 5000);
     // 찾기
     await P.ev(`(() => { const q = document.getElementById('media-query'); q.value = '지난주 전주'; q.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await waitFor(() => P.ev(`document.querySelectorAll('#media-list .media-row').length === 1`), 4000);
-    check("찾기 = 트랙 이름(“지난주 전주”) → 음원 하나 · 찾기는 미리 듣기를 멈춘다", await P.ev(`document.querySelectorAll('#media-list .media-row').length === 1 && !!${rowSel("전주곡")} && ![...document.querySelectorAll('#media-list audio, #media-list video')].some((m) => !m.paused)`));
+    check("찾기 = 트랙 이름(“지난주 전주”) → 음원 하나 · 찾기는 미리 듣기를 멈춘다(칸도 닫힘)", await P.ev(`document.querySelectorAll('#media-list .media-row').length === 1 && !!${rowSel("전주곡")} && ![...document.querySelectorAll('#media-modal audio, #media-modal video')].some((m) => !m.paused) && document.getElementById('media-player').hidden`));
     await P.press("#media-close");
-    check("닫으면 소리가 멈춘다 · 창 안 미리 듣기 요소가 남지 않는다", await P.ev(`document.getElementById('media-modal').hidden && ![...document.querySelectorAll('audio, video')].some((m) => !m.paused && !m.muted) && !document.querySelector('#media-list audio, #media-list video')`));
+    check("닫으면 소리가 멈춘다 · 창 안 미리 듣기 요소가 남지 않는다", await P.ev(`document.getElementById('media-modal').hidden && ![...document.querySelectorAll('audio, video')].some((m) => !m.paused && !m.muted) && !document.querySelector('#media-modal audio, #media-modal video') && document.getElementById('media-player').hidden`));
 
     // ── 사운드 탭: 올린 음원에서 고르기 → 트랙 ──
     if (d.phone) await P.press('#mobile-tabs button[data-pane="props"]');
@@ -246,6 +275,13 @@ try {
       const small = await P.ev(`[...document.querySelectorAll('#media-modal button, #media-modal .media-upload, #media-query')].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return { c: (e.id || e.className) + "", h: Math.round(r.height), w: Math.round(r.width) }; }).filter((x) => x.h < 44 || x.w < 44)`);
       check("손가락 기기: 창의 단추·찾기 칸 44px", small.length === 0, JSON.stringify(small));
     }
+    // 고르기 창에서 듣는 동안에도 [고르기]가 보인다(칸 안) — 그리고 닫기
+    await pressInRow(P, "전주곡", ".media-play");
+    await waitFor(() => P.ev(`!document.getElementById('media-player').hidden`), 4000);
+    const pr = await P.ev(`(() => { const b = document.getElementById('mp-pick'); const r = b.getBoundingClientRect(); return { shown: !b.hidden && r.width > 0, inView: r.top >= 0 && r.bottom <= innerHeight, h: Math.round(r.height), close: !document.getElementById('mp-close').hidden }; })()`);
+    check("고르기 창: 듣는 중에도 칸 안 [고르기]가 화면 안 · [닫기] 있음", pr.shown && pr.inView && pr.close && (!d.touch || pr.h >= 44), JSON.stringify(pr));
+    if (d.touch) await P.shot(`${d.tag}-media-pick-playing.png`);
+    await P.press("#mp-close");
     const fit = await P.ev(`(() => { const m = document.querySelector('#media-modal .modal').getBoundingClientRect(); return { inside: m.left >= -0.5 && m.right <= innerWidth + 0.5 && m.top >= -0.5 && m.bottom <= innerHeight + 0.5, docW: document.documentElement.scrollWidth, vw: innerWidth, rowOver: [...document.querySelectorAll('#media-list .media-row')].some((r) => r.scrollWidth > r.clientWidth + 1) }; })()`);
     check("창이 화면 안 · 페이지·줄이 옆으로 넘치지 않는다", fit.inside && fit.docW <= fit.vw && !fit.rowOver, JSON.stringify(fit));
     await pressInRow(P, "전주곡", ".media-pick");
@@ -457,6 +493,29 @@ try {
   check("쓰는 곳 색인 = 두 예배(지난주 배경 · 이번 주 영상·배경)", uses.service_count === 2, JSON.stringify(uses.services.map((s) => [s.title, s.roles])));
 
   // 찾기 — 한 예배 제목에 파일 키가 100개 넘게 걸려도 500이 아니다(DO SQLite 바인딩 100개 한도 · 리뷰 A-1). workerd에서만 드러난다.
+  // 세로 영상 — 비율 그대로(양옆 검정) · 화면 높이 안 · 세 기기
+  {
+    await upload("합성 세로 영상.mp4", readFileSync(F.tall), { duration: 2, width: 180, height: 320, codec: "avc1" });
+    for (const d of DEVICES) {
+      const P = await openPage(d, EDITOR);
+      await waitFor(() => P.ev(`document.body.classList.contains('cloud') && !document.getElementById('media-open').hidden`), 15000);
+      await sleep(400);
+      await P.press("#menu-service-btn");
+      await P.press("#media-open");
+      await waitFor(() => P.ev(`!!${rowSel("세로 영상")}`), 6000);
+      await pressInRow(P, "세로 영상", ".media-play");
+      await waitFor(() => P.ev(`(() => { const v = document.querySelector('#media-player video'); return v && v.videoWidth > 0; })()`), 5000);
+      await sleep(300);
+      const vs = await P.ev(`(() => { const v = document.querySelector('#media-player video'); const b = v.getBoundingClientRect();
+        const r = v.videoWidth / v.videoHeight; const cw = Math.min(b.width, b.height * r), ch = Math.min(b.height, b.width / r);
+        return { cw: Math.round(cw), ch: Math.round(ch), bw: Math.round(b.width), bh: Math.round(b.height), vh: innerHeight, bottom: Math.round(b.bottom), ratio: +(cw / ch).toFixed(3), want: +r.toFixed(3) }; })()`);
+      check(`${d.tag}: 세로 영상 = 비율 그대로 · 높이를 채우고(화면 높이의 절반 이하) · 화면 안`, Math.abs(vs.ratio - vs.want) < 0.02 && vs.ch >= vs.bh - 1 && vs.bh <= vs.vh * 0.5 + 1 && vs.bh >= vs.vh * 0.3 && vs.bottom <= vs.vh, JSON.stringify(vs));
+      await P.shot(`${d.tag}-media-preview-portrait.png`);
+      check(`${d.tag}: 세로 영상 — 페이지 오류·기본 대화상자 없음`, !P.errors.length && !P.dialogs.length, JSON.stringify({ e: P.errors, d: P.dialogs }));
+      await P.close();
+    }
+  }
+
   {
     const many = [];
     for (let i = 0; i < 120; i++) many.push(await upload(`합성 장 그림 ${i}.webp`, crypto.getRandomValues(new Uint8Array(64 + i))));

@@ -67,8 +67,11 @@ export function createPlayBar({ media, range, onChange, onPlay, label = "재생 
   function draw() {
     const d = dur();
     root.classList.toggle("pb-loading", !d);
-    play.textContent = media.paused ? "▶" : "⏸";
-    play.setAttribute("aria-label", media.paused ? "미리 재생" : "멈춤");
+    if (play._paused !== media.paused) {   // 상태가 바뀔 때만(timeupdate마다 글자·이름을 다시 쓰지 않는다 — 화면 읽기·깜빡임)
+      play._paused = media.paused;
+      play.textContent = media.paused ? "▶" : "⏸";
+      play.setAttribute("aria-label", media.paused ? "미리 재생" : "멈춤");
+    }
     time.textContent = d ? `${fmtTime(cur())} / ${fmtTime(d)}` : "불러오는 중…";
     const e = endOr();
     sel.style.left = pct(start) + "%";

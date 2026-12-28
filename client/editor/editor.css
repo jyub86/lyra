@@ -1403,6 +1403,17 @@ body.touch .tile .cap .del { margin-left: 10px; border: 1px solid rgba(247,118,1
 .media-keep.soon, .media-keep-inline.soon { color: var(--danger); border-color: rgba(247,118,142,.55); }
 .media-keep-inline { margin-top: 4px; }
 .media-keep-inline[hidden] { display: none; }
+/* 미리 보기 칸 — 창 위쪽(목록 스크롤 밖). 영상은 창 너비 · 비율 그대로(세로 영상은 양옆 검정) · 화면 높이의 절반까지. 음원은 한 줄. */
+.media-player { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px; background: var(--panel2); border: 1px solid var(--accent); border-radius: 10px; }
+.media-player[hidden] { display: none; }
+.mp-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mp-name { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-close { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mp-pick { padding: 6px 14px; white-space: nowrap; }
+.mp-stage { display: flex; justify-content: center; background: #000; border-radius: 6px; overflow: hidden; }
+.mp-stage[hidden] { display: none; }
+.mp-video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; max-height: 50vh; max-height: 50dvh; object-fit: contain; background: #000; cursor: pointer; }
+.mp-bar .playbar { margin: 0; }
 .media-play { min-width: 36px; display: inline-flex; align-items: center; justify-content: center; }
 .media-play.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .media-pick { padding: 6px 14px; }
@@ -1418,9 +1429,11 @@ body.touch .tile .cap .del { margin-left: 10px; border: 1px solid rgba(247,118,1
   .media-acts { grid-column: 1 / -1; justify-content: flex-end; }
   .media-acts .media-keep { margin-right: auto; }
   .media-upload span { white-space: nowrap; }
+  .media-player { padding: 8px; margin: 0 -6px; }
+  .mp-video { max-height: 42vh; max-height: 42dvh; }
 }
 @media only screen and (pointer: coarse) {
-  .media-play, .media-pick, .media-upload, .media-pick-btn, #media-close { min-height: 44px; min-width: 44px; }
+  .media-play, .media-pick, .media-upload, .media-pick-btn, #media-close, .mp-close, .mp-pick { min-height: 44px; min-width: 44px; }
   #media-query { min-height: 44px; font-size: 16px; }
   #media-kinds .clib-chip { min-height: 44px; }
 }

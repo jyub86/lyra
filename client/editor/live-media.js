@@ -204,8 +204,11 @@ export function createLiveMedia({ root, send, canDrive = () => true, onLayout = 
       const v = view(it, s.at);
       const t = r.drag ?? v.t;
       const known = !!it.d;
-      r.play.textContent = v.paused ? "▶" : "⏸";
-      r.play.setAttribute("aria-label", v.paused ? "발표 화면에서 재생" : "발표 화면에서 멈춤");
+      if (r.play._paused !== v.paused) {   // 상태가 바뀔 때만(200ms 틱마다 다시 쓰지 않는다)
+        r.play._paused = v.paused;
+        r.play.textContent = v.paused ? "▶" : "⏸";
+        r.play.setAttribute("aria-label", v.paused ? "발표 화면에서 재생" : "발표 화면에서 멈춤");
+      }
       r.play.title = drive ? (v.paused ? "발표 화면에서 재생" : "발표 화면에서 멈춤") : "검토자는 볼 수만 있습니다";
       r.play.disabled = !drive;
       r.time.textContent = known ? `${fmtTime(t)} / ${fmtTime(it.d)}` : "불러오는 중…";

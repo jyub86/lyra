@@ -4,8 +4,13 @@
 //   fillKeep(root)                  이미 쓰는 자리(사운드 탭 트랙 · 영상 속성)의 [data-keep-url] 칸에 "보관: …"를 채운다
 // 서버 도구 = list_media · use_media(cloud/src/media-library.tools.js — min_role editor · 원격 MCP 없음).
 // 보관 글자는 core/lib/media-retention.js 한 곳의 규칙(서버가 계산해 보낸 retention을 그대로 글로 바꾼다).
-// 미리 듣기: ▶을 누를 때만 · 한 번에 하나(편집기 claim = pbStartPreview — 다른 미리 듣기를 멈춘다) · 창을 닫으면 멈추고 놓는다.
+// 미리 보기·듣기: ▶을 누를 때만 · 한 번에 하나(편집기 claim = pbStartPreview — 다른 미리 듣기를 멈춘다) · 창을 닫거나 찾기·종류를 바꾸면 멈추고 놓는다.
+//   누르면 창 위쪽(목록 스크롤 밖)에 미리 보기 칸(#media-player)이 열린다 — 영상은 크게(창 너비 · 비율 그대로 · 화면 높이의 절반까지),
+//   음원은 한 줄. 아래에 플레이바(▶/⏸ · 시간 · 위치 막대 — playbar.js 구간 없는 모양) · [고르기](고르기 창) · [✕ 닫기](목록으로).
+//   줄(.media-row)은 재생해도 높이가 바뀌지 않는다. 줄의 ▶ 단추는 재생 상태가 **바뀔 때만** 아이콘을 바꾼다(예전: timeupdate마다 svg를 갈아 끼워 깜빡였다).
+//   전체 화면(브라우저 기본)·PIP 없음 · 발표 출력엔 아무것도 없다.
 import { retentionText, retentionTitle } from "/shared/media-retention.js";
+import { createPlayBar } from "./playbar.js";
 
 const KIND_KO = { video: "영상", audio: "음원", image: "이미지" };
 const ACCEPT = { video: "video/*", audio: "audio/*", image: "image/*" };
@@ -57,6 +62,7 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
     if (wired) return;
     wired = true;
     $("media-close").onclick = close;
+    $("mp-close").onclick = () => { const b = st.playing?.btn; stopPreview(); b?.focus?.(); };
     $("media-modal").addEventListener("pointerdown", (e) => { if (e.target === $("media-modal")) close(); });
     $("media-query").addEventListener("input", () => {
       clearTimeout(qTimer);
@@ -72,8 +78,24 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
   }
 
   function stopPreview() {
-    for (const m of document.querySelectorAll("#media-list audio, #media-list video")) { try { m.pause(); m.removeAttribute("src"); m.load(); } catch {} }
+    const p = st.playing;
     st.playing = null;
+    if (p) {
+      try { p.m._pbDetach?.(); p.m.pause(); p.m.removeAttribute("src"); p.m.load(); } catch {}
+      setRowBtn(p.btn, p.it, false);
+    }
+    const box = $("media-player");
+    if (box) { box.hidden = true; $("mp-stage").replaceChildren(); $("mp-bar").replaceChildren(); $("mp-pick").onclick = null; }
+  }
+
+  // 줄의 ▶ 단추 — 상태가 바뀔 때만 손댄다(아이콘은 바깥 svg <use>라 갈아 끼우면 한 프레임 비어 보인다)
+  function setRowBtn(btn, it, on) {
+    if (!btn || btn._on === on) return;
+    btn._on = on;
+    btn.classList.toggle("on", on);
+    btn.querySelector("use")?.setAttribute("href", `/shared/icons.svg#${on ? "i-square" : "i-play"}`);
+    btn.setAttribute("aria-label", `${it.label} ${on ? "멈추기" : it.kind === "video" ? "미리 보기" : "미리 듣기"}`);
+    btn.setAttribute("aria-pressed", String(on));
   }
 
   function open({ kinds = null, title = null, onPick = null, browse = false } = {}) {
@@ -91,7 +113,7 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
     upl.hidden = st.browse;
     $("media-file").accept = st.allowed.map((k) => ACCEPT[k]).join(",");
     $("media-note").textContent = st.browse
-      ? "이미 올린 파일입니다. 트랙·영상·배경·이미지를 넣을 때 ‘올린 파일에서 고르기’로 다시 쓰면 새로 올리지 않습니다. ▶을 누르면 이 화면에서만 미리 듣습니다."
+      ? "이미 올린 파일입니다. 트랙·영상·배경·이미지를 넣을 때 ‘올린 파일에서 고르기’로 다시 쓰면 새로 올리지 않습니다. ▶을 누르면 이 화면에서만 미리 보고 듣습니다(영상은 크게)."
       : "고르면 같은 파일을 그대로 씁니다(새로 올리지 않습니다). 같은 파일을 새로 올려도 한 벌만 저장됩니다.";
     $("media-status").textContent = "";
     $("media-modal").hidden = false;
@@ -216,8 +238,9 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
     if (it.kind === "audio" || it.kind === "video") {
       const play = el("button", "mini media-play");
       play.type = "button";
-      play.setAttribute("aria-label", `${it.label} 미리 듣기`);
-      play.title = "미리 듣기(이 화면에서만)";
+      play.setAttribute("aria-label", `${it.label} ${it.kind === "video" ? "미리 보기" : "미리 듣기"}`);
+      play.setAttribute("aria-pressed", "false");
+      play.title = it.kind === "video" ? "미리 보기(이 화면에서만 · 크게)" : "미리 듣기(이 화면에서만)";
       play.append(icon("i-play"));
       play.onclick = () => togglePlay(it, r, play);
       acts.appendChild(play);
@@ -234,28 +257,43 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
   }
 
   function togglePlay(it, rowEl, btn) {
-    let m = rowEl.querySelector("audio, video");
-    if (m && !m.paused) { m.pause(); return; }
-    if (st.playing && st.playing !== m) stopPreview();
-    if (!m) {
-      m = it.kind === "audio" ? el("audio") : el("video");
-      m.preload = "auto"; m.playsInline = true; m.src = it.url;
-      if (it.kind === "video") { m.className = "media-pv"; rowEl.querySelector(".media-thumb").replaceChildren(m); }
-      else { m.hidden = true; rowEl.appendChild(m); }
-      const bar = el("div", "media-time");
-      rowEl.querySelector(".media-main").appendChild(bar);
-      const sync = () => {
-        const on = !m.paused;
-        btn.classList.toggle("on", on);
-        btn.replaceChildren(icon(on ? "i-square" : "i-play"));
-        btn.setAttribute("aria-label", `${it.label} ${on ? "멈추기" : "미리 듣기"}`);
-        bar.textContent = `${fmtDur(m.currentTime) || "0:00"} / ${fmtDur(m.duration) || fmtDur(it.duration) || "–"}`;
-      };
-      for (const ev of ["play", "pause", "timeupdate", "loadedmetadata", "ended"]) m.addEventListener(ev, sync);
-      m.addEventListener("error", () => { bar.textContent = "이 파일을 재생하지 못했습니다"; });
+    const p = st.playing;
+    if (p && p.it.key === it.key) {   // 같은 줄 — 멈춤 ↔ 다시 재생(칸은 열어 둔다 · 닫기는 ✕)
+      if (p.m.paused) { claim(p.m); p.m.play().catch(() => {}); } else p.m.pause();
+      return;
     }
+    stopPreview();
+    const m = it.kind === "audio" ? el("audio") : el("video");
+    m.preload = "auto"; m.playsInline = true;
+    if (it.kind === "video") {
+      m.className = "mp-video";
+      m.disablePictureInPicture = true;
+      m.setAttribute("controlslist", "nofullscreen nodownload noremoteplayback");
+      if (it.poster_url) m.poster = it.poster_url;
+      if (it.width > 0 && it.height > 0) m.style.aspectRatio = `${it.width} / ${it.height}`;
+      m.addEventListener("loadedmetadata", () => { if (m.videoWidth && m.videoHeight) m.style.aspectRatio = `${m.videoWidth} / ${m.videoHeight}`; });
+      m.addEventListener("click", () => { if (m.paused) { claim(m); m.play().catch(() => {}); } else m.pause(); });
+      m.addEventListener("dblclick", (e) => e.preventDefault());
+    }
+    m.src = it.url;
+    const box = $("media-player");
+    box.classList.toggle("audio", it.kind !== "video");
+    $("mp-name").textContent = it.label;
+    $("mp-name").title = it.label;
+    $("mp-stage").replaceChildren(...(it.kind === "video" ? [m] : []));
+    $("mp-stage").hidden = it.kind !== "video";
+    if (it.kind !== "video") { m.hidden = true; $("mp-stage").appendChild(m); }
+    $("mp-bar").replaceChildren(createPlayBar({ media: m, ranged: false, label: `${it.label} ${it.kind === "video" ? "미리 보기" : "미리 듣기"}`, onPlay: (x) => claim(x) }));
+    const pick = $("mp-pick");
+    pick.hidden = st.browse;
+    pick.setAttribute("aria-label", `${it.label} 고르기`);
+    pick.onclick = () => pickItem(it, pick);
+    box.hidden = false;
+    st.playing = { it, m, btn };
+    const sync = () => { if (st.playing?.m === m) setRowBtn(btn, it, !m.paused); };
+    for (const ev of ["play", "pause", "ended", "emptied"]) m.addEventListener(ev, sync);
+    m.addEventListener("error", () => { if (st.playing?.m === m) { const t = $("mp-bar").querySelector(".pb-time"); if (t) t.textContent = "이 파일을 재생하지 못했습니다"; } });
     claim(m);   // 다른 미리 듣기(사운드 탭·영상 속성·배경 미리 듣기)를 멈춘다 — 한 번에 하나
-    st.playing = m;
     m.play().catch(() => {});
   }
 

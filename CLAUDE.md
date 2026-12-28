@@ -36,9 +36,9 @@
 > - 도구 `list_media` · `use_media`(`cloud/src/media-library.tools.js` — `min_role: "editor"` + `remote: false`, changed·기록 없음). use_media = R2 HEAD로 있는지 보고(없으면 `status='deleted'` + NOT_FOUND → 편집기 알림창 + 목록 다시) `last_used_on` = 오늘(KST).
 > - **보관 규칙 = `core/lib/media-retention.js` 하나**(서버·편집기 공용, `client/shared/` 사본은 gen-assets 생성·커밋 안 함). 지금은 `RETENTION_DAYS = {}` → 모두 **"자동 삭제 없음"** — 클라우드엔 정리 작업이 아직 없다(README "아직 아닌 것").
 >   마지막 사용일 = 올린 날 · last_used_on · 쓰는 예배 날짜 중 최댓값 · `delete_on = 마지막 사용일 + N일` · `days_left ≤ 0`이면 지울 차례(경계 시험).
-> - 쓰는 곳 색인(DO, 비파괴): `media_usage` + `media_usage_state(dirty)` + 트리거 4개 + 부분 색인 — 목록을 열 때 바뀐 예배만(장 1,500개 예산) 다시 읽고 바뀐 줄만 쓴다. 처음 색인 때 예전 파일의 last_used_on을 예배 날짜로 채운다.
+> - 쓰는 곳 색인(DO, 비파괴): `media_usage` + `media_usage_state(dirty)` + 트리거 4개 + 부분 색인 — 목록을 열 때 바뀐 예배만(장 600개 예산 — 남으면 창이 이어 센다) 다시 읽고 바뀐 줄만 쓴다. 처음 색인 때 예전 파일의 last_used_on을 예배 날짜로 채운다.
 >   PPT 라이브러리 그림(`pin_reason='library'`)·지운 파일은 목록에 없다. 같은 sha256·크기는 확장자가 달라도 `create_upload`가 `already`.
-> - 시험: `tests/media-retention.test.js` 8 · `cloud/test/media-library.test.js` 12 · **`cloud/test/e2e-media.js` 57개**(데스크톱/아이패드 820/휴대폰 390 — 고르기 여섯 자리 · ▶ 한 번에 하나 · 다시 올리기 = 같은 주소 · 44px · 검토자/봇 403 · 보기 링크 · 기본 대화상자 없음).
+> - 시험: `tests/media-retention.test.js` 8 · `cloud/test/media-library.test.js` 12 · **`cloud/test/e2e-media.js` 58개**(데스크톱/아이패드 820/휴대폰 390 — 고르기 여섯 자리 · ▶ 한 번에 하나 · 다시 올리기 = 같은 주소 · 44px · 장 700개 예배 이어 세기 · 검토자/봇 403 · 보기 링크 · 기본 대화상자 없음).
 
 > ⚠️ **v4.49 (캔버스 미리보기가 발표 화면을 따라간다)** — 구현 기준(현행). 2026-12-21 오너 보고 "발표 화면에서는 재생 위치가 옮겨지는데 리스트 탭 프리뷰는 안 따라가서 헷갈린다"
 > - 편집기가 **지금 발표 중인 그 장**(같은 예배 · `presentingSlideId()`)을 보여 주면 가운데 캔버스 `#preview`(휴대폰·아이패드 편집 화면도 같은 요소)의 영상 요소(`v:<장 id>:<n>`)·

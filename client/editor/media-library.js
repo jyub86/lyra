@@ -148,11 +148,31 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
       $("media-count").textContent = `${total}개${size ? ` · ${fmtBytes(size)}` : ""}`;
       renderKinds();
       render(more ? r.items : null);
-      if (r.usage_pending > 0) $("media-status").textContent = "쓰는 곳을 아직 다 세지 못했습니다 — 다시 열면 이어서 셉니다.";
+      if (r.usage_pending > 0 && !more) catchUp(seq);
     } catch (e) {
       if (seq !== st.seq) return;
       list.replaceChildren(el("div", "clib-empty", "목록을 못 불러왔습니다: " + (e.message || e)));
     }
+  }
+
+  // 쓰는 곳 색인이 한 번에 다 안 끝났으면(서버가 장 600개씩) 조용히 이어 센다 — 작은 요청(limit 1)만.
+  // 다 세면 첫 쪽을 다시 그린다. 단 미리 듣기 중이거나 "더 보기"로 늘렸으면 그대로 두고 안내만.
+  async function catchUp(seq) {
+    const status = $("media-status");
+    status.textContent = "쓰는 곳을 세는 중…";
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      if (seq !== st.seq || !st.open) return;
+      let r;
+      try { r = await callTool("list_media", { limit: 1, kinds: st.allowed }); } catch { break; }
+      if (seq !== st.seq || !st.open) return;
+      if (!(r.usage_pending > 0)) {
+        status.textContent = "";
+        if (!st.playing && !st.more && st.offset <= 40) load();   // 한 쪽 = 40(서버 PAGE)
+        return;
+      }
+    }
+    if (seq === st.seq && st.open) status.textContent = "쓰는 곳을 아직 다 세지 못했습니다 — 다시 열면 이어서 셉니다.";
   }
 
   function render(appended = null) {

@@ -44,7 +44,7 @@ END;
 `;
 
 export const MEDIA_TOOL_NAMES = new Set(["list_media", "use_media"]);
-export const BUDGET = 1500;          // 한 번에 다시 훑을 장 수(스테이징 실측 — cloud/README.md "올린 파일")
+export const BUDGET = 600;           // 한 번에 다시 훑을 장 수 — 합성 3,600장 어림: 1,500장 = 17ms · 600장 ≈ 7ms(M1). 편집기가 남은 것을 이어 센다
 export const PAGE = 40;
 const KEY_RE = /\/uploads\/([0-9a-f]{64}\.[a-z0-9]{1,10})/g;
 const KINDS = new Set(["video", "audio", "image"]);

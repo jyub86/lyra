@@ -334,6 +334,21 @@ try {
     await P.close();
   }
 
+  // 큰 예배(장 700개 — 한 번에 세는 600장보다 많다): 창을 열면 스스로 이어 센 뒤 쓰는 곳에 그 예배가 나온다
+  {
+    const big = await api("import_service", { payload: { format: "worship-service/v2", title: "합성 큰 예배", date: "2030-12-29", worship_part: "1부",
+      slides: Array.from({ length: 700 }, (_, i) => ({ background: i === 699 ? { type: "image", url: URL_LOGO } : null, elements: [{ type: "text", text: `합성 ${i + 1}`, x: 0.1, y: 0.4, w: 0.8, h: 0.2 }] })) } });
+    const P = await openPage(DEVICES[0], EDITOR);
+    await waitFor(() => P.ev(`!document.getElementById('media-open').hidden && document.querySelectorAll('.slide-row').length >= 4`), 15000);
+    await sleep(500);
+    await P.press("#menu-service-btn");
+    await P.press("#media-open");
+    const counted = await waitFor(() => P.ev(`(() => { const r = ${rowSel("로고")}; return !!r && /합성 큰 예배/.test(r.querySelector('.media-uses').textContent) && document.getElementById('media-status').textContent === ''; })()`), 15000);
+    const st = await P.ev(`({ uses: ${rowSel("로고")}?.querySelector('.media-uses').textContent, status: document.getElementById('media-status').textContent })`);
+    check("장 700개 예배: 창이 스스로 이어 세고 다시 그린다(다시 열 필요 없음)", big.service_id && counted, JSON.stringify(st));
+    await P.close();
+  }
+
   // 지운 파일은 고를 수 없다(목록에서도 빠진다) — 저장소에서 없어진 것처럼(로컬 R2 객체를 직접 지우는 길이 없어 도구로 확인)
   const gone = await call(ED, "use_media", { url: "/uploads/" + "f".repeat(64) + ".mp3" });
   check("없는 파일 고르기 = 404(NOT_FOUND)", gone.status === 404, String(gone.status));

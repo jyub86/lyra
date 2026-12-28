@@ -609,14 +609,14 @@ bun run cloud/test/e2e-library-migrate.js   # 32개 — wrangler dev(포트 8792
 - **도구**(`src/media-library.tools.js`, 둘 다 `min_role: "editor"` + `remote: false` — 원격 MCP 목록 수 그대로, "changed" 없음, 기록 탭에 줄 없음):
   `list_media(kind|kinds, query, offset, limit | urls)` · `use_media(url)` = 고를 때 R2에 정말 있는지 HEAD로 보고(없으면 행을 `status='deleted'`로 · NOT_FOUND) `last_used_on`을 오늘로.
 - **쓰는 곳 색인**(`src/media-library.js`, 비파괴 추가): `media_usage(service_id, key, role, label)` + `media_usage_state(service_id, indexed_at, dirty)` + 트리거 4개(장 넣기·지우기·배경/요소 바꾸기 · 예배 트랙/테마 바꾸기 → 그 예배 `dirty=1`)
-  + 부분 색인 `idx_media_list`(라이브러리 그림 제외). 목록을 열 때 **바뀐 예배만** 다시 읽는다(한 번에 장 1,500개까지 — 남으면 `usage_pending`, 다음에 이어서). 바뀐 줄만 쓴다.
+  + 부분 색인 `idx_media_list`(라이브러리 그림 제외). 목록을 열 때 **바뀐 예배만** 다시 읽는다(한 번에 장 600개까지 — 남으면 `usage_pending`, 편집기 창이 작은 요청(limit 1)으로 이어 센 뒤 다시 그린다). 바뀐 줄만 쓴다.
   처음 색인할 때 찾은 파일의 `last_used_on` = 그 예배 날짜(오늘보다 늦으면 오늘)·이후에 새로 쓰거나 뺀 날 = 오늘 → **예전 파일의 마지막 사용일을 채워 둔다**(지금까지 아무도 쓰지 않던 열).
 - **보관 규칙은 하나**: `core/lib/media-retention.js`(`retentionOf` · `isDue` · `retentionText`) — 서버 목록과 편집기 화면이 같은 함수(`client/shared/media-retention.js`는 gen-assets가 만드는 사본). 지금 `RETENTION_DAYS = {}` = 모든 종류 "자동 삭제 없음".
   마지막 사용일 = 올린 날 · `last_used_on` · 그 파일을 쓰는 예배 날짜 중 가장 늦은 날(다가오는 예배가 있으면 그 날까지 늘어난다).
 - **같은 파일 다시 올리기**: `create_upload`가 같은 sha256 + 같은 크기면 확장자가 달라도(`.MP3`/`.mp3` 등) 저장된 것을 돌려준다(`already`) · 올릴 때도 `last_used_on` = 오늘.
 - **목록에서 빼는 것**: PPT 라이브러리 그림(`pin_reason='library'` — 약 9,700장) · 지워진 파일(`status<>'active'`) · 대표 프레임.
 - 되돌리기: 표·트리거는 남아도 예전 Worker가 무시한다(트리거는 `media_usage_state` 한 줄만 고친다 — 예전 Worker에선 그 표에 줄이 없어 아무 일도 없다).
-- 시험: `tests/media-retention.test.js` 8 · `test/media-library.test.js` 12(`_media-probe.js` 따로 띄운 프로세스) · **`test/e2e-media.js` 57개**(스스로 wrangler dev 8802 · CDP 9352 · 데스크톱/아이패드 820/휴대폰 390).
+- 시험: `tests/media-retention.test.js` 8 · `test/media-library.test.js` 12(`_media-probe.js` 따로 띄운 프로세스) · **`test/e2e-media.js` 58개**(스스로 wrangler dev 8802 · CDP 9352 · 데스크톱/아이패드 820/휴대폰 390).
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
 

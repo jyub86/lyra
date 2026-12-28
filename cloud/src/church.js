@@ -31,6 +31,7 @@ import { migrateEditLog, createEditLog } from "./edit-log.js";
 import { servicePayload } from "../../core/tools/service.tools.js";
 import { migrateLibrary, LIBRARY_TOOL_NAMES } from "./library.js";
 import { migrateMediaLibrary, MEDIA_TOOL_NAMES } from "./media-library.js";
+import { migrateCleanup, cleanupMode, cleanupMax, runCleanup, nextRunAt, dueNow, markRan } from "./media-cleanup.js";
 import { signDownload } from "./uploads.js";
 import { teamOrigin } from "./access.js";
 
@@ -104,9 +105,11 @@ export class Church extends DurableObject {
     migrateViewLinks(this.db);   // view_links (+ 예전 DO에 include_hidden — 예전 링크는 0 = 숨긴 장 빠짐)
     migrateLibrary(this.db);     // PPT 라이브러리(library_items + trigram 색인 — 못 만들면 instr 검색)
     migrateMediaLibrary(this.db);   // 올린 파일 보관함 — 쓰는 곳 색인(media_usage) + 바뀐 예배 표시 트리거(더하기만)
+    migrateCleanup(this.db);        // 자동 정리 기록(media_cleanup_log — 더하기만)
     await loadTools();
     // loadTools는 격리 공간당 한 번만 시드한다 — 이 객체의 DB에도 확실히(INSERT OR IGNORE라 이미 있으면 쓰지 않는다).
     seedBuiltins(this.db, get);
+    try { await this.scheduleCleanup(); } catch (e) { console.error("[media cleanup schedule]", e?.message || e); }
     // 공개 보기 링크 — 내용이 바뀌면(장 숨기기·지우기 포함) 캐시를 비워 다음 요청이 새로 읽는다.
     this.viewer = createViewer({ db: this.db, env: this.env });
     this.events.subscribe("changed", (info) => {
@@ -159,7 +162,7 @@ export class Church extends DurableObject {
       audit: this.editLog ?? null,   // 바꾼 기록(Registry execute가 쓰기 호출 바깥에서 한 번 부른다)
       // 클라우드 전용 도구(cloud.tools.js)가 쓰는 것 — 설치판 도구는 보지 않는다.
       cloud: {
-        uploads: this.uploads, bucket: this.env.MEDIA, kickMediaScan: () => this.kickMediaScan(), publicOrigin, identity,
+        uploads: this.uploads, bucket: this.env.MEDIA, cleanup: { mode: cleanupMode(this.env), max: cleanupMax(this.env), now: this.cleanupClock() }, kickMediaScan: () => this.kickMediaScan(), publicOrigin, identity,
         signDownload: secret ? (payload) => signDownload(secret, payload) : null,
         views: this.viewLinkOps(),
         access: this.accessSync,
@@ -185,13 +188,45 @@ export class Church extends DurableObject {
     } catch { return false; }
   }
   async kickMediaScan(delayMs = 1000) {
+    // 정리 작업 알람(새벽 3시)이 걸려 있어도 표 채우기는 곧 — 더 이른 쪽으로 당긴다(alarm()이 끝나면 정리 알람을 다시 건다)
     const at = await this.ctx.storage.getAlarm();
-    if (at == null) await this.ctx.storage.setAlarm(Date.now() + delayMs);
+    const want = Date.now() + delayMs;
+    if (at == null || at > want) await this.ctx.storage.setAlarm(want);
+  }
+  // 시험용 시계(localhost 개발 우회에서만): LYRA_MEDIA_CLEANUP_CLOCK_DAYS = 오늘에서 며칠 뒤로 친다. 운영에선 늘 진짜 시계.
+  cleanupClock() {
+    const days = Number(this.env.LYRA_MEDIA_CLEANUP_CLOCK_DAYS);
+    if (this.env.LYRA_DEV_AUTH_BYPASS !== "1" || !Number.isFinite(days) || !days) return () => new Date();
+    return () => new Date(Date.now() + days * 86400_000);
+  }
+  // 자동 정리(media-cleanup.js) — 스위치가 켜져 있으면 다음 새벽 3시(KST) 알람을 건다. 꺼져 있으면 아무것도 하지 않는다.
+  async scheduleCleanup() {
+    if (cleanupMode(this.env) === "off") return;
+    const at = await this.ctx.storage.getAlarm();
+    const next = nextRunAt(this.db);
+    if (at == null || at > next) await this.ctx.storage.setAlarm(next);
   }
   async alarm() {
-    const r = await scanMedia({ db: this.db, bucket: this.env.MEDIA });
-    if (r.listed || r.seen) console.log(`media scan: R2 ${r.seen}개 봄 · 행 ${r.listed}개 추가 · ${r.done ? "끝" : "계속"}`);
-    if (!r.done) await this.ctx.storage.setAlarm(Date.now() + 1000);
+    if (this.mediaScanNeeded()) {
+      const r = await scanMedia({ db: this.db, bucket: this.env.MEDIA });
+      if (r.listed || r.seen) console.log(`media scan: R2 ${r.seen}개 봄 · 행 ${r.listed}개 추가 · ${r.done ? "끝" : "계속"}`);
+      if (!r.done) { await this.ctx.storage.setAlarm(Date.now() + 1000); return; }
+    }
+    const mode = cleanupMode(this.env);
+    if (mode !== "off" && dueNow(this.db)) {
+      let r;
+      try {
+        r = await runCleanup({ db: this.db, bucket: this.env.MEDIA, mode, max: cleanupMax(this.env), now: this.cleanupClock(), live: this.ctx.getWebSockets("presenter").length > 0 });
+      } catch (e) {
+        console.error("[media cleanup]", e?.message || e);
+        r = { outcome: "error" };
+      }
+      // 이름·주소는 찍지 않는다(로그는 Cloudflare에 남는다) — 수만
+      console.log(`media cleanup(${mode}): ${r.outcome} · 차례 ${r.due ?? 0} · 지움 ${r.deleted ?? 0}`);
+      if (r.retryMs) { await this.ctx.storage.setAlarm(Date.now() + r.retryMs); return; }
+      markRan(this.db);
+    }
+    await this.scheduleCleanup();
   }
 
   // ── 공개 보기 링크(view-links.js) ─────────────────────────────────────────────────
@@ -235,6 +270,17 @@ export class Church extends DurableObject {
 
     if (p.startsWith("/_migrate/")) {
       if (request.headers.get("x-lyra-migrate") !== "1") return json({ error: "not found" }, 404);
+      // 자동 정리를 지금 한 번(이전 도구 토큰이 있을 때만 — 오너가 보고를 바로 보거나 시험할 때). 스위치보다 세게 못 돈다:
+      // 스위치가 delete일 때만 지우고, {report:true}면 언제나 기록만. 꺼져 있으면 report로도 안 돈다(off = 정리 작업 없음).
+      if (p === "/_migrate/media-cleanup" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const envMode = cleanupMode(this.env);
+        if (envMode === "off") return json({ outcome: "off", mode: "off" });
+        const mode = body.report ? "report" : envMode;
+        const r = await runCleanup({ db: this.db, bucket: this.env.MEDIA, mode, max: cleanupMax(this.env), now: this.cleanupClock(),
+          live: this.ctx.getWebSockets("presenter").length > 0 });
+        return json({ mode, ...r });
+      }
       return handleMigrate(request, url, this.db, { readonly: this.readonly });
     }
 

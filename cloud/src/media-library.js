@@ -43,7 +43,7 @@ CREATE TRIGGER IF NOT EXISTS media_usage_service_upd AFTER UPDATE OF tracks, the
 END;
 `;
 
-export const MEDIA_TOOL_NAMES = new Set(["list_media", "use_media"]);
+export const MEDIA_TOOL_NAMES = new Set(["list_media", "use_media", "media_cleanup_report"]);
 export const LIST_BUDGET = 100;      // 목록을 함께 주는 호출의 몫(목록·수 세기에도 CPU가 든다)
 export const BUDGET = 250;           // 한 번에 다시 훑을 장 수 — 스테이징 실측(운영 모양 29예배·3,770장): 600장 = DO CPU 8~15ms → 250장으로(요청당 10ms 아래). 편집기가 남은 것을 이어 센다
 export const PAGE = 40;
@@ -175,14 +175,28 @@ export function sharedRefs(db) {
   const bgs = parse(db.get("SELECT value FROM settings WHERE key = 'backgrounds'")?.value || "[]", []);
   for (const b of Array.isArray(bgs) ? bgs : []) for (const key of keysIn(JSON.stringify(b?.background ?? b))) add(key, "backgrounds", String(b?.name || "저장한 배경").slice(0, 80));
   for (const t of db.all("SELECT name, spec FROM templates WHERE instr(spec, '/uploads/') > 0")) for (const key of keysIn(t.spec)) add(key, "templates", String(t.name).slice(0, 80));
+  // 주보 Base: 설정(weekly_base_service_id)에 걸린 예배 + 제목에 "Base"가 든 예배(운영엔 "…_Base" · "… Base"가 있다 — 매주 복사해 쓰는 원본)
   const base = db.get("SELECT value FROM settings WHERE key = 'weekly_base_service_id'")?.value || null;
-  return { byKey: out, baseServiceId: base };
+  const baseIds = new Set(db.all("SELECT id FROM services WHERE instr(lower(title), 'base') > 0").map((r) => r.id));
+  if (base) baseIds.add(base);
+  return { byKey: out, baseServiceId: base, baseIds };
 }
 
 const KIND_KO = { video: "영상", audio: "음원", image: "이미지", other: "파일" };
 const who = (id) => (id ? String(id).replace(/\s*\(.*\)$/, "").split("@")[0] : null);
 
-function shape(r, uses, shared, today) {
+/** 지우지 않는 이유 — 저장한 배경 · 디자인 템플릿 · Base 예배(정리 작업과 화면이 같은 판단) */
+export function keepReason(sh, serviceIds, shared) {
+  if (sh?.backgrounds?.length) return "저장한 배경";
+  if (sh?.templates?.length) return "디자인 템플릿";
+  for (const id of serviceIds) if (shared.baseIds?.has(id)) return "Base 예배";
+  return null;
+}
+
+// 정리 작업 스위치가 꺼져 있으면 policy = {} → 화면도 "자동 삭제 없음"(media-cleanup.js retentionContext)
+const OFF = Object.freeze({ policy: Object.freeze({}), since: null });
+
+function shape(r, uses, shared, today, rc = OFF) {
   const services = uses.filter((u) => u.service_id);
   const byService = new Map();
   for (const u of services) {
@@ -203,9 +217,9 @@ function shape(r, uses, shared, today) {
     poster_url: r.poster_key ? posterUrl(r.poster_key.slice(8, 72)) : null,
     uses: {
       services: svc.slice(0, 5), service_count: svc.length, tracks: tracks.slice(0, 5),
-      backgrounds: sh.backgrounds, templates: sh.templates, base: !!(shared.baseServiceId && byService.has(shared.baseServiceId)),
+      backgrounds: sh.backgrounds, templates: sh.templates, base: [...byService.keys()].some((id) => shared.baseIds?.has(id)),
     },
-    retention: retentionOf(r, { today, serviceDates: svc.map((s) => s.date) }),
+    retention: retentionOf(r, { today, serviceDates: svc.map((s) => s.date), policy: rc.policy, since: rc.since, keep: keepReason(sh, byService.keys(), shared) }),
   };
 }
 
@@ -224,7 +238,7 @@ const COLS = "key, kind, name, bytes, duration, width, height, codec, poster_key
 /**
  * @param {{ kind?: string, kinds?: string[], query?: string, offset?: number, limit?: number, urls?: string[] }} args
  */
-export function listMedia(db, args = {}, { now = () => new Date() } = {}) {
+export function listMedia(db, args = {}, { now = () => new Date(), rc = OFF } = {}) {
   const today = kstDay(now());
   const shared = sharedRefs(db);
   // 이미 쓰는 자리의 "보관" 글자(사운드 탭 · 영상 속성) — 주소로 바로(지운 것·라이브러리 그림도 그대로 알려 준다)
@@ -236,7 +250,7 @@ export function listMedia(db, args = {}, { now = () => new Date() } = {}) {
       rows.push(...db.all(`SELECT ${COLS} FROM media WHERE key IN (${part.map(() => "?").join(",")})`, ...part));
     }
     const uses = usesFor(db, rows.map((r) => r.key));
-    return { items: rows.map((r) => shape(r, uses.get(r.key) || [], shared, today)), missing: keys.filter((k) => !rows.some((r) => r.key === k)) };
+    return { items: rows.map((r) => shape(r, uses.get(r.key) || [], shared, today, rc)), missing: keys.filter((k) => !rows.some((r) => r.key === k)) };
   }
   // kind 하나 또는 kinds 여럿(배경 = 영상·이미지)
   const kinds = [...new Set([...(Array.isArray(args.kinds) ? args.kinds : []), args.kind].filter((k) => KINDS.has(k)))];
@@ -268,13 +282,13 @@ export function listMedia(db, args = {}, { now = () => new Date() } = {}) {
   for (const r of db.all("SELECT kind, COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM media WHERE pin_reason IS NULL AND status = 'active' AND kind IN ('video','audio','image') GROUP BY kind")) {
     counts[r.kind] = r.n; sizes[r.kind] = r.b;
   }
-  return { items: rows.map((r) => shape(r, uses.get(r.key) || [], shared, today)), next_offset: more ? offset + limit : null, counts, sizes, today };
+  return { items: rows.map((r) => shape(r, uses.get(r.key) || [], shared, today, rc)), next_offset: more ? offset + limit : null, counts, sizes, today };
 }
 
 const bad = (code, message) => Object.assign(new Error(message), { code });
 
 /** 고르기 = 다시 쓰기. 정말 있는 파일만 내주고, 마지막으로 쓴 날을 오늘로(나중의 정리 작업이 막 고른 파일을 지우지 않게). */
-export async function useMedia(db, bucket, url, { now = () => new Date() } = {}) {
+export async function useMedia(db, bucket, url, { now = () => new Date(), rc = OFF } = {}) {
   const key = mediaKeyOf(url);
   if (!key) throw bad("INVALID_INPUT", "올린 파일 주소(/uploads/<sha256>.<ext>)가 아닙니다");
   const row = db.get(`SELECT ${COLS} FROM media WHERE key = ?`, key);
@@ -288,5 +302,5 @@ export async function useMedia(db, bucket, url, { now = () => new Date() } = {})
   bumpUsed(db, key, today);
   const fresh = db.get(`SELECT ${COLS} FROM media WHERE key = ?`, key);
   const uses = usesFor(db, [key]);
-  return shape(fresh, uses.get(key) || [], sharedRefs(db), today);
+  return shape(fresh, uses.get(key) || [], sharedRefs(db), today, rc);
 }

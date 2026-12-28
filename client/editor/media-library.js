@@ -9,7 +9,7 @@
 //   음원은 한 줄. 아래에 플레이바(▶/⏸ · 시간 · 위치 막대 — playbar.js 구간 없는 모양) · [고르기](고르기 창) · [✕ 닫기](목록으로).
 //   줄(.media-row)은 재생해도 높이가 바뀌지 않는다. 줄의 ▶ 단추는 재생 상태가 **바뀔 때만** 아이콘을 바꾼다(예전: timeupdate마다 svg를 갈아 끼워 깜빡였다).
 //   전체 화면(브라우저 기본)·PIP 없음 · 발표 출력엔 아무것도 없다.
-import { retentionText, retentionTitle } from "/shared/media-retention.js";
+import { retentionText, retentionTitle, DELETED_TEXT, DELETED_TITLE } from "/shared/media-retention.js";
 import { createPlayBar } from "./playbar.js";
 
 const KIND_KO = { video: "영상", audio: "음원", image: "이미지" };
@@ -172,6 +172,7 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
       $("media-count").textContent = `${total}개${size ? ` · ${fmtBytes(size)}` : ""}`;
       renderKinds();
       render(more ? r.items : null);
+      if (!more) ruleNote(r.cleanup);
       if (r.usage_pending > 0 && !more) catchUp(seq);
     } catch (e) {
       if (seq !== st.seq) return;
@@ -197,6 +198,17 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
       }
     }
     if (seq === st.seq && st.open) status.textContent = "쓰는 곳을 아직 다 세지 못했습니다 — 다시 열면 이어서 셉니다.";
+  }
+
+  // 자동 정리 스위치를 창 위에 한 줄(꺼짐 = 아무 말 없음 — 줄마다 "자동 삭제 없음")
+  function ruleNote(c) {
+    const n = $("media-rule");
+    if (!n) return;
+    const mode = c?.mode || "off";
+    n.hidden = mode === "off" || !st.allowed.some((k) => k === "video" || k === "audio");
+    n.textContent = mode === "delete"
+      ? "영상·음원은 마지막으로 쓴 뒤 4주가 지나면 저절로 지워집니다(이미지 · 저장한 배경 · 디자인 템플릿 · Base 예배가 쓰는 파일은 그대로). 다시 고르거나 예배에 넣으면 4주가 새로 시작됩니다."
+      : "자동 정리는 지금 기록만 합니다(아무것도 지우지 않습니다) — 켜면 영상·음원은 마지막으로 쓴 뒤 4주가 지나 지워집니다.";
   }
 
   function render(appended = null) {
@@ -355,11 +367,25 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
       const it = keepCache.get(c.dataset.keepUrl)?.item;
       if (!it) { c.hidden = true; continue; }
       c.hidden = false;
-      c.textContent = it.status === "deleted" ? "파일이 지워졌습니다" : `보관: ${retentionText(it.retention)}`;
-      c.title = it.status === "deleted" ? "저장소에서 지워진 파일입니다 — 다시 올려 주세요" : retentionTitle(it.retention);
+      c.textContent = it.status === "deleted" ? DELETED_TEXT : `보관: ${retentionText(it.retention)}`;
+      c.title = it.status === "deleted" ? DELETED_TITLE : retentionTitle(it.retention);
+      c.classList.toggle("gone", it.status === "deleted");
       c.classList.toggle("soon", !!it.retention?.auto_delete && it.retention.days_left <= 7);
     }
   }
 
-  return { open, close, isOpen: () => st.open, fillKeep, stopPreview };
+  /** 이 주소들 중 지워진 파일(정리 작업 · 저장소에 없음) — 슬라이드 속성의 알림용. 60초 캐시를 같이 쓴다. */
+  async function deletedAmong(urls) {
+    const list = [...new Set((urls || []).filter((u) => /^\/uploads\/[0-9a-f]{64}\./.test(u || "")))];
+    if (!list.length) return [];
+    const now = Date.now();
+    const need = list.filter((u) => !(keepCache.get(u)?.at > now - 60000));
+    if (need.length) {
+      const r = await callTool("list_media", { urls: need });
+      for (const it of r.items || []) keepCache.set(it.url, { item: it, at: now });
+    }
+    return list.map((u) => keepCache.get(u)?.item).filter((it) => it?.status === "deleted");
+  }
+
+  return { open, close, isOpen: () => st.open, fillKeep, stopPreview, deletedAmong };
 }

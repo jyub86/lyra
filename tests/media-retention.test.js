@@ -3,17 +3,40 @@ import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
 import { RETENTION_DAYS, retentionOf, isDue, lastUsedDay, kstDay, retentionText, retentionTitle } from "../core/lib/media-retention.js";
 
-const P = { video: 28, audio: 28 };   // 시험용 정책(정리 작업을 켤 때의 값) — 지금 쓰는 표는 비어 있다
+const P = { video: 28, audio: 28 };   // 오너 결정(2026-12-28)과 같은 값 — RETENTION_DAYS가 이것과 같은지도 본다
 
 describe("보관 규칙", () => {
-  test("지금은 어떤 종류도 저절로 지우지 않는다(클라우드에 정리 작업이 없다)", () => {
-    expect(Object.keys(RETENTION_DAYS)).toEqual([]);
+  test("오너 결정: 영상·음원 28일 · 이미지는 없음 — 스위치가 꺼지면(policy {}) 어떤 종류도 지우지 않는다", () => {
+    expect(RETENTION_DAYS).toEqual({ video: 28, audio: 28 });
     for (const kind of ["video", "audio", "image", "other"]) {
-      const r = retentionOf({ kind, uploaded_at: "2020-01-01T00:00:00Z" }, { today: "2026-12-28" });
+      const r = retentionOf({ kind, uploaded_at: "2020-01-01T00:00:00Z" }, { today: "2026-12-28", policy: {} });
       expect(r.auto_delete).toBe(false);
       expect(retentionText(r)).toBe("자동 삭제 없음");
-      expect(isDue({ kind, uploaded_at: "2020-01-01T00:00:00Z" }, { today: "2026-12-28" })).toBe(false);
+      expect(isDue({ kind, uploaded_at: "2020-01-01T00:00:00Z" }, { today: "2026-12-28", policy: {} })).toBe(false);
     }
+    expect(isDue({ kind: "video", uploaded_at: "2020-01-01" }, { today: "2026-12-28" })).toBe(true);   // 기본 = RETENTION_DAYS
+    expect(isDue({ kind: "image", uploaded_at: "2020-01-01" }, { today: "2026-12-28" })).toBe(false);
+  });
+
+  test("처음 켠 날(since) — 켜기 전 파일은 그날부터 28일(한꺼번에 만료되지 않는다)", () => {
+    const old = { kind: "audio", uploaded_at: "2026-01-01T00:00:00Z" };
+    expect(retentionOf(old, { today: "2026-12-28", since: "2026-12-28" })).toMatchObject({ delete_on: "2027-01-25", days_left: 28 });
+    expect(isDue(old, { today: "2027-01-24", since: "2026-12-28" })).toBe(false);
+    expect(isDue(old, { today: "2027-01-25", since: "2026-12-28" })).toBe(true);
+    // 켠 뒤에 쓴 날이 더 늦으면 그날부터
+    expect(retentionOf({ ...old, last_used_on: "2027-01-10" }, { today: "2027-01-24", since: "2026-12-28" }).delete_on).toBe("2027-02-07");
+  });
+
+  test("지우지 않는 이유(keep) — 저장한 배경 · 템플릿 · Base · 고정", () => {
+    const r = retentionOf({ kind: "video", uploaded_at: "2020-01-01" }, { today: "2026-12-28", keep: "저장한 배경" });
+    expect(r).toMatchObject({ auto_delete: false, keep: "저장한 배경" });
+    expect(retentionText(r)).toBe("자동 삭제 없음(저장한 배경)");
+    expect(retentionTitle(r)).toContain("저장한 배경에서 쓰는 파일이라");
+    const pin = retentionOf({ kind: "video", uploaded_at: "2020-01-01", pinned: 1 }, { today: "2026-12-28" });
+    expect(pin.keep).toBe("고정");
+    expect(retentionTitle(pin)).toContain("고정된 파일이라");
+    // 꺼져 있으면 keep 이유도 말하지 않는다(그냥 "자동 삭제 없음")
+    expect(retentionText(retentionOf({ kind: "video" }, { policy: {}, keep: "Base 예배" }))).toBe("자동 삭제 없음");
   });
 
   test("KST 날짜 — UTC 15:00 = 다음 날 0시", () => {

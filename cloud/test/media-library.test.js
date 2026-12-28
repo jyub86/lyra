@@ -125,8 +125,8 @@ describe("소스 가드", () => {
     expect(church).toMatch(/MEDIA_TOOL_NAMES\.has\(info\?\.tool\)/);
     expect(read("../src/cloud.tools.js")).toMatch(/import "\.\/media-library\.tools\.js"/);
     const tools = read("../src/media-library.tools.js");
-    expect((tools.match(/min_role: "editor"/g) || []).length).toBe(2);
-    expect((tools.match(/remote: false/g) || []).length).toBe(2);
+    expect((tools.match(/min_role: "editor"/g) || []).length).toBe(3);   // list_media · use_media · media_cleanup_report
+    expect((tools.match(/remote: false/g) || []).length).toBe(3);
   });
 });
 

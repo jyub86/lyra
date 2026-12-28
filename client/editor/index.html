@@ -243,6 +243,7 @@
                 <button id="insp-save" class="mini">배경 저장</button>
                 <button id="bg-pick-btn" class="mini" title="자주 쓰는 배경(루프 영상 등)을 골라 선택한 슬라이드 전체에 적용"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-clapperboard"/></svg>배경 고르기</button>
               </div>
+              <p id="insp-missing" class="media-gone" role="status" hidden></p>
               <p id="insp-msg" class="msg"></p>
               <div class="insp-style-copy">
                 <button id="style-copy-btn" class="mini" title="이 슬라이드의 글꼴·크기·색·정렬·위치를 선택한 다른 슬라이드의 같은 요소에 복사합니다 (내용은 그대로)">이 서식을 나머지에 적용</button>
@@ -400,6 +401,7 @@
         <input id="media-query" type="search" placeholder="파일 이름 · 예배 제목 · 트랙 이름으로 찾기" autocomplete="off" enterkeyhint="search" aria-label="올린 파일 찾기" />
         <div id="media-kinds" class="clib-cats" role="group" aria-label="종류"></div>
         <p id="media-note" class="muted ex-note media-note"></p>
+        <p id="media-rule" class="muted media-rule" hidden></p>
         <div id="media-status" class="clib-msg muted" aria-live="polite"></div>
         <div id="media-list" class="media-list" role="list" aria-label="올린 파일 목록"></div>
         <button id="media-more" class="mini clib-more" type="button" hidden>더 보기</button>

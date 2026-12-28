@@ -3224,6 +3224,26 @@ function renderInspector() {
   const row = hide?.closest(".insp-hide-row");
   if (row) row.hidden = !!state.editingTemplate;
   if (hide) { hide.checked = !!slide.hidden; hide.onchange = () => toggleHidden(slide.id); }
+  renderMissing(slide);
+}
+
+// 이 장이 쓰는 파일 중 지워진 것(영상·음원 자동 정리 — 4주) — 편집기에만 알린다. 발표 화면은 아무것도 그리지 않는다(없는 배경 = 이전 배경 그대로).
+const KIND_NAME = { video: "영상", audio: "음원", image: "이미지" };
+async function renderMissing(slide) {
+  const box = $("insp-missing");
+  if (!box) return;
+  if (!canMedia() || state.editingTemplate) { box.hidden = true; return; }
+  const urls = [slide.background?.url, ...(slide.elements || []).map((e) => e?.url)].filter(Boolean);
+  if (!urls.length) { box.hidden = true; return; }
+  let gone = [];
+  try { gone = await mlib.deletedAmong(urls); } catch { box.hidden = true; return; }
+  if (selectedSlide()?.id !== slide.id) return;   // 그사이 다른 장
+  if (!gone.length) { box.hidden = true; return; }
+  const kinds = {};
+  for (const g of gone) kinds[g.kind] = (kinds[g.kind] || 0) + 1;
+  const what = Object.entries(kinds).map(([k, n]) => `${KIND_NAME[k] || "파일"} ${n}개`).join(" · ");
+  box.textContent = `이 장의 ${what}: 4주 동안 쓰지 않아 지워졌습니다 — 다시 쓰려면 새로 올려 주세요(발표 화면엔 아무것도 나오지 않습니다).`;
+  box.hidden = false;
 }
 
 const BG_FIELDS = {
@@ -3273,6 +3293,13 @@ function renderBgFields(bg) {
       $("bg-url").value = got.url; msg("insp-msg", `“${got.label}” 다시 씀`); await saveInspector();
     });
     if (pick) wrap.appendChild(pick);
+    const url = bg?.url;
+    if (canMedia() && url && /^\/uploads\//.test(url)) {
+      const keep = elx("div", "media-keep-inline");
+      keep.dataset.keepUrl = url; keep.hidden = true;
+      wrap.appendChild(keep);
+      mlib.fillKeep(wrap);
+    }
   }
 }
 

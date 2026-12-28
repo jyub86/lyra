@@ -6,7 +6,7 @@ import { fakeDoStorage } from "./_fake-do.js";
 import { fakeR2 } from "./_fake-r2.js";
 import { createDoDb, DO_SQL } from "../src/do-runtime.js";
 import { UPLOAD_SQL } from "../src/uploads.js";
-import { migrateMediaLibrary, refreshUsage, listMedia } from "../src/media-library.js";
+import { migrateMediaLibrary, refreshUsage, listMedia, useMedia, deletedMediaIn } from "../src/media-library.js";
 import { migrateCleanup, cleanupMode, cleanupMax, retentionContext, planCleanup, recheckDue, runCleanup, cleanupReport, nextRunAt, dueNow, markRan } from "../src/media-cleanup.js";
 import { migrate } from "../../core/db/migrate.js";
 
@@ -35,7 +35,7 @@ async function world() {
   let sn = 0;
   const service = (title, date, { bg = null, els = [], tracks = null } = {}) => {
     const id = `S${++sn}`;
-    db.run("INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, tracks) VALUES (?,?,?,?,?,?,?,?)", id, title, date, "1부", "dark-blue", now, now, tracks ? JSON.stringify(tracks) : null);
+    db.run("INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at, tracks) VALUES (?,?,?,?,?,?,?,?)", id, title, date, "1부", "dark-blue", now, `${date}T03:00:00.000Z`, tracks ? JSON.stringify(tracks) : null);
     db.run("INSERT INTO slides (id, service_id, position, background, elements, transition) VALUES (?,?,?,?,?,?)", `${id}-1`, id, 0, bg ? JSON.stringify(bg) : null, JSON.stringify(els), "fade");
     return id;
   };
@@ -184,8 +184,11 @@ describe("자동 정리 — 안전장치", () => {
     const { db, bucket, service, files: f } = await standard();
     service("합성 새 예배", "2027-03-15", { els: [{ type: "video", url: f["옛 영상2"].url }] });   // 아직 색인 안 됨
     const before = bucket.objects.size;
-    const r = await runCleanup({ db, bucket, mode: "delete", refreshPasses: 0, now: () => NOW });
+    const p1 = await runCleanup({ db, bucket, mode: "delete", refreshPasses: 0, indexTries: 2, now: () => NOW });
+    expect(p1).toMatchObject({ outcome: "index-pending", retryMs: 60_000 });   // 1분 뒤 이어 센다(기록 없이)
+    const r = await runCleanup({ db, bucket, mode: "delete", refreshPasses: 0, indexTries: 2, now: () => NOW });
     expect(r.outcome).toBe("skipped-index");
+    expect(r.retryMs).toBeUndefined();   // 그날은 건너뛴다
     expect(bucket.objects.size).toBe(before);
     // 색인을 끝내면 새 예배가 쓰는 옛 영상2는 지울 차례가 아니다
     const r2 = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
@@ -233,10 +236,69 @@ describe("자동 정리 — 안전장치", () => {
   test("R2 지우기가 실패하면 멈춘다(행은 active 그대로)", async () => {
     const { db, bucket } = await standard();
     let n = 0;
-    const flaky = { ...bucket, head: bucket.head, delete: async (k) => { if (++n >= 2) throw new Error("합성 R2 오류"); return bucket.delete(k); } };
+    const flaky = { ...bucket, head: bucket.head, delete: async (k) => { if (k.startsWith("media/") && ++n >= 2) throw new Error("합성 R2 오류"); return bucket.delete(k); } };
     const r = await runCleanup({ db, bucket: flaky, mode: "delete", now: () => NOW });
     expect(r.outcome).toBe("error");
-    expect(db.get("SELECT COUNT(*) AS n FROM media WHERE status = 'deleted'").n).toBeLessThanOrEqual(1);
+    expect(db.get("SELECT COUNT(*) AS n FROM media WHERE status = 'deleted'").n).toBe(1);   // 첫 파일만 지워졌고, 못 지운 파일은 active로 되돌렸다
+    const failed = r.items.find((d) => d.action === "r2-failed");
+    expect(statusOf(db, failed.key)).toBe("active");
+  });
+
+  test("대표 프레임만 못 지우면 파일은 지운 것으로 두고 계속한다", async () => {
+    const { db, bucket } = await standard();
+    const flaky = { ...bucket, head: bucket.head, delete: async (k) => { if (k.startsWith("posters/")) throw new Error("합성 R2 오류"); return bucket.delete(k); } };
+    const r = await runCleanup({ db, bucket: flaky, mode: "delete", now: () => NOW });
+    expect(r.outcome).toBe("done");
+    expect(r.deleted).toBe(3);
+    expect(r.items.filter((d) => d.poster_left).length).toBe(1);
+  });
+
+  test("주보 자동화가 인자로 준 Base(설정·제목에 없음)도 지우지 않는다 — build_weekly_service 스냅샷으로 알아본다", async () => {
+    const { db, bucket, file, service } = await standard();
+    const v = await file("인자 Base 영상", 30, "mp4", "video");
+    const sid = service("합성 원본 덱", "2026-08-30", { bg: { type: "video", url: v.url } });
+    db.run("INSERT INTO service_snapshots (id, service_id, title, slides, reason, taken_at, taken_by, payload) VALUES (?,?,?,?,?,?,?,?)",
+      "snap1", sid, "합성 원본 덱", 1, "build_weekly_service 2026-12-27", "2026-12-26T00:00:00Z", "bot:weekly-bulletin", "{}");
+    refreshUsage(db, { now: () => NOW });
+    const r = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(r.items.some((d) => d.key === v.key)).toBe(false);
+    expect(statusOf(db, v.key)).toBe("active");
+    const row = listMedia(db, { kind: "video" }, { rc: retentionContext(db, "delete"), now: () => NOW }).items.find((m) => m.url === v.url);
+    expect(row.retention).toMatchObject({ auto_delete: false, keep: "Base 예배" });
+  });
+
+  test("R2를 기다리는 사이 고르면(use_media) NOT_FOUND — 상태를 먼저 바꾼다", async () => {
+    const { db, bucket, files: f } = await standard();
+    let release; const gate = new Promise((r) => { release = r; });
+    let picked = null;
+    const slow = { ...bucket, head: bucket.head, delete: async (k) => {
+      if (k === `media/${f["옛 음원"].key}`) {
+        picked = useMedia(db, bucket, f["옛 음원"].url, { now: () => NOW }).then(() => "ok", (e) => e.code);
+        await gate;
+      }
+      return bucket.delete(k);
+    } };
+    const run = runCleanup({ db, bucket: slow, mode: "delete", now: () => NOW });
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    const r = await run;
+    expect(await picked).toBe("NOT_FOUND");
+    expect(r.items.find((d) => d.key === f["옛 음원"].key)?.action).toBe("deleted");
+    expect(statusOf(db, f["옛 음원"].key)).toBe("deleted");
+  });
+
+  test("기록·스냅샷 속 주소는 쓰는 곳이 아니다 — 지운 뒤 되돌리면 deleted_media로 알린다", async () => {
+    const { db, bucket, files: f } = await standard();
+    // 스냅샷·장의 예전 판에만 남은 음원 = 지울 차례 그대로(90일로 늘지 않는다)
+    db.run("INSERT INTO service_snapshots (id, service_id, title, slides, reason, taken_at, taken_by, payload) VALUES (?,?,?,?,?,?,?,?)",
+      "snap2", "S1", "합성 지난 예배", 1, "auto-daily 2026-11-15", "2026-11-15T00:00:00Z", "editor@example.org", JSON.stringify({ tracks: [{ url: f["옛 음원"].url }] }));
+    const r = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(r.items.find((d) => d.key === f["옛 음원"].key)?.action).toBe("deleted");
+    const gone = deletedMediaIn(db, db.get("SELECT payload FROM service_snapshots WHERE id = 'snap2'").payload, [{ type: "image", url: f["옛 이미지"].url }]);
+    expect(gone).toEqual([{ url: f["옛 음원"].url, kind: "audio", name: "합성 옛 음원.mp3" }]);   // 살아 있는 이미지는 빠진다
+    expect(deletedMediaIn(db, null, "글자만")).toEqual([]);
+    const src = readFileSync(new URL("../src/history.tools.js", import.meta.url), "utf8");
+    expect(src.match(/return withDeleted\(/g)?.length).toBe(3);   // 되돌리기 · 되살리기 · 스냅샷
   });
 
   test("막 고른 파일(use_media = last_used_on 오늘)은 그날 정리에서 빠진다", async () => {
@@ -279,6 +341,11 @@ describe("자동 정리 — 시각 · 보고 · 기록", () => {
     const { db, bucket } = await world();
     for (let i = 0; i < 205; i++) await runCleanup({ db, bucket, mode: "report", now: () => NOW });
     expect(db.get("SELECT COUNT(*) AS n FROM media_cleanup_log").n).toBe(200);
+  });
+
+  test("발표 화면이 다음에 열 때 미리 그리는 배경엔 영상이 없다 — 지운 영상이 시작 화면에 404로 남지 않는다", () => {
+    const src = readFileSync(new URL("../../client/presenter/presenter.js", import.meta.url), "utf8");
+    expect(src).toMatch(/const keep = bg && \["color", "gradient", "image"\]\.includes\(bg\.type\) && !isLiveBackground\(bg\)/);
   });
 
   test("소스 가드 — 같은 규칙 · 더하기만 · 기본 꺼짐 · 교회 DO 연결 · 로그에 이름 없음", () => {

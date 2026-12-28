@@ -50,6 +50,18 @@ export const PAGE = 40;
 const KEY_RE = /\/uploads\/([0-9a-f]{64}\.[a-z0-9]{1,10})/g;
 const KINDS = new Set(["video", "audio", "image"]);
 
+/**
+ * 되돌리기·되살리기(기록 · 스냅샷)가 다시 가져오는 장·예배 안에서 **이미 지워진**(status deleted) 파일 — 편집기가 "파일이 지워졌습니다"를 보인다.
+ * 기록·스냅샷 속 주소는 "쓰는 곳"으로 치지 않는다(치면 4주가 90일로 늘어난다 — 오너 결정) → 되돌린 자리에 지워진 파일이 있을 수 있다.
+ */
+export function deletedMediaIn(db, ...values) {
+  const keys = new Set();
+  for (const v of values) for (const k of keysIn(typeof v === "string" ? v : JSON.stringify(v ?? null))) keys.add(k);
+  if (!keys.size) return [];
+  return db.all("SELECT key, kind, name FROM media WHERE status = 'deleted' AND key IN (SELECT value FROM json_each(?)) ORDER BY key", JSON.stringify([...keys]))
+    .map((r) => ({ url: mediaUrl(r.key), kind: r.kind, name: r.name ?? null }));
+}
+
 export function migrateMediaLibrary(db) {
   db.exec(MEDIA_LIB_SQL);
 }
@@ -175,10 +187,12 @@ export function sharedRefs(db) {
   const bgs = parse(db.get("SELECT value FROM settings WHERE key = 'backgrounds'")?.value || "[]", []);
   for (const b of Array.isArray(bgs) ? bgs : []) for (const key of keysIn(JSON.stringify(b?.background ?? b))) add(key, "backgrounds", String(b?.name || "저장한 배경").slice(0, 80));
   for (const t of db.all("SELECT name, spec FROM templates WHERE instr(spec, '/uploads/') > 0")) for (const key of keysIn(t.spec)) add(key, "templates", String(t.name).slice(0, 80));
-  // 주보 Base: 설정(weekly_base_service_id)에 걸린 예배 + 제목에 "Base"가 든 예배(운영엔 "…_Base" · "… Base"가 있다 — 매주 복사해 쓰는 원본)
+  // 주보 Base: 설정(weekly_base_service_id)에 걸린 예배 + 제목에 "Base"가 든 예배 + 주보 자동화가 본뜬 예배(스냅샷 reason)(운영엔 "…_Base" · "… Base"가 있다 — 매주 복사해 쓰는 원본)
   const base = db.get("SELECT value FROM settings WHERE key = 'weekly_base_service_id'")?.value || null;
   const baseIds = new Set(db.all("SELECT id FROM services WHERE instr(lower(title), 'base') > 0").map((r) => r.id));
   if (base) baseIds.add(base);
+  // 주보 자동화가 인자(base_service_id)로 Base를 준 경우 — build_weekly_service는 그 Base를 스냅샷으로 남긴다(예배마다 최근 30개 · 지운 예배 것은 무시)
+  for (const r of db.all("SELECT DISTINCT service_id FROM service_snapshots WHERE reason LIKE 'build_weekly_service%'")) baseIds.add(r.service_id);
   return { byKey: out, baseServiceId: base, baseIds };
 }
 
@@ -298,6 +312,8 @@ export async function useMedia(db, bucket, url, { now = () => new Date(), rc = O
     db.run("UPDATE media SET status = 'deleted', deleted_at = ? WHERE key = ? AND status = 'active'", now().toISOString(), key);
     throw bad("NOT_FOUND", "이 파일은 저장소에 없어 다시 쓸 수 없습니다 — 새로 올려 주세요");
   }
+  // R2를 기다리는 사이 정리 작업이 지웠으면(상태를 먼저 바꾼다) 다시 쓰지 않는다
+  if (db.get("SELECT status FROM media WHERE key = ?", key)?.status !== "active") throw bad("NOT_FOUND", "이 파일은 지워져서 다시 쓸 수 없습니다 — 새로 올려 주세요");
   const today = kstDay(now());
   bumpUsed(db, key, today);
   const fresh = db.get(`SELECT ${COLS} FROM media WHERE key = ?`, key);

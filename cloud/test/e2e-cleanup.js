@@ -264,6 +264,24 @@ try {
     check(`${d.tag}: 기본 대화상자·페이지 오류 없음`, !E.dialogs.length && !E.errors.length, JSON.stringify({ d: E.dialogs, e: E.errors }));
     await E.close();
   }
+
+  // ⑥ 기록·스냅샷 속 주소는 쓰는 곳이 아니다(4주가 90일로 늘지 않는다) — 지운 뒤 되살리면 "파일이 지워졌습니다"
+  {
+    await api("remove_slide", { service_id: past, slide_id: s2 });   // 지운 배경 영상이 든 장 — 기록에만 남는다
+    const un = await api("undelete_slides", { service_id: past, slide_ids: [s2] });
+    check("되살리기(도구): deleted_media = 지운 배경 영상 하나", un.ok && un.deleted_media?.length === 1 && un.deleted_media[0].url === U.oldVid && un.deleted_media[0].kind === "video", JSON.stringify(un.deleted_media));
+    await api("remove_slide", { service_id: past, slide_id: s2 });
+    const E = await openPage({ tag: "desktop", w: 1440, h: 900 }, `${BASE}/editor/?service=${past}`);
+    await waitFor(() => E.ev(`document.body.classList.contains('cloud') && !document.getElementById('ptab-history').hidden`), 15000);
+    await E.ev(`document.getElementById('ptab-history').click()`);
+    const has = await waitFor(() => E.ev(`[...document.querySelectorAll('#history-pane button')].some((b) => /^되살리기/.test(b.textContent))`), 8000);
+    if (has) await E.ev(`[...document.querySelectorAll('#history-pane button')].find((b) => /^되살리기/.test(b.textContent)).click()`);
+    const told = await waitFor(async () => E.dialogs.some((t) => /파일이 지워졌습니다/.test(t) && /영상 1개/.test(t) && /새로 올려/.test(t)), 8000);
+    check("되살리기(편집기): 알림창 “… 파일이 지워졌습니다 — 영상 1개 · 새로 올려 주세요”", has && told, JSON.stringify(E.dialogs.map((t) => String(t).slice(0, 120))));
+    await E.shot("editor-desktop-undelete-gone.png");
+    check("되살리기(편집기): 페이지 오류 없음", !E.errors.length, JSON.stringify(E.errors));
+    await E.close();
+  }
 } catch (e) {
   console.error(e);
   results.push(false);

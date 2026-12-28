@@ -38,6 +38,8 @@ export const DEFAULT_MAX = 10;
 const LOG_KEEP = 200;
 const RUN_HOUR_KST = 3;            // 새벽 3시(KST)쯤 — 예배·준비 시간을 피한다
 const RETRY_MS = 3600_000;         // 발표 중이면 1시간 뒤
+const INDEX_RETRY_MS = 60_000;     // 색인이 남았으면 1분 뒤 이어 센다
+const INDEX_TRIES = 60;            // 그래도 안 끝나면(한 시간) 그날은 건너뛴다
 
 export function cleanupMode(env) {
   const m = String(env?.LYRA_MEDIA_CLEANUP ?? "").trim().toLowerCase();
@@ -124,7 +126,7 @@ function log(db, row) {
  * 하루 한 번(알람). live = 발표 화면이 붙어 있는가. 돌려주는 retryMs가 있으면 그만큼 뒤 다시.
  * @returns {{ outcome:string, due?:number, deleted?:number, bytes?:number, items?:object[], retryMs?:number }}
  */
-export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = false, now = () => new Date(), refreshPasses = 20 }) {
+export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = false, now = () => new Date(), refreshPasses = 2, indexTries = INDEX_TRIES }) {
   if (mode !== "report" && mode !== "delete") return { outcome: "off" };
   const t = now();
   const at = t.toISOString();
@@ -132,13 +134,19 @@ export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = f
     log(db, { run_at: at, mode, outcome: "skipped-live" });
     return { outcome: "skipped-live", retryMs: RETRY_MS };
   }
-  // ② 색인 끝까지(새 표시 · 지워진 예배) — 하루 한 번이라 여러 번 돌려도 된다(장 600개씩)
+  // ② 색인 끝까지(새 표시 · 지워진 예배) — 알람 한 번에 장 BUDGET개 × refreshPasses만(DO CPU를 짧게) · 남으면 1분 뒤 이어 센다(기록 없이).
+  //   아무도 "올린 파일" 창을 열지 않아도 어제 영상을 넣은 예배가 dirty인 채 남지 않는다 — 끝날 때까지 판단하지 않는다.
   let pending = 1;
   for (let i = 0; i < refreshPasses && pending > 0; i++) pending = refreshUsage(db, { now }).pending;
   if (pending > 0) {
+    const n = Number(metaGet(db, "media_cleanup_index_tries") || 0) + 1;
+    metaSet(db, "media_cleanup_index_tries", String(n));
+    if (n < indexTries) return { outcome: "index-pending", retryMs: INDEX_RETRY_MS };
+    metaSet(db, "media_cleanup_index_tries", "0");
     log(db, { run_at: at, mode, outcome: "skipped-index" });
-    return { outcome: "skipped-index", retryMs: RETRY_MS };
+    return { outcome: "skipped-index" };   // 그날은 건너뛴다(내일 새벽 다시)
   }
+  metaSet(db, "media_cleanup_index_tries", "0");
   const rc = retentionContext(db, mode, t);
   const plan = planCleanup(db, rc, t);
   const pick = plan.due.slice(0, max);
@@ -160,18 +168,23 @@ export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = f
       detail.push({ key: d.key, name: d.name, action: "kept", why: chk.why });
       continue;
     }
-    // 그 사이(같은 요청 안) 누가 골라 되살렸으면 행이 바뀌었다 — 다시 읽어 확인
+    // 다시 확인과 같은 동기 구간에서(await 없이) 상태를 먼저 바꾼다 — R2를 기다리는 동안 들어온 use_media는 NOT_FOUND를 받고,
+    // 고르기 창·보관 글자도 지워진 것으로 본다. 그 사이(이 요청 앞의 await에서) 누가 골라 되살렸으면 행이 바뀌었다 — 다시 읽어 확인.
     const row = db.get("SELECT status, last_used_on FROM media WHERE key = ?", d.key);
     if (!row || row.status !== "active" || (row.last_used_on && row.last_used_on > d.last_used)) { detail.push({ key: d.key, action: "kept-changed" }); continue; }
+    db.run("UPDATE media SET status = 'deleted', deleted_at = ?, delete_on = ? WHERE key = ? AND status = 'active'", at, d.delete_on, d.key);
     try {
       await bucket.delete(`media/${d.key}`);
-      if (d.poster_key) await bucket.delete(d.poster_key);
     } catch (e) {
+      // 파일을 못 지웠으면 되돌린다(파일은 그대로 있다)
+      db.run("UPDATE media SET status = 'active', deleted_at = NULL, delete_on = NULL WHERE key = ? AND deleted_at = ?", d.key, at);
       outcome = "error"; detail.push({ key: d.key, action: "r2-failed", error: String(e?.message || e).slice(0, 200) }); break;
     }
-    db.run("UPDATE media SET status = 'deleted', deleted_at = ?, delete_on = ? WHERE key = ?", at, d.delete_on, d.key);
+    // 대표 프레임(보기 링크 /v/<토큰>/p/가 서빙) — 못 지워도 파일은 이미 지워졌으니 행은 deleted 그대로, 기록만(다음 날 다시 지우지 않는다 — 작은 그림 하나)
+    let posterLeft = false;
+    if (d.poster_key) { try { await bucket.delete(d.poster_key); } catch { posterLeft = true; } }
     deleted++; bytes += d.bytes || 0;
-    detail.push({ key: d.key, name: d.name, kind: d.kind, bytes: d.bytes, delete_on: d.delete_on, action: "deleted" });
+    detail.push({ key: d.key, name: d.name, kind: d.kind, bytes: d.bytes, delete_on: d.delete_on, action: "deleted", ...(posterLeft ? { poster_left: true } : {}) });
   }
   log(db, { run_at: at, mode, outcome, due: plan.due.length, deleted, bytes, detail });
   return { outcome, due: plan.due.length, deleted, bytes, items: detail };

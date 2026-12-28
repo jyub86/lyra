@@ -4929,6 +4929,20 @@ function histActions(g, top, first) {
 // 판 → 썸네일용 장 객체
 const versionSlide = (v) => v && ({ id: `v-${v.slide_id}-${v.rev}`, background: v.background, elements: v.elements || [], hidden: v.hidden, transition: v.transition });
 
+// 되돌린 장·예배 안에 정리 작업이 이미 지운 파일(deleted_media)이 있으면 알린다 — 기록·스냅샷은 "쓰는 곳"이 아니라 파일이 남아 있지 않을 수 있다
+function deletedMediaText(list) {
+  if (!list?.length) return "";
+  const KO = { video: "영상", audio: "음원", image: "이미지" };
+  const by = {};
+  for (const m of list) by[KO[m.kind] || "파일"] = (by[KO[m.kind] || "파일"] || 0) + 1;
+  const what = Object.entries(by).map(([k, n]) => `${k} ${n}개`).join(" · ");
+  return `4주 동안 쓰지 않아 지워진 파일(${what})이 들어 있습니다 — 그 자리는 비어 보이고 발표 화면에도 나오지 않습니다. 다시 쓰려면 파일을 새로 올려 주세요.`;
+}
+async function noteDeletedMedia(r, title) {
+  const msg = deletedMediaText(r?.deleted_media);
+  if (msg) await ui.alert({ title, message: msg });
+}
+
 async function restoreFromHistory(slideId, top, first) {
   const n = slides().findIndex((s) => s.id === slideId) + 1;
   const cur = slides().find((s) => s.id === slideId);
@@ -4984,8 +4998,9 @@ async function restoreFromHistory(slideId, top, first) {
   const v = pick === "before" ? before : after;
   const label = `${when} ${top.summary} — ${pick === "before" ? "고치기 전" : "고친 뒤"}으로`;
   await doRestore(async () => {
-    await callTool("restore_slide_version", { service_id: state.serviceId, slide_id: slideId, rev: v.rev, base_rev: baseRev, label });
+    const r = await callTool("restore_slide_version", { service_id: state.serviceId, slide_id: slideId, rev: v.rev, base_rev: baseRev, label });
     toast(`${n}번 장을 되돌렸습니다 — 기록에서 다시 되돌릴 수 있습니다`);
+    await noteDeletedMedia(r, `${n}번 장을 되돌렸습니다 — 파일이 지워졌습니다`);
   });
 }
 
@@ -4994,6 +5009,7 @@ async function undeleteFromHistory(top, gone) {
   await doRestore(async () => {
     const r = await callTool("undelete_slides", { service_id: state.serviceId, slide_ids: gone });
     toast(`${r.restored.length}장을 되살렸습니다${r.skipped?.length ? ` · ${r.skipped.length}장은 건너뜀` : ""}`);
+    await noteDeletedMedia(r, `${r.restored.length}장을 되살렸습니다 — 파일이 지워졌습니다`);
   }, { ask: { title: `지운 장 ${n}장을 되살릴까요?`, message: `${whenText(top.at)}에 지운 ${top.detail || `${n}장`}을 원래 자리 가까이에 되살립니다.`, confirmText: "되살리기" } });
 }
 
@@ -5049,7 +5065,8 @@ async function openSnapshots() {
   let r;
   try { r = await callTool("restore_snapshot_as_service", { snapshot_id: picked.id, label: `${when} · ${SNAP_REASON(picked.reason)}` }); }
   catch (e) { await ui.alert({ title: "되살리지 못했습니다", message: e?.message || String(e) }); return; }
-  const open = await ui.confirm({ title: "새 예배를 만들었습니다", message: `“${r.title}” — 지금 열까요?`, confirmText: "열기", cancelText: "그대로" });
+  const gone = deletedMediaText(r.deleted_media);
+  const open = await ui.confirm({ title: "새 예배를 만들었습니다", message: `“${r.title}” — 지금 열까요?${gone ? `\n\n${gone}` : ""}`, confirmText: "열기", cancelText: "그대로" });
   if (open) await loadServices(r.service_id);
   else await loadServices(state.serviceId);
 }

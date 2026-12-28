@@ -1,11 +1,23 @@
 // 올린 파일 보관 규칙(core/lib/media-retention.js) — 화면의 "남은 날"과 정리 작업의 "지울 차례"가 같은 함수인지 · 경계 날. 합성 값만.
 import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
-import { RETENTION_DAYS, retentionOf, isDue, lastUsedDay, kstDay, retentionText, retentionTitle } from "../core/lib/media-retention.js";
+import { RETENTION_DAYS, DELETABLE_KINDS, canAutoDelete, retentionOf, isDue, lastUsedDay, kstDay, retentionText, retentionTitle } from "../core/lib/media-retention.js";
 
 const P = { video: 28, audio: 28 };   // 오너 결정(2026-12-28)과 같은 값 — RETENTION_DAYS가 이것과 같은지도 본다
 
 describe("보관 규칙", () => {
+  test("허용 목록(오너 결정 2026-12-28): 영상·음원만 — 정책 표에 이미지·PDF(other)·모르는 종류가 들어가도 지우지 않는다", () => {
+    expect(DELETABLE_KINDS).toEqual(["video", "audio"]);
+    const wide = { video: 28, audio: 28, image: 1, other: 1, pdf: 1, weird: 1 };
+    for (const kind of ["image", "other", "pdf", "weird", undefined]) {
+      expect(canAutoDelete(kind)).toBe(false);
+      const r = retentionOf({ kind, uploaded_at: "2020-01-01T00:00:00Z" }, { today: "2026-12-28", policy: wide });
+      expect(r.auto_delete).toBe(false);
+      expect(isDue({ kind, uploaded_at: "2020-01-01T00:00:00Z" }, { today: "2026-12-28", policy: wide })).toBe(false);
+    }
+    for (const kind of ["video", "audio"]) expect(retentionOf({ kind, uploaded_at: "2020-01-01T00:00:00Z" }, { today: "2026-12-28", policy: wide }).auto_delete).toBe(true);
+  });
+
   test("오너 결정: 영상·음원 28일 · 이미지는 없음 — 스위치가 꺼지면(policy {}) 어떤 종류도 지우지 않는다", () => {
     expect(RETENTION_DAYS).toEqual({ video: 28, audio: 28 });
     for (const kind of ["video", "audio", "image", "other"]) {

@@ -15,7 +15,12 @@
 // 지우는 날(delete_on) = 마지막으로 쓴 날 + 보관 일수. 남은 날 = delete_on − 오늘. **남은 날 ≤ 0이면 지울 차례**(isDue).
 // 순수 함수(런타임 중립) — 브라우저·Worker·bun 시험이 그대로 부른다.
 
-/** 종류별 보관 일수. 없는 종류 = 저절로 지우지 않는다. */
+/** 저절로 지울 수 있는 종류 — **허용 목록**(오너 결정 2026-12-28: "PPT 추가를 위해 업로드된 PDF와 같은 이미지들은 삭제되면 안 된다").
+ *  영상·음원만. 이미지 · 그 밖(other — PDF 등) · 모르는 종류는 정책 표에 무엇이 들어 있어도 지우지 않는다. 정리 작업도 같은 목록을 쓴다. */
+export const DELETABLE_KINDS = Object.freeze(["video", "audio"]);
+export const canAutoDelete = (kind) => DELETABLE_KINDS.includes(kind);
+
+/** 종류별 보관 일수(허용 목록 안의 종류만 뜻이 있다). 없는 종류 = 저절로 지우지 않는다. */
 export const RETENTION_DAYS = Object.freeze({ video: 28, audio: 28 });
 
 const DAY = 86400000;
@@ -50,6 +55,7 @@ export function lastUsedDay(row, serviceDates = []) {
  */
 export function retentionOf(row, { today = Date.now(), serviceDates = [], policy = RETENTION_DAYS, since = null, keep = null } = {}) {
   const last = lastUsedDay(row, serviceDates);
+  if (!canAutoDelete(row?.kind)) return { auto_delete: false, last_used: last };   // 이미지·PDF 등 — 무엇이 와도 지우지 않는다
   const days = policy?.[row?.kind];
   if (!Number.isInteger(days) || days <= 0) return { auto_delete: false, last_used: last };
   const why = row?.pinned ? (keep || "고정") : keep;

@@ -7,8 +7,9 @@ import { fakeR2 } from "./_fake-r2.js";
 import { createDoDb, DO_SQL } from "../src/do-runtime.js";
 import { UPLOAD_SQL } from "../src/uploads.js";
 import { migrateMediaLibrary, refreshUsage, listMedia, useMedia, deletedMediaIn } from "../src/media-library.js";
-import { migrateCleanup, cleanupMode, cleanupMax, retentionContext, planCleanup, recheckDue, runCleanup, cleanupReport, nextRunAt, dueNow, markRan } from "../src/media-cleanup.js";
+import { migrateCleanup, libraryRef, cleanupMode, cleanupMax, retentionContext, planCleanup, recheckDue, runCleanup, cleanupReport, nextRunAt, dueNow, markRan } from "../src/media-cleanup.js";
 import { migrate } from "../../core/db/migrate.js";
+import { migrateLibrary } from "../src/library.js";
 
 const SINCE = "2026-12-01";            // 처음 켠 날(시험마다 고정 — 진짜 오늘과 무관하게)
 const NOW = new Date("2027-03-01T03:00:00Z");   // KST 2027-03-01 정오
@@ -17,7 +18,7 @@ const SHA = (n) => n.toString(16).padStart(64, "0");
 async function world() {
   const db = createDoDb(fakeDoStorage());
   migrate(db, readFileSync(new URL("../../core/db/schema.sql", import.meta.url), "utf8"));
-  db.exec(DO_SQL); db.exec(UPLOAD_SQL); migrateMediaLibrary(db); migrateCleanup(db); migrateCleanup(db);
+  db.exec(DO_SQL); db.exec(UPLOAD_SQL); migrateMediaLibrary(db); migrateLibrary(db); migrateCleanup(db); migrateCleanup(db);
   db.run("INSERT INTO do_meta (k, v) VALUES ('media_retention_since', ?)", SINCE);
   const bucket = fakeR2();
   const files = {};
@@ -168,6 +169,65 @@ describe("자동 정리 — 무엇을 지우나", () => {
     expect(r.deleted).toBe(2);
     expect(r.items.map((d) => d.name)).toEqual(["합성 옛 영상.mp4", "합성 옛 영상2.mp4"]);   // 12-29 둘 먼저(그다음 01-17 · 01-29는 다음 날)
     expect((await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW })).items.map((d) => d.name)).toEqual(["합성 더 옛 음원.mp3", "합성 옛 음원.mp3"]);
+  });
+});
+
+describe("자동 정리 — 지우는 종류는 영상·음원만(오너 결정 2026-12-28: PPT 그림·PDF는 지우지 않는다)", () => {
+  const WIDE = { video: 28, audio: 28, image: 28, other: 28, pdf: 28, weird: 28 };   // 정책 표에 이미지·그 밖이 들어가도
+  const keyOf = (db, name) => db.get("SELECT key FROM media WHERE name = ?", name).key;
+  test("허용 목록 — 이미지 · 그 밖(PDF 등) · 모르는 종류는 정책에 있어도 지울 차례가 되지 않는다", async () => {
+    const { db, file } = await standard();
+    await file("옛 PDF", 30, "pdf", "other");
+    await file("옛 GIF", 31, "gif", "image");
+    await file("모르는 종류", 32, "bin", "weird");
+    const rc = { ...retentionContext(db, "delete"), policy: WIDE };
+    const names = planCleanup(db, rc, NOW).due.map((d) => d.name).sort();
+    expect(names).toEqual(["합성 옛 영상.mp4", "합성 옛 영상2.mp4", "합성 옛 음원.mp3"].sort());
+    for (const n of ["합성 옛 이미지.png", "합성 옛 PDF.pdf", "합성 옛 GIF.gif", "합성 모르는 종류.bin"])
+      expect(recheckDue(db, keyOf(db, n), rc, { baseIds: new Set() }, NOW)).toMatchObject({ due: false });
+  });
+
+  test("PPT·PDF에서 만든 그림 장(예배 안 이미지)은 지난 예배에서만 써도 그대로 — 실제로 지우기를 돌려도", async () => {
+    const { db, bucket, file, service } = await standard();
+    const pages = [await file("PDF 1쪽", 40, "webp", "image"), await file("PDF 2쪽", 41, "webp", "image")];
+    service("합성 PDF 가져온 지난 예배", "2026-10-04", { els: pages.map((p) => ({ type: "image", url: p.url, x: 0, y: 0, w: 1, h: 1 })) });
+    refreshUsage(db, { now: () => NOW });
+    const r = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(r.deleted).toBe(3);
+    for (const p of pages) { expect(bucket.objects.has(`media/${p.key}`)).toBe(true); expect(statusOf(db, p.key)).toBe("active"); }
+  });
+
+  test("PPT 라이브러리가 가리키는 파일은 종류와 상관없이(핀이 빠진 영상·음원이어도) 지우지 않는다", async () => {
+    const { db, bucket, files: f } = await standard();
+    const t = "2026-10-01T00:00:00Z";
+    db.run("INSERT INTO library_items (id, title, pages, page_count, cover, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+      "L1", "합성 찬양", JSON.stringify([{ key: f["옛 영상"].key, bytes: 1 }]), 1, f["옛 음원"].key, t, t);
+    expect(libraryRef(db, f["옛 영상"].key)).toBe(true);
+    expect(libraryRef(db, f["옛 음원"].key)).toBe(true);
+    expect(libraryRef(db, f["옛 영상2"].key)).toBe(false);
+    const rc = retentionContext(db, "delete");
+    expect(planCleanup(db, rc, NOW).due.map((d) => d.name)).toEqual(["합성 옛 영상2.mp4"]);
+    expect(recheckDue(db, f["옛 영상"].key, rc, { baseIds: new Set() }, NOW)).toMatchObject({ due: false, why: "PPT 라이브러리" });
+    const r = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(r.deleted).toBe(1);
+    expect(bucket.objects.has(`media/${f["옛 영상"].key}`)).toBe(true);
+    expect(bucket.objects.has(`media/${f["옛 음원"].key}`)).toBe(true);
+    expect(statusOf(db, f["라이브러리"].key)).toBe("active");
+  });
+
+  test("원본 PDF·PPT는 클라우드에 저장하지 않는다 — library_items엔 이름·sha256만, 장은 WebP 그림", () => {
+    const src = readFileSync(new URL("../src/library.js", import.meta.url), "utf8");
+    expect(src).toMatch(/source_sha256\s+TEXT/);
+    expect(src).not.toMatch(/source_key|source_url|original_key/);
+  });
+
+  test("소스 가드 — 허용 목록은 공용 규칙 한 곳 · 정리 작업 SQL도 그 목록 · '이미지 말고 전부'(NOT IN/!=) 없음", () => {
+    const rule = readFileSync(new URL("../../core/lib/media-retention.js", import.meta.url), "utf8");
+    const job = readFileSync(new URL("../src/media-cleanup.js", import.meta.url), "utf8");
+    expect(rule).toMatch(/DELETABLE_KINDS = Object\.freeze\(\["video", "audio"\]\)/);
+    expect(job).toMatch(/kind IN \(\$\{KINDS_SQL\}\)/);
+    expect(job).not.toMatch(/kind\s*(NOT IN|!=|<>)/i);
+    expect(job).not.toMatch(/kind IN \('video'/);
   });
 });
 

@@ -18,7 +18,9 @@
 // 지운 파일: R2 media/<key>(+ 대표 프레임 posters/<sha>.jpg)를 지우고 media 행은 남긴다(status deleted · deleted_at · delete_on) —
 // 편집기가 그 자리에 "4주 동안 쓰지 않아 지워졌습니다"를 보이고, 같은 파일을 다시 올리면 행이 되살아난다.
 // 발표 화면은 아무것도 그리지 않는다(없는 영상·음원 = 이전 배경을 그대로 · 소리 없음 — v4.42 규칙).
-import { RETENTION_DAYS, retentionOf, kstDay } from "../../core/lib/media-retention.js";
+import { RETENTION_DAYS, DELETABLE_KINDS, canAutoDelete, retentionOf, kstDay } from "../../core/lib/media-retention.js";
+
+const KINDS_SQL = DELETABLE_KINDS.map((k) => `'${k}'`).join(",");   // 허용 목록(영상·음원)만 — "이미지 말고 전부"가 아니다
 import { refreshUsage, sharedRefs, keepReason } from "./media-library.js";
 
 export const CLEANUP_SQL = `
@@ -67,15 +69,21 @@ export function retentionContext(db, mode, _now = new Date()) {
   return { mode, policy: RETENTION_DAYS, since };
 }
 
+/** PPT 라이브러리 항목이 가리키는 파일인가 — 종류와 상관없이 지우지 않는다(핀이 빠졌어도).
+ *  장 그림은 pages[].key · 표지는 cover — 둘 다 /uploads 없는 키("<sha256>.webp"). 원본 PDF·PPT는 저장하지 않는다(source_sha256 · source_name만). */
+export function libraryRef(db, key) {
+  return !!db.get("SELECT 1 FROM library_items WHERE cover = ? OR instr(pages, ?) > 0 LIMIT 1", key, `"${key}"`);
+}
+
 /** 지울 차례(due)와 곧 지울 것(soon — 7일 안) — 영상·음원만, 행 순서 = 지우는 날이 이른 것부터 */
 export function planCleanup(db, rc, now = new Date()) {
   const today = kstDay(now);
   const shared = sharedRefs(db);
   const rows = db.all("SELECT key, kind, name, bytes, uploaded_at, last_used_on, pinned, pin_reason, poster_key FROM media " +
-    "WHERE status = 'active' AND kind IN ('video','audio')");
+    `WHERE status = 'active' AND kind IN (${KINDS_SQL})`);
   const dates = new Map();   // key → [{id, date}]
   for (const r of db.all("SELECT DISTINCT u.key, s.id, s.date FROM media_usage u JOIN services s ON s.id = u.service_id JOIN media m ON m.key = u.key " +
-    "WHERE m.status = 'active' AND m.kind IN ('video','audio')")) {
+    `WHERE m.status = 'active' AND m.kind IN (${KINDS_SQL})`)) {
     if (!dates.has(r.key)) dates.set(r.key, []);
     dates.get(r.key).push(r);
   }
@@ -86,6 +94,7 @@ export function planCleanup(db, rc, now = new Date()) {
     const keep = keepReason(shared.byKey.get(r.key), svc.map((s) => s.id), shared) || (r.pin_reason ? "PPT 라이브러리" : null);
     const ret = retentionOf(r, { today, serviceDates: svc.map((s) => s.date), policy: rc.policy, since: rc.since, keep });
     if (!ret.auto_delete) { kept++; continue; }
+    if (ret.days_left <= 7 && libraryRef(db, r.key)) { kept++; continue; }   // 차례·곧 지울 것만 본다(몇 개 — 라이브러리 표를 다 훑지 않게)
     const item = { key: r.key, kind: r.kind, name: r.name ?? null, bytes: r.bytes ?? 0, poster_key: r.poster_key ?? null,
       last_used: ret.last_used, delete_on: ret.delete_on, days_left: ret.days_left, services: svc.length };
     if (ret.days_left <= 0) due.push(item); else if (ret.days_left <= 7) soon.push(item);
@@ -105,7 +114,9 @@ export function recheckDue(db, key, rc, shared, now = new Date()) {
   const k = `/uploads/${key}`;
   const row = db.get("SELECT key, kind, uploaded_at, last_used_on, pinned, pin_reason, status FROM media WHERE key = ?", key);
   if (!row || row.status !== "active") return { due: false, why: "not-active", services: [] };
-  if (row.pin_reason) return { due: false, why: "PPT 라이브러리", services: [] };
+  if (!canAutoDelete(row.kind)) return { due: false, why: "종류(영상·음원만 지운다)", services: [] };
+  if (row.pinned || row.pin_reason) return { due: false, why: row.pin_reason === "library" ? "PPT 라이브러리" : "고정", services: [] };
+  if (libraryRef(db, key)) return { due: false, why: "PPT 라이브러리", services: [] };
   if (db.get("SELECT 1 FROM settings WHERE instr(value, ?) > 0 LIMIT 1", k)) return { due: false, why: "설정(저장한 배경 등)", services: [] };
   if (db.get("SELECT 1 FROM templates WHERE instr(spec, ?) > 0 LIMIT 1", k)) return { due: false, why: "디자인 템플릿", services: [] };
   const ids = db.all("SELECT DISTINCT service_id AS id FROM slides WHERE instr(background, ?) > 0 OR instr(elements, ?) > 0 " +

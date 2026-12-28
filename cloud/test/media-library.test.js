@@ -50,6 +50,10 @@ describe("올린 파일 보관함(도구)", () => {
     expect(o.by_urls.missing).toEqual([`${SHA(99)}.mp3`]);
   });
 
+  test("이어 세기(refresh:true) = 목록 없이 남은 수만", () => {
+    expect(o.refresh_only).toEqual({ usage_pending: 0 });
+  });
+
   test("첫 색인 = 그 예배 날짜를 마지막으로 쓴 날로(미래 예배는 오늘까지) — 옛 파일이 한꺼번에 오래된 것으로 보이지 않게", () => {
     expect(o.last_used_after_index[K.song]).toBe("2026-12-20");
     expect(o.last_used_after_index[K.loop]).toBe("2026-12-20");
@@ -123,5 +127,34 @@ describe("소스 가드", () => {
     const tools = read("../src/media-library.tools.js");
     expect((tools.match(/min_role: "editor"/g) || []).length).toBe(2);
     expect((tools.match(/remote: false/g) || []).length).toBe(2);
+  });
+});
+
+describe("쓰는 곳 색인 — PPT 라이브러리 그림은 세지 않는다(운영 CPU · 스테이징 실측 12~33ms → 줄임)", () => {
+  test("라이브러리 그림(핀)은 색인 줄이 없다 · 항목을 지워 핀이 풀리면 다음에 열 때 다시 세어 나타난다", async () => {
+    const { fakeDoStorage } = await import("./_fake-do.js");
+    const { createDoDb, DO_SQL } = await import("../src/do-runtime.js");
+    const { UPLOAD_SQL } = await import("../src/uploads.js");
+    const { migrateMediaLibrary, refreshUsage } = await import("../src/media-library.js");
+    const { migrateLibrary, createLibraryItem, deleteLibraryItem } = await import("../src/library.js");
+    const { migrate } = await import("../../core/db/migrate.js");
+    const db = createDoDb(fakeDoStorage());
+    migrate(db, readFileSync(new URL("../../core/db/schema.sql", import.meta.url), "utf8"));
+    db.exec(DO_SQL); db.exec(UPLOAD_SQL); migrateLibrary(db); migrateMediaLibrary(db);
+    const keys = Array.from({ length: 5 }, (_, i) => `${SHA(200 + i)}.webp`);
+    for (const k of keys) db.run("INSERT INTO media (key, kind, bytes, verified, uploaded_at) VALUES (?, 'image', 10, 'client', '2026-12-01T00:00:00Z')", k);
+    const own = `${SHA(250)}.webp`;
+    db.run("INSERT INTO media (key, kind, bytes, verified, uploaded_at) VALUES (?, 'image', 10, 'client', '2026-12-01T00:00:00Z')", own);
+    const item = await createLibraryItem(db, { head: async () => ({ size: 10 }) }, { title: "합성 찬양", pages: keys.map((k) => ({ key: k })) });
+    const now = new Date().toISOString();
+    db.run("INSERT INTO services (id, title, date, worship_part, theme_id, created_at, updated_at) VALUES ('S1','합성 예배','2026-12-20','1부','dark-blue',?,?)", now, now);
+    keys.forEach((k, i) => db.run("INSERT INTO slides (id, service_id, position, background, elements) VALUES (?, 'S1', ?, ?, '[]')", `s${i}`, i, JSON.stringify({ type: "image", url: `/uploads/${k}` })));
+    db.run("INSERT INTO slides (id, service_id, position, background, elements) VALUES ('s9', 'S1', 9, NULL, ?)", JSON.stringify([{ type: "image", url: `/uploads/${own}` }]));
+    refreshUsage(db);
+    expect(db.all("SELECT key FROM media_usage").map((r) => r.key)).toEqual([own]);
+    deleteLibraryItem(db, { item_id: item.item.id });
+    expect(db.get("SELECT dirty FROM media_usage_state WHERE service_id = 'S1'").dirty).toBe(1);
+    refreshUsage(db);
+    expect(db.all("SELECT key FROM media_usage ORDER BY key").map((r) => r.key).sort()).toEqual([...keys, own].sort());
   });
 });

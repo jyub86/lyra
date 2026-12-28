@@ -336,6 +336,8 @@ export function deleteLibraryItem(db, args) {
     db.run("DELETE FROM library_items WHERE id = ?", row.id);
     for (const k of free) unpinned += db.run("UPDATE media SET pinned = 0, pinned_by = NULL, pin_reason = NULL WHERE key = ? AND pinned = 1 AND pin_reason = 'library'", k).changes;
   })();
+  // 올린 파일 보관함의 쓰는 곳 색인은 라이브러리 그림을 세지 않는다 — 핀이 풀린 그림이 이제 목록에 나오므로 다음에 열 때 다시 센다(드문 일).
+  if (unpinned) { try { db.run("UPDATE media_usage_state SET dirty = 1 WHERE dirty = 0"); } catch { /* 보관함 표가 없는 DO */ } }
   return { deleted: true, item_id: row.id, title: row.title, unpinned, kept_files: mine.size };
 }
 

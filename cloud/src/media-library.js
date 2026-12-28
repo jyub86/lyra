@@ -44,7 +44,8 @@ END;
 `;
 
 export const MEDIA_TOOL_NAMES = new Set(["list_media", "use_media"]);
-export const BUDGET = 600;           // 한 번에 다시 훑을 장 수 — 합성 3,600장 어림: 1,500장 = 17ms · 600장 ≈ 7ms(M1). 편집기가 남은 것을 이어 센다
+export const LIST_BUDGET = 100;      // 목록을 함께 주는 호출의 몫(목록·수 세기에도 CPU가 든다)
+export const BUDGET = 250;           // 한 번에 다시 훑을 장 수 — 스테이징 실측(운영 모양 29예배·3,770장): 600장 = DO CPU 8~15ms → 250장으로(요청당 10ms 아래). 편집기가 남은 것을 이어 센다
 export const PAGE = 40;
 const KEY_RE = /\/uploads\/([0-9a-f]{64}\.[a-z0-9]{1,10})/g;
 const KINDS = new Set(["video", "audio", "image"]);
@@ -86,6 +87,17 @@ function serviceRefs(db, s) {
     for (const key of inEls) if (!seen.has(key)) put(key, "other");
   }
   return { want, slides: slides.length };
+}
+
+// PPT 라이브러리 그림(핀)은 색인하지 않는다 — 목록에 안 나오고 보관 규칙 밖이다. 운영 예배는 장마다 라이브러리 그림이라 색인 줄의 96%가
+// 이것이었고, 처음 셀 때 DO CPU가 요청당 10ms를 넘었다(스테이징 실측 12~33ms). 예배마다 한 번(json_each 한 칸)으로 거른다.
+// 라이브러리 항목을 지워 핀이 풀리면 library.js가 색인을 다시 세게 표시한다.
+function dropLibrary(db, want) {
+  if (!want.size) return;
+  const keys = [...new Set([...want.keys()].map((k) => k.split("\u0000")[0]))];
+  const lib = new Set(db.all("SELECT key FROM media WHERE key IN (SELECT value FROM json_each(?)) AND pin_reason = 'library'", JSON.stringify(keys)).map((r) => r.key));
+  if (!lib.size) return;
+  for (const k of [...want.keys()]) if (lib.has(k.split("\u0000")[0])) want.delete(k);
 }
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -131,6 +143,7 @@ export function refreshUsage(db, { budget = BUDGET, now = () => new Date() } = {
     if (indexed && used >= budget) break;
     const { want, slides } = serviceRefs(db, s);
     used += slides + 1;
+    dropLibrary(db, want);
     const have = new Map(db.all("SELECT key, role, label FROM media_usage WHERE service_id = ?", s.id).map((r) => [`${r.key}\u0000${r.role}`, r.label]));
     const addDay = s.known ? today : firstSeenDay(s, today);
     db.transaction(() => {
@@ -240,7 +253,9 @@ export function listMedia(db, args = {}, { now = () => new Date() } = {}) {
     const named = [];
     for (const [key, sh] of shared.byKey) if ([...sh.backgrounds, ...sh.templates].some((n) => n.toLowerCase().includes(q))) named.push(key);
     where.push("(instr(lower(coalesce(name, '')), ?) > 0" +
-      " OR key IN (SELECT u.key FROM media_usage u JOIN services s ON s.id = u.service_id WHERE instr(lower(s.title), ?) > 0 OR instr(lower(coalesce(u.label, '')), ?) > 0)" +
+      // 제목이 맞는 예배를 먼저 고른 뒤 그 예배의 줄만(기본 키 앞부분 service_id) — 색인 줄마다 제목을 소문자로 바꾸지 않게
+      " OR key IN (SELECT key FROM media_usage WHERE service_id IN (SELECT id FROM services WHERE instr(lower(title), ?) > 0))" +
+      " OR key IN (SELECT key FROM media_usage WHERE label IS NOT NULL AND instr(lower(label), ?) > 0)" +
       (named.length ? " OR key IN (SELECT value FROM json_each(?))" : "") + ")");
     p.push(q, q, q);
     if (named.length) p.push(JSON.stringify(named));

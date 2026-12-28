@@ -74,6 +74,7 @@ out.list = {
   loop: l1.items.find((i) => i.key === loop.key),
 };
 out.list_changed = changed.length;
+out.refresh_only = await run("list_media", { refresh: true });
 out.audio_only = (await run("list_media", { kind: "audio" })).items.map((i) => i.key);
 out.video_image = (await run("list_media", { kinds: ["video", "image"] })).items.map((i) => i.key);
 out.search_track = (await run("list_media", { query: "트랙 이름" })).items.map((i) => i.key);

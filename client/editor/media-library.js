@@ -162,11 +162,11 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
   async function catchUp(seq) {
     const status = $("media-status");
     status.textContent = "쓰는 곳을 세는 중…";
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {   // 한 번에 장 250개(서버 BUDGET) — 운영 약 3,800장 = 16번
       await new Promise((r) => setTimeout(r, 150));
       if (seq !== st.seq || !st.open) return;
       let r;
-      try { r = await callTool("list_media", { limit: 1, kinds: st.allowed }); } catch { break; }
+      try { r = await callTool("list_media", { refresh: true }); } catch { break; }   // 목록 없이 세기만(요청당 CPU를 작게)
       if (seq !== st.seq || !st.open) return;
       if (!(r.usage_pending > 0)) {
         status.textContent = "";

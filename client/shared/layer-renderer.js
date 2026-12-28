@@ -237,6 +237,8 @@ export function renderElements(root, elements, opts = {}) {
       // 영상 요소(로컬 업로드 /uploads/… 또는 URL). 소리는 발표에서만.
       n = document.createElement("video");
       n.className = "el el-video";
+      // 파일을 못 받으면(자동 정리로 지워진 영상 · 404) 상자째 감춘다 — .el-video의 검정 바탕이 출력(크로마키)에 남지 않게. 편집기는 속성 칸에서 따로 알린다.
+      n.addEventListener("error", () => n.classList.add("el-missing"), { once: true });
       if (e.url) n.src = e.url;
       n.style.objectFit = e.fit || "contain";
       n.loop = e.loop !== false;

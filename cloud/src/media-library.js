@@ -189,12 +189,19 @@ export function sharedRefs(db) {
   for (const t of db.all("SELECT name, spec FROM templates WHERE instr(spec, '/uploads/') > 0")) for (const key of keysIn(t.spec)) add(key, "templates", String(t.name).slice(0, 80));
   // 주보 Base: 설정(weekly_base_service_id)에 걸린 예배 + 제목에 "Base"가 든 예배 + 주보 자동화가 본뜬 예배(스냅샷 reason)(운영엔 "…_Base" · "… Base"가 있다 — 매주 복사해 쓰는 원본)
   const base = db.get("SELECT value FROM settings WHERE key = 'weekly_base_service_id'")?.value || null;
-  const baseIds = new Set(db.all("SELECT id FROM services WHERE instr(lower(title), 'base') > 0").map((r) => r.id));
-  if (base) baseIds.add(base);
-  // 주보 자동화가 인자(base_service_id)로 Base를 준 경우 — build_weekly_service는 그 Base를 스냅샷으로 남긴다(예배마다 최근 30개 · 지운 예배 것은 무시)
-  for (const r of db.all("SELECT DISTINCT service_id FROM service_snapshots WHERE reason LIKE 'build_weekly_service%'")) baseIds.add(r.service_id);
-  return { byKey: out, baseServiceId: base, baseIds };
+  return { byKey: out, baseServiceId: base, baseIds: baseServiceIds(db) };
 }
+
+/** Base 예배 id — 설정(weekly_base_service_id) · 제목에 "Base" · 주보 자동화가 본뜬 예배(build_weekly_service 스냅샷). 다시 확인마다 새로 읽는다. */
+// 주보 자동화가 인자(base_service_id)로 Base를 준 경우 — build_weekly_service는 그 Base를 스냅샷으로 남긴다(예배마다 최근 30개)
+export function baseServiceIds(db) {
+  const ids = new Set(db.all("SELECT id FROM services WHERE instr(lower(title), 'base') > 0").map((r) => r.id));
+  const set = db.get("SELECT value FROM settings WHERE key = 'weekly_base_service_id'")?.value;
+  if (set) ids.add(set);
+  for (const r of db.all("SELECT DISTINCT service_id FROM service_snapshots WHERE reason LIKE 'build_weekly_service%'")) ids.add(r.service_id);
+  return ids;
+}
+
 
 const KIND_KO = { video: "영상", audio: "음원", image: "이미지", other: "파일" };
 const who = (id) => (id ? String(id).replace(/\s*\(.*\)$/, "").split("@")[0] : null);

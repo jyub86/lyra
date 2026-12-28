@@ -60,13 +60,13 @@ register({
   name: "media_cleanup_report",
   title: "자동 정리 보고",
   access: "read",
-  min_role: "editor",
+  min_role: "admin",
   remote: false,
-  description: "올린 영상·음원 자동 정리(마지막으로 쓴 날 + 28일)의 상태 — 스위치(off·report·delete) · 처음 켠 날 · 지금 지울 차례인 파일과 크기 · 7일 안에 지울 것 · 최근 실행 기록. 아무것도 지우지 않는다.",
+  description: "올린 영상·음원 자동 정리(마지막으로 쓴 날 + 28일)의 상태 — 스위치(off·report·delete) · 처음 켠 날(기록만이면 '오늘 켜면') · 지울 수 있는 것(지우는 날 순 100개 · 수 · 크기) · 지금 차례 · 7일 안 · 최근 실행 기록. 아무것도 지우지 않는다.",
   input_schema: { type: "object", properties: {} },
   handler: (_args, ctx) => {
     const now = clockOf(ctx);
-    refreshUsage(ctx.db, { now });
-    return cleanupReport(ctx.db, modeOf(ctx), ctx.cloud?.cleanup?.max ?? null, now());
+    const usage = refreshUsage(ctx.db, { budget: BUDGET, now });
+    return { ...cleanupReport(ctx.db, modeOf(ctx), ctx.cloud?.cleanup?.max ?? null, now()), usage_pending: usage.pending };
   },
 });

@@ -103,7 +103,7 @@ function connect(wsUrl) {
   const send = (method, params = {}) => new Promise((r) => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
   return { ready, send, on: (h) => handlers.push(h), close: () => ws.close() };
 }
-async function openPage(d, url, who = ED) {
+async function openPage(d, url, who = ED, { manual = false } = {}) {
   const ctxId = (await browser.send("Target.createBrowserContext", {})).result.browserContextId;
   const targetId = (await browser.send("Target.createTarget", { url: "about:blank", browserContextId: ctxId })).result.targetId;
   const c = connect(`ws://127.0.0.1:${CDP}/devtools/page/${targetId}`);
@@ -115,7 +115,7 @@ async function openPage(d, url, who = ED) {
   }
   await c.send("Runtime.enable"); await c.send("Page.enable"); await c.send("Network.enable");
   await c.send("Network.setExtraHTTPHeaders", { headers: as(who) });
-  const errors = [], dialogs = [], dlg = { accept: true };
+  const errors = [], dialogs = [], dlg = { accept: true, manual };
   c.on((m) => { if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text); });
   await wireDialogs(c, dialogs, dlg, { text: true });
   await c.send("Page.navigate", { url });
@@ -143,6 +143,8 @@ try {
   const s1 = (await api("add_slide", { service_id: past, background: { type: "color", value: RED }, elements: [txt("합성 첫 장")] })).slide_id;
   const s2 = (await api("add_slide", { service_id: past, background: { type: "video", url: U.oldVid, loop: true, muted: true, overlay_dim: 0 }, elements: [txt("합성 둘째 장")] })).slide_id;
   await api("add_slide", { service_id: past, elements: [{ type: "image", url: U.img, x: 0.1, y: 0.1, w: 0.3, h: 0.3 }] });
+  // 4장 = 빨간 단색 위 영상 요소(지울 영상) — 지운 뒤 발표 출력에 검정 상자가 남지 않아야 한다
+  const s4 = (await api("add_slide", { service_id: past, background: { type: "color", value: RED }, elements: [{ type: "video", url: U.oldVid, x: 0.25, y: 0.2, w: 0.5, h: 0.5, muted: true }, txt("합성 넷째 장")] })).slide_id;
   await api("add_track", { service_id: past, url: U.oldAud, name: "합성 지난 전주" });
   // 다가오는 예배(시험 시계 기준 5일 뒤) · Base 예배 · 저장한 배경 · 디자인 템플릿
   const up = (await api("create_service", { title: "합성 다음 예배", date: plusDays(45), worship_part: "1부" })).service_id;
@@ -155,14 +157,17 @@ try {
   const status = async () => Object.fromEntries((await api("list_media", { urls: Object.values(U) })).items.map((it) => [Object.keys(U).find((k) => U[k] === it.url), it]));
   const files = Object.keys(U);
 
-  // ① 기록만(report) — 아무것도 안 지운다
+  // ① 기록만(report) — 아무것도 안 지운다(지우기 켜짐 환경이라 처음 켠 날은 목록을 처음 열 때 남는다)
+  await status();
   const rep = await cleanup({ report: true });
   let st = await status();
   check("기록만: 차례 2개(지난 배경 영상 · 지난 전주)인데 아무것도 안 지운다", rep.mode === "report" && rep.outcome === "reported" && rep.due === 2 && files.every((k) => st[k]?.status === "active"), JSON.stringify({ outcome: rep.outcome, due: rep.due }));
-  const report = await api("media_cleanup_report");
+  const report = await api("media_cleanup_report", {}, AD);
   check("보고 도구: 모드 delete · 차례 2 · 크기 합 · 다음 실행 새벽 3시", report.mode === "delete" && report.due.length === 2 && report.due_bytes > 0 && /T18:00:00/.test(report.next_run || ""), JSON.stringify({ due: report.due.length, next: report.next_run }));
   const botRep = await call("reviewer@example.org", "media_cleanup_report");
   check("보고 도구: 검토자 403", botRep.status === 403, String(botRep.status));
+  const edRep = await call(ED, "media_cleanup_report");
+  check("보고 도구: 편집자도 403(관리자만)", edRep.status === 403, String(edRep.status));
 
   // ② 화면 — 지우기 전: 올린 파일 창 안내 · 속성에 지움 표시 없음
   chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${CDP}`, `--user-data-dir=${work}/profile`, "--no-first-run", "--autoplay-policy=no-user-gesture-required", "about:blank"], { stdio: "ignore" });
@@ -226,16 +231,32 @@ try {
     })()`);
     check("발표: 글씨는 새 장 것만(이전 장 글씨 겹침 없음) · 안내·알림 없음", dom.texts.join("|").includes("합성 둘째 장") && !dom.texts.join("|").includes("합성 첫 장") && !dom.notes.length && !dom.deleted, JSON.stringify(dom));
     await P2.shot("presenter-deleted-bg.png");
+    // 4장: 빨간 바탕 위 지운 영상 요소 — 상자째 감춘다(검정 상자 없음)
+    await api("present_goto", { service_id: past, page_index: 3 });
+    await waitFor(() => P2.ev(`[...document.querySelectorAll('.slide-layers')].some((s) => s.innerText.includes('합성 넷째 장'))`), 6000);
+    let worst = 255;
+    for (let k = 0; k < 10; k++) {
+      await sleep(150);
+      const f = await P2.png();
+      const i = (Math.round(f.h * 0.45) * f.w + Math.round(f.w / 2)) * 3;   // 영상 상자 한가운데
+      worst = Math.min(worst, f.px[i]);
+    }
+    const vstate = await P2.ev(`(() => { const v = [...document.querySelectorAll('.el-video')].pop(); return v ? { missing: v.classList.contains('el-missing'), vis: getComputedStyle(v).visibility } : null; })()`);
+    check("발표: 지운 영상 요소는 감춤 — 그 자리가 검정이 아니라 바탕(빨강)", worst > 150 && vstate?.missing && vstate.vis === "hidden", JSON.stringify({ worst, vstate }));
+    await P2.shot("presenter-deleted-element.png");
     check("발표: 기본 대화상자·페이지 오류 없음", !P2.dialogs.length && !P2.errors.length, JSON.stringify({ d: P2.dialogs, e: P2.errors }));
     await P2.close();
   }
 
   // ⑤ 편집기: 데스크톱 · 휴대폰 390 — 장 속성 알림 · 사운드 탭 트랙 · 올린 파일 창 안내
-  for (const d of [{ tag: "desktop", w: 1440, h: 900 }, { tag: "phone-390", w: 390, h: 844, touch: true }]) {
+  const DEVICES = [{ tag: "desktop", w: 1440, h: 900 }, { tag: "ipad-820", w: 820, h: 1180, touch: true }, { tag: "phone-390", w: 390, h: 844, touch: true }];
+  for (const d of DEVICES) {
     const E = await openPage(d, `${BASE}/editor/?service=${past}`);
-    await waitFor(() => E.ev(`document.body.classList.contains('cloud') && !document.getElementById('media-open').hidden && document.querySelectorAll('.slide-row').length === 3`), 15000);
+    await waitFor(() => E.ev(`document.body.classList.contains('cloud') && !document.getElementById('media-open').hidden && document.querySelectorAll('.slide-row').length === 4`), 15000);
     await E.ev(`document.querySelector('.slide-row[data-id="${s2}"]')?.click()`);
-    if (d.touch) await E.ev(`document.querySelector('button[data-pane="props"]')?.click()`);
+    const openProps = () => E.ev(`(() => { const t = document.querySelector('button[data-pane="props"]'); if (t && getComputedStyle(t).display !== 'none' && t.offsetParent) { t.click(); return 'tab'; }
+      const g = document.getElementById('props-toggle'); if (g && g.offsetParent && g.getAttribute('aria-expanded') !== 'true') { g.click(); return 'drawer'; } return 'fixed'; })()`);
+    if (d.touch) await openProps();
     const okMissing = await waitFor(() => E.ev(`(() => { const b = document.getElementById('insp-missing'); return b && !b.hidden && b.textContent.includes('지워졌습니다'); })()`), 8000);
     await waitFor(() => E.ev(`document.getElementById('insp-missing').getBoundingClientRect().right <= innerWidth + 1`), 3000);   // 휴대폰 속성 화면이 미끄러져 들어오는 동안
     const miss = await E.ev(`(() => { const b = document.getElementById('insp-missing'); const r = b.getBoundingClientRect(); return { text: b.textContent, w: r.width, right: r.right, vw: innerWidth }; })()`);
@@ -244,8 +265,13 @@ try {
     check(`${d.tag}: 배경 영상 칸 아래 보관 줄 = 지워짐`, bgKeep);
     await E.shot(`editor-${d.tag}-missing.png`);
     // 첫 장(단색)은 알림 없음
+    // 4장(영상 요소)도 알림
+    await E.ev(`document.querySelector('.slide-row[data-id="${s4}"]')?.click()`);
+    if (d.touch) await openProps();
+    const el4 = await waitFor(() => E.ev(`(() => { const b = document.getElementById('insp-missing'); return b && !b.hidden && /영상 1개/.test(b.textContent); })()`), 6000);
+    check(`${d.tag}: 지운 영상 요소가 든 장 → 속성 알림`, el4);
     await E.ev(`document.querySelector('.slide-row[data-id="${s1}"]')?.click()`);
-    if (d.touch) await E.ev(`document.querySelector('button[data-pane="props"]')?.click()`);
+    if (d.touch) await openProps();
     await sleep(800);
     check(`${d.tag}: 지운 파일이 없는 장엔 알림 없음`, await E.ev(`document.getElementById('insp-missing').hidden`));
     // 사운드 탭 — 지운 트랙
@@ -261,8 +287,23 @@ try {
     const rows = await E.ev(`[...document.querySelectorAll('#media-list .media-row, #media-list [data-url]')].map((r) => r.textContent)`);
     check(`${d.tag}: 올린 파일 창에 지운 파일 없음`, !rows.some((t) => t.includes("합성 지난 배경") || t.includes("합성 지난 전주")), String(rows.length));
     await E.shot(`editor-${d.tag}-library.png`);
+    check(`${d.tag}: 편집자에겐 자동 정리 미리 보기 단추가 없다`, !(await E.ev(`!!document.querySelector('#media-rule .media-rule-btn')`)));
     check(`${d.tag}: 기본 대화상자·페이지 오류 없음`, !E.dialogs.length && !E.errors.length, JSON.stringify({ d: E.dialogs, e: E.errors }));
     await E.close();
+    // 관리자: 올린 파일 창 → [지울 목록 보기…] → 앱 안 창(지우는 날 순) — 화면 안 · 기본 대화상자 없음
+    const A = await openPage(d, `${BASE}/editor/?service=${past}`, AD, { manual: true });
+    await waitFor(() => A.ev(`document.body.classList.contains('cloud') && !document.getElementById('media-open').hidden`), 15000);
+    await A.ev(`document.getElementById('media-open').click()`);
+    const btn = await waitFor(() => A.ev(`!!document.querySelector('#media-rule .media-rule-btn')`), 6000);
+    if (btn) await A.ev(`document.querySelector('#media-rule .media-rule-btn').click()`);
+    const sheet = await waitFor(() => A.ev(`!!document.querySelector('dialog.lyra-dialog[open] .media-report-row')`), 6000);
+    const box = sheet ? await A.ev(`(() => { const d = document.querySelector('dialog[open]'); const r = d.getBoundingClientRect(); const rows = [...d.querySelectorAll('.media-report-row')].map((x) => x.textContent);
+      const b = [...d.querySelectorAll('button')].map((x) => x.getBoundingClientRect().height); return { right: r.right, left: r.left, vw: innerWidth, rows, minBtn: Math.min(...b), text: d.textContent.slice(0, 200) }; })()`) : null;
+    check(`${d.tag}: 관리자 지울 목록 = 앱 안 창 · 화면 안 · 지우지 않는 것은 목록에 없음`, sheet && box.left >= -1 && box.right <= box.vw + 1 && box.rows.some((t) => t.includes("합성 다음 주 영상")) &&
+      !box.rows.some((t) => /저장 배경|템플릿 배경|Base 전주|그림/.test(t)) && (!d.touch || box.minBtn >= 43), JSON.stringify(box && { ...box, rows: box.rows.length }));
+    await A.shot(`editor-${d.tag}-admin-report.png`);
+    check(`${d.tag}: 관리자 창 — 앱 안 창 하나뿐 · 페이지 오류 없음`, A.dialogs.length <= 1 && !A.errors.length, JSON.stringify({ d: A.dialogs.map((x) => x.title), e: A.errors }));
+    await A.close();
   }
 
   // ⑥ 기록·스냅샷 속 주소는 쓰는 곳이 아니다(4주가 90일로 늘지 않는다) — 지운 뒤 되살리면 "파일이 지워졌습니다"

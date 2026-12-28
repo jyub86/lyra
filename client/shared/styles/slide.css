@@ -35,6 +35,7 @@
 .el-text-inner { width: 100%; white-space: pre-wrap; word-break: break-word; }
 .el-image { object-fit: contain; }
 .el-video { object-fit: contain; background: #000; }
+.el-video.el-missing { visibility: hidden; }   /* 못 받은 영상(지워진 파일) — 검정 상자를 남기지 않는다 */
 .el-ellipse { border-radius: 50%; }
 
 /* content elements (bible / hymn / reading) — sized by element font-size (em-relative inside) */

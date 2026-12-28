@@ -70,6 +70,7 @@ async function standard() {
   refreshUsage(db, { now: () => NOW });
   return w;
 }
+const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const statusOf = (db, key) => db.get("SELECT status FROM media WHERE key = ?", key)?.status;
 
 describe("자동 정리 — 스위치", () => {
@@ -92,13 +93,35 @@ describe("자동 정리 — 스위치", () => {
     expect(r.items.every((it) => it.retention.auto_delete === false)).toBe(true);
   });
 
-  test("처음 켠 날이 없으면 켤 때 한 번 남긴다(진짜 오늘)", async () => {
+  test("처음 켠 날은 delete를 처음 볼 때 한 번 남긴다(진짜 오늘) — report는 남기지 않는다", async () => {
     const { db } = await world();
     db.run("DELETE FROM do_meta WHERE k = 'media_retention_since'");
-    const rc = retentionContext(db, "report", new Date("2030-01-01"));
+    expect(retentionContext(db, "report", new Date("2030-01-01"), { plan: true })).toMatchObject({ hypothetical: true });
+    expect(db.get("SELECT v FROM do_meta WHERE k = 'media_retention_since'")).toBeNull();
+    const rc = retentionContext(db, "delete", new Date("2030-01-01"));
     expect(rc.since).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(rc.since < "2030-01-01").toBe(true);   // 시험 시계가 아니라 진짜 시계
-    expect(retentionContext(db, "report").since).toBe(rc.since);
+    expect(retentionContext(db, "delete").since).toBe(rc.since);
+  });
+
+  test("report = 화면은 꺼짐과 같다(지우지 않을 것을 '며칠 뒤 삭제'라 하지 않는다) · 보고만 '오늘 켜면'으로", async () => {
+    const { db, bucket, files: f } = await standard();
+    db.run("DELETE FROM do_meta WHERE k = 'media_retention_since'");
+    const screen = listMedia(db, { kind: "video" }, { now: () => NOW, rc: retentionContext(db, "report", NOW) });
+    expect(screen.items.length).toBeGreaterThan(0);
+    expect(screen.items.every((it) => it.retention.auto_delete === false)).toBe(true);
+    expect(listMedia(db, { urls: [f["옛 음원"].url] }, { now: () => NOW, rc: retentionContext(db, "report", NOW) }).items[0].retention.auto_delete).toBe(false);
+    const rep = cleanupReport(db, "report", 10, NOW);
+    expect(rep.hypothetical).toBe(true);
+    expect(rep.due).toEqual([]);   // 오늘 켜면 28일 동안은 아무것도 안 지운다
+    const first = rep.upcoming.slice(0, 3).map((d) => d.name).sort();
+    expect(first).toEqual(["합성 옛 영상.mp4", "합성 옛 영상2.mp4", "합성 옛 음원.mp3"].sort());
+    expect(rep.upcoming[0].delete_on).toBe(retentionContext(db, "report", NOW, { plan: true }).since.replace(/^(\d+)-(\d+)-(\d+)$/, (m) => new Date(Date.parse(m + "T00:00:00Z") + 28 * 86400000).toISOString().slice(0, 10)));
+    expect(rep.upcoming.some((d) => /배경 영상|템플릿 영상|Base|이미지|라이브러리|고정/.test(d.name))).toBe(false);
+    const r = await runCleanup({ db, bucket, mode: "report", now: () => NOW });
+    expect(r).toMatchObject({ outcome: "reported", due: 0, hypothetical: true });
+    expect(db.get("SELECT v FROM do_meta WHERE k = 'media_retention_since'")).toBeNull();
+    expect(JSON.parse(db.get("SELECT detail FROM media_cleanup_log ORDER BY id DESC").detail).length).toBeGreaterThanOrEqual(3);
   });
 });
 
@@ -119,6 +142,19 @@ describe("자동 정리 — 무엇을 지우나", () => {
     expect(by["합성 Base 음원.mp3"]).toMatchObject({ auto_delete: false, keep: "Base 예배" });
     expect(by["합성 설정 Base 영상.mp4"]).toMatchObject({ auto_delete: false, keep: "Base 예배" });
     expect(by["합성 고정 영상.mp4"]).toMatchObject({ auto_delete: false, keep: "고정" });
+  });
+
+  test("28일 경계는 한국 시각 — 지우는 날 KST 0시 1초 전엔 차례가 아니고, 0시에 차례", async () => {
+    const { db } = await standard();
+    const rc = retentionContext(db, "delete");
+    expect(planCleanup(db, rc, new Date("2026-12-28T14:59:59Z")).due.length).toBe(0);   // KST 12-28 23:59:59
+    expect(planCleanup(db, rc, new Date("2026-12-28T15:00:00Z")).due.length).toBe(3);   // KST 12-29 00:00 = 켠 날 12-01 + 28
+    // 마지막으로 쓴 예배 날짜 + 28: 11-15 예배만 쓴 영상은 켠 날 바닥이 없으면 12-13
+    db.run("UPDATE do_meta SET v = '2026-10-01' WHERE k = 'media_retention_since'");
+    const rc2 = retentionContext(db, "delete");
+    const at = (iso) => planCleanup(db, rc2, new Date(iso)).due.map((d) => d.name);
+    expect(at("2026-12-12T14:59:59Z")).not.toContain("합성 옛 영상.mp4");
+    expect(at("2026-12-12T15:00:00Z")).toContain("합성 옛 영상.mp4");
   });
 
   test("경계 날: 지우는 날 하루 전엔 안 지우고, 그날 지운다", async () => {
@@ -167,7 +203,7 @@ describe("자동 정리 — 무엇을 지우나", () => {
     db.run("UPDATE media SET last_used_on = '2027-01-01' WHERE name = '합성 옛 음원.mp3'");   // 01-29
     const r = await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW });
     expect(r.deleted).toBe(2);
-    expect(r.items.map((d) => d.name)).toEqual(["합성 옛 영상.mp4", "합성 옛 영상2.mp4"]);   // 12-29 둘 먼저(그다음 01-17 · 01-29는 다음 날)
+    expect(r.items.map((d) => d.name)).toEqual(["합성 옛 영상2.mp4", "합성 옛 영상.mp4"]);   // 12-29 둘 먼저(같은 날이면 정말 마지막으로 쓴 날이 이른 것 — 10-01 올림 · 11-15 예배) · 01-17 · 01-29는 다음 날
     expect((await runCleanup({ db, bucket, mode: "delete", max: 2, now: () => NOW })).items.map((d) => d.name)).toEqual(["합성 더 옛 음원.mp3", "합성 옛 음원.mp3"]);
   });
 });
@@ -278,9 +314,10 @@ describe("자동 정리 — 안전장치", () => {
 
   test("다시 확인이 실패(오류)하면 이번 실행을 멈춘다 — 그 뒤 파일도 안 지운다", async () => {
     const { db, bucket } = await standard();
+    let calls = 0;   // 셋째 파일의 확인에서만 실패 — 앞의 두 파일도 지우지 않아야 한다
     const broken = new Proxy(db, {
       get(t, k) {
-        if (k === "all") return (sql, ...a) => { if (/UNION SELECT id FROM services/.test(sql)) throw new Error("합성 오류"); return t.all(sql, ...a); };
+        if (k === "all") return (sql, ...a) => { if (/UNION SELECT id FROM services/.test(sql) && ++calls === 3) throw new Error("합성 오류"); return t.all(sql, ...a); };
         const v = t[k];
         return typeof v === "function" ? v.bind(t) : v;
       },
@@ -291,6 +328,9 @@ describe("자동 정리 — 안전장치", () => {
     expect(r.deleted).toBe(0);
     expect(bucket.objects.size).toBe(before);
     expect(db.get("SELECT outcome FROM media_cleanup_log ORDER BY id DESC").outcome).toBe("aborted-recheck");
+    expect(calls).toBe(3);
+    expect(db.get("SELECT COUNT(*) AS n FROM media WHERE status = 'deleted'").n).toBe(0);
+    expect(bucket.calls.some(([op]) => op === "delete")).toBe(false);
   });
 
   test("R2 지우기가 실패하면 멈춘다(행은 active 그대로)", async () => {
@@ -311,6 +351,40 @@ describe("자동 정리 — 안전장치", () => {
     expect(r.outcome).toBe("done");
     expect(r.deleted).toBe(3);
     expect(r.items.filter((d) => d.poster_left).length).toBe(1);
+  });
+
+  test("대표 프레임을 지우면 행의 poster_key도 비운다", async () => {
+    const { db, bucket, files: f } = await standard();
+    await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
+    expect(db.get("SELECT poster_key FROM media WHERE key = ?", f["옛 영상"].key).poster_key).toBeNull();
+  });
+
+  test("R2를 기다리는 사이 같은 파일을 다시 올려 되살렸으면(active) 그 파일은 지우지 않는다", async () => {
+    const { db, bucket, files: f } = await standard();
+    let revived = null;
+    const slow = { ...bucket, head: bucket.head, delete: async (k) => {
+      // 첫 파일을 지우는 동안 셋째 파일이 다시 올라와 active가 됐다(finish_upload)
+      if (k.startsWith("media/") && !slow.done) { slow.done = true; revived = k === `media/${f["옛 음원"].key}` ? f["옛 영상"].key : f["옛 음원"].key; db.run("UPDATE media SET status = 'active', deleted_at = NULL WHERE key = ?", revived); }
+      return bucket.delete(k);
+    } };
+    const r = await runCleanup({ db, bucket: slow, mode: "delete", now: () => NOW });
+    expect(r.items.find((d) => d.key === revived)).toMatchObject({ action: "kept-revived" });
+    expect(bucket.objects.has(`media/${revived}`)).toBe(true);
+    expect(r.deleted).toBe(2);
+  });
+
+  test("다시 확인은 Base를 새로 읽는다 — 계획 뒤 제목을 Base로 바꾼 예배가 쓰는 파일은 지우지 않는다", async () => {
+    const { db, bucket, files: f } = await standard();
+    const rc = retentionContext(db, "delete");
+    expect(planCleanup(db, rc, NOW).due.some((d) => d.key === f["옛 영상"].key)).toBe(true);
+    db.run("UPDATE services SET title = '합성 지난 예배 base' WHERE id = 'S1'");
+    expect(recheckDue(db, f["옛 영상"].key, rc, null, NOW)).toMatchObject({ due: false, why: "Base 예배" });
+  });
+
+  test("발표 화면이 붙어 있어 건너뛴 기록은 하루 한 번", async () => {
+    const { db, bucket } = await standard();
+    for (let i = 0; i < 5; i++) await runCleanup({ db, bucket, mode: "delete", live: true, now: () => NOW });
+    expect(db.get("SELECT COUNT(*) AS n FROM media_cleanup_log WHERE outcome = 'skipped-live'").n).toBe(1);
   });
 
   test("주보 자동화가 인자로 준 Base(설정·제목에 없음)도 지우지 않는다 — build_weekly_service 스냅샷으로 알아본다", async () => {
@@ -381,6 +455,12 @@ describe("자동 정리 — 시각 · 보고 · 기록", () => {
     markRan(db, t2);
     expect(dueNow(db, t2)).toBe(false);
     expect(new Date(nextRunAt(db, t2)).toISOString()).toBe("2027-03-02T18:00:00.000Z");
+    // 3~6시(KST)에만 — 낮에 다른 알람이 깨워도 돌지 않는다(오늘 안 돌았어도)
+    const { db: db2 } = await world();
+    expect(dueNow(db2, Date.parse("2027-03-02T08:00:00Z"))).toBe(false);   // KST 17:00
+    expect(dueNow(db2, Date.parse("2027-03-01T20:59:00Z"))).toBe(true);    // KST 05:59
+    expect(dueNow(db2, Date.parse("2027-03-01T21:00:00Z"))).toBe(false);   // KST 06:00
+    expect(new Date(nextRunAt(db2, Date.parse("2027-03-02T08:00:00Z"))).toISOString()).toBe("2027-03-02T18:00:00.000Z");
   });
 
   test("보고(media_cleanup_report) — 차례 · 크기 · 7일 안 · 최근 실행 · 꺼짐이면 다음 실행 없음", async () => {
@@ -416,10 +496,12 @@ describe("자동 정리 — 시각 · 보고 · 기록", () => {
     const church = readFileSync(new URL("../src/church.js", import.meta.url), "utf8");
     expect(church).toMatch(/migrateCleanup\(this\.db\)/);
     expect(church).toMatch(/getWebSockets\("presenter"\)\.length > 0/);
-    expect(church).toMatch(/LYRA_DEV_AUTH_BYPASS !== "1"/);   // 시험 시계는 개발 우회에서만
+    expect(church).toMatch(/LYRA_DEV_AUTH_BYPASS === "1" \|\| this\.env\.LYRA_MEDIA_CLEANUP_TEST_CLOCK === "1"/);   // 시험 시계는 개발 우회·스테이징 스위치에서만
     // Cloudflare 로그(console)에는 수만 — 파일 이름·주소를 찍지 않는다
     for (const line of church.split("\n").filter((l) => /console\.log\(`media cleanup/.test(l))) expect(line).not.toMatch(/name|key|url/);
     const wr = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
     expect(wr).not.toMatch(/LYRA_MEDIA_CLEANUP"\s*:\s*"(report|delete)"/);   // 배포 설정에 켜 두지 않는다(오너가 켠다)
+    expect(wr).not.toMatch(/LYRA_MEDIA_CLEANUP_(TEST_CLOCK|CLOCK_DAYS)/);   // 시험 시계는 배포 설정에 없다
+    expect(read("../scripts/deploy-config.js")).not.toMatch(/LYRA_MEDIA_CLEANUP/);
   });
 });

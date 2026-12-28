@@ -142,7 +142,7 @@ npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8787/mcp --transport 
 
 ## 아직 아닌 것
 
-- 영상 정리 Cron(4단계) · 오프라인 발표 준비(3단계 — 앱 설치(PWA)·서비스 워커 껍데기는 v4.46에 있다: `cloud/pwa/` · CLAUDE.md v4.46. 오프라인 캐시는 그 서비스 워커를 늘린다).
+- 오프라인 발표 준비(3단계 — 앱 설치(PWA)·서비스 워커 껍데기는 v4.46에 있다: `cloud/pwa/` · CLAUDE.md v4.46. 오프라인 캐시는 그 서비스 워커를 늘린다).
 - 편집기 실행 취소의 actor — 지금은 `tab:<id>`로 내 변경을 찾는다(클라우드 HTTP actor는 이메일이라 3단계에서 맞춘다).
 - 예전(2025년판) MCP 클라이언트는 무상태라 `client` 이름을 못 남긴다(2026-07-28판은 요청마다 실어 와서 남는다).
 
@@ -618,7 +618,7 @@ bun run cloud/test/e2e-library-migrate.js   # 32개 — wrangler dev(포트 8792
   처음 색인할 때 찾은 파일의 `last_used_on` = 그 예배 날짜와 그 예배를 마지막으로 고친 날(`updated_at`, KST) 중 늦은 쪽(오늘을 넘지 않게 · `firstSeenDay`)·이후에 새로 쓰거나 뺀 날 = 오늘
   → **예전 파일의 마지막 사용일을 채워 둔다**(지금까지 아무도 쓰지 않던 열). 고친 날을 보는 까닭: 오늘 만든 과거 날짜 예배(스냅샷 되살리기 · 복제 · 가져오기)의 파일이 예배 날짜로만 잡히면 실제보다 이르다.
   형식이 틀린 날짜("2026-1-5" 등)는 쓰지 않는다. `list_media`는 `access: "read"`지만 이 색인과 `last_used_on`을 쓴다(읽기 전용 클라우드에서도 — 무해한 보조 기록).
-- **보관 규칙은 하나**: `core/lib/media-retention.js`(`retentionOf` · `isDue` · `retentionText`) — 서버 목록과 편집기 화면이 같은 함수(`client/shared/media-retention.js`는 gen-assets가 만드는 사본). 지금 `RETENTION_DAYS = {}` = 모든 종류 "자동 삭제 없음".
+- **보관 규칙은 하나**: `core/lib/media-retention.js`(`retentionOf` · `isDue` · `retentionText`) — 서버 목록과 편집기 화면이 같은 함수(`client/shared/media-retention.js`는 gen-assets가 만드는 사본). 영상·음원 28일 · 이미지 없음 — 아래 "자동 정리"(스위치가 꺼져 있거나 기록만이면 화면은 "자동 삭제 없음").
   마지막 사용일 = 올린 날 · `last_used_on` · 그 파일을 쓰는 예배 날짜 중 가장 늦은 날(다가오는 예배가 있으면 그 날까지 늘어난다).
 - **같은 파일 다시 올리기**: `create_upload`가 같은 sha256 + 같은 크기면 저장된 것을 돌려준다(`already`) · 확장자가 달라도 **내려줄 형식(Content-Type)이 같을 때만**(`.jpg`/`.jpeg` · `.mp4`/`.m4v` · `.ogg`/`.oga`) — `.mov`/`.mp4` · `.svg`/`.png`처럼 형식이 다르면 새로 둔다(먼저 올린 쪽 확장자가 틀렸을 수 있다) · 올릴 때도 `last_used_on` = 오늘.
 - **목록에서 빼는 것**: PPT 라이브러리 그림(`pin_reason='library'` — 약 9,700장) · 지워진 파일(`status<>'active'`) · 대표 프레임.
@@ -626,6 +626,23 @@ bun run cloud/test/e2e-library-migrate.js   # 32개 — wrangler dev(포트 8792
   sync·prune·rollback 덤프는 표 목록이 명시라 두 표를 옮기지 않는다.
 - 시험: `tests/media-retention.test.js` 8 · `test/media-library.test.js` 13(`_media-probe.js` 따로 띄운 프로세스) · **`test/e2e-media.js` 68개**(스스로 wrangler dev 8802 · CDP 9352 · 데스크톱/아이패드 820/휴대폰 390 ·
   창 안 키가 창 뒤로 새지 않음(요소를 고른 채 · 장만 고른 채 — 대조: 창이 없으면 ←가 옮긴다) · 올리는 동안 창 바꾸기(CDP Fetch로 create_upload를 잡아 둠) · 찾기 키 120개 · 새로 올리기 단추 모양).
+
+## 자동 정리(v4.51 — 올린 영상·음원, 마지막으로 쓴 뒤 4주)
+
+오너 결정(2026-12-28): 영상·음원은 마지막으로 쓴 날 + 28일 뒤 지운다 · 이미지(PPT 라이브러리 그림 · PDF에서 만든 장 포함)는 지우지 않는다. 지운 바이트는 되살릴 수 없다.
+
+- **스위치** = 교회 DO env(Worker 변수) `LYRA_MEDIA_CLEANUP`: `off`(기본) · `report` · `delete`. `LYRA_MEDIA_CLEANUP_MAX` = 한 번에 지우는 수(기본 10 · 최대 100). `wrangler.jsonc`에는 두지 않는다(시험이 지킨다).
+  - **배포만 하면**(변수 없음) = `off` — 알람도 걸지 않고 표(`media_cleanup_log`)만 더해진다. 화면은 예전과 같다("자동 삭제 없음").
+  - `report` = 새벽 3~6시(KST)에 하루 한 번 "오늘 지우기를 켜면 지울 것"을 기록만. 화면은 꺼짐과 같다. 관리자는 올린 파일 창 → **[자동 정리 미리 보기…]**로 목록(지우는 날 순)을 본다.
+  - `delete` = 처음 본 날(`do_meta media_retention_since`)부터 센다 → **켠 뒤 28일 동안은 아무것도 안 지운다**. 그 뒤 날마다 상한만큼. 화면에 "N일 뒤 삭제".
+- **켜는 법**(오너 승인 뒤): 대시보드 Workers → lyra → 설정 → 변수에 `LYRA_MEDIA_CLEANUP=report`(먼저) → 목록을 본 뒤 `delete`. 또는 배포 설정(`.wrangler.deploy.jsonc`의 `vars`)에 넣고 배포.
+  **끄는 법** = 변수를 지우거나 `off`(다음 알람부터 안 돈다 · 이미 지운 것은 돌아오지 않는다). 다시 켜도 `media_retention_since`는 처음 날 그대로(지워야 다시 28일 바닥).
+- **안전장치**: 발표 화면이 붙어 있으면 그날 3~6시 동안 한 시간마다 다시 보고 안 되면 건너뜀 · 쓰는 곳 색인을 끝까지 맞춘 뒤에만 판단 · 이번에 지울 것 **전부**를 색인 없이 DB에서 다시 확인(하나라도 오류 = 0개) ·
+  확인 → `status='deleted'`는 await 없이(그 뒤 고르기는 NOT_FOUND) · R2 실패 = 되돌리고 멈춤 · 다시 올려 되살아난 파일은 건너뜀 · 대표 프레임도 지움 · 하루 상한.
+- **지우지 않는 것**: 영상·음원 밖 전부(허용 목록) · PPT 라이브러리가 가리키는 파일 · 고정 · 저장한 배경 · 디자인 템플릿 · Base 예배(설정 · 제목 "Base" · 주보 자동화 스냅샷) · 다가오는 예배(그 날짜 + 28일).
+  기록·스냅샷 속 주소는 쓰는 곳이 아니다 — 되돌렸는데 파일이 지워졌으면 편집기가 알린다. 발표 출력은 아무것도 그리지 않는다(이전 배경 · 영상 요소 감춤 · 소리 없음).
+- **비용**: DO 알람(cron 없음 — 무료 플랜 cron 한도와 무관). 하루 = 알람 1~수십 번(색인 이어 세기는 1분마다 장 250개) · 지우기 = R2 delete ≤ 2×상한 · 행 쓰기 = 지운 파일당 2~3 + 기록 1. 스테이징 CPU는 아래 표.
+- **되돌리기**: 변수를 `off`로(즉시 효과 — 다음 알람부터). Worker를 이전 버전으로 되돌려도 표 `media_cleanup_log`와 `do_meta` 줄은 남고(예전 Worker는 읽지 않는다) 알람은 다음 한 번 예전 `alarm()`(미디어 표 채우기)이 받고 끝난다. 이미 지운 파일은 R2에서 되살릴 수 없다 — 같은 파일을 다시 올리면 행이 active로 돌아온다.
 
 ## 스테이징 실측(배포 환경, 무료 플랜, 합성 데이터)
 

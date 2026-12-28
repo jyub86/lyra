@@ -193,10 +193,12 @@ export class Church extends DurableObject {
     const want = Date.now() + delayMs;
     if (at == null || at > want) await this.ctx.storage.setAlarm(want);
   }
-  // 시험용 시계(localhost 개발 우회에서만): LYRA_MEDIA_CLEANUP_CLOCK_DAYS = 오늘에서 며칠 뒤로 친다. 운영에선 늘 진짜 시계.
+  // 시험용 시계: LYRA_MEDIA_CLEANUP_CLOCK_DAYS = 오늘에서 며칠 뒤로 친다. localhost 개발 우회 또는 스테이징 전용 스위치
+  // LYRA_MEDIA_CLEANUP_TEST_CLOCK=1(합성 데이터 스테이징에서 실제 지우기를 볼 때만 — 운영 설정엔 두지 않는다. 시험이 wrangler.jsonc를 지킨다)에서만. 운영에선 늘 진짜 시계.
   cleanupClock() {
     const days = Number(this.env.LYRA_MEDIA_CLEANUP_CLOCK_DAYS);
-    if (this.env.LYRA_DEV_AUTH_BYPASS !== "1" || !Number.isFinite(days) || !days) return () => new Date();
+    const allowed = this.env.LYRA_DEV_AUTH_BYPASS === "1" || this.env.LYRA_MEDIA_CLEANUP_TEST_CLOCK === "1";
+    if (!allowed || !Number.isFinite(days) || !days) return () => new Date();
     return () => new Date(Date.now() + days * 86400_000);
   }
   // 자동 정리(media-cleanup.js) — 스위치가 켜져 있으면 다음 새벽 3시(KST) 알람을 건다. 꺼져 있으면 아무것도 하지 않는다.

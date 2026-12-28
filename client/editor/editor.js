@@ -172,6 +172,7 @@ const mlib = createMediaLibrary({
   callTool: (name, args) => callTool(name, args), ui, uploadFile,
   claim: (m) => pbStartPreview(m, null),
   toast: (text, kind) => (kind === "error" ? ui.toast(text, { kind: "error" }) : ui.toast(text)),
+  isAdmin: () => state.role === "admin" && !state.readonly,
 });
 // 올린 파일에서 고르기 — 클라우드의 편집자·관리자만(서버도 같은 규칙: list_media·use_media min_role editor). 설치판·검토자는 단추가 없다.
 function canMedia() { return !!state.cloud && ["editor", "admin"].includes(state.role) && !state.readonly; }

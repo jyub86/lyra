@@ -1441,3 +1441,11 @@ body.touch .tile .cap .del { margin-left: 10px; border: 1px solid rgba(247,118,1
 #media-modal .media-rule { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
 .media-keep-inline.gone, .media-gone { color: #f5a97f; }
 .media-gone { margin: 8px 0 0; font-size: 12px; line-height: 1.45; padding: 6px 8px; border: 1px solid rgba(245, 169, 127, 0.35); border-radius: 6px; background: rgba(245, 169, 127, 0.08); }
+.media-rule-btn { margin-left: 4px; }
+.media-report { display: flex; flex-direction: column; gap: 2px; max-height: 55vh; overflow: auto; }
+.media-report-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 6px 2px; border-bottom: 1px solid var(--line, rgba(255,255,255,0.08)); font-size: 13px; }
+.media-report-row .mr-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-report-row .mr-meta { grid-column: 1; color: var(--muted); font-size: 12px; }
+.media-report-row .mr-day { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: 12px; white-space: nowrap; }
+.media-report-row .mr-day.soon { color: #f5a97f; }
+@media only screen and (pointer: coarse) { .media-rule-btn { min-height: 44px; } }

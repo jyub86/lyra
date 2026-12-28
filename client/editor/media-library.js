@@ -50,7 +50,7 @@ export function usesText(u) {
   return parts.length ? parts.join(" · ") : "아직 쓰는 예배 없음";
 }
 
-export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onOpenChange = () => {} }) {
+export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, isAdmin = () => false, onOpenChange = () => {} }) {
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const icon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("class", "ic"); s.setAttribute("aria-hidden", "true"); const u = document.createElementNS("http://www.w3.org/2000/svg", "use"); u.setAttribute("href", `/shared/icons.svg#${name}`); s.appendChild(u); return s; };
@@ -200,15 +200,53 @@ export function createMediaLibrary({ callTool, ui, uploadFile, claim, toast, onO
     if (seq === st.seq && st.open) status.textContent = "쓰는 곳을 아직 다 세지 못했습니다 — 다시 열면 이어서 셉니다.";
   }
 
-  // 자동 정리 스위치를 창 위에 한 줄(꺼짐 = 아무 말 없음 — 줄마다 "자동 삭제 없음")
+  // 자동 정리 스위치를 창 위에 한 줄. 꺼짐·기록만(report) = 아무 말 없음(줄마다 "자동 삭제 없음" — 지우지 않을 것을 지운다고 말하지 않는다).
+  // 지우기(delete) = 규칙 한 줄. 관리자에게만 [자동 정리 미리 보기…](기록만일 때도 — 켜기 전에 지울 목록을 보는 곳).
   function ruleNote(c) {
     const n = $("media-rule");
     if (!n) return;
     const mode = c?.mode || "off";
-    n.hidden = mode === "off" || !st.allowed.some((k) => k === "video" || k === "audio");
-    n.textContent = mode === "delete"
-      ? "영상·음원은 마지막으로 쓴 뒤 4주가 지나면 저절로 지워집니다(이미지 · 저장한 배경 · 디자인 템플릿 · Base 예배가 쓰는 파일은 그대로). 다시 고르거나 예배에 넣으면 4주가 새로 시작됩니다."
-      : "자동 정리는 지금 기록만 합니다(아무것도 지우지 않습니다) — 켜면 영상·음원은 마지막으로 쓴 뒤 4주가 지나 지워집니다.";
+    const media = st.allowed.some((k) => k === "video" || k === "audio");
+    const admin = isAdmin() && mode !== "off";
+    n.hidden = !media || (mode !== "delete" && !admin);
+    n.replaceChildren();
+    if (n.hidden) return;
+    if (mode === "delete") n.appendChild(document.createTextNode("영상·음원은 마지막으로 쓴 뒤 4주가 지나면 저절로 지워집니다(이미지 · 저장한 배경 · 디자인 템플릿 · Base 예배 · PPT 라이브러리 파일은 그대로). 다시 고르거나 예배에 넣으면 4주가 새로 시작됩니다. "));
+    if (admin) {
+      const b = el("button", "mini media-rule-btn", mode === "delete" ? "지울 목록 보기…" : "자동 정리 미리 보기…(관리자 · 아직 아무것도 지우지 않습니다)");
+      b.type = "button";
+      b.onclick = () => openReport();
+      n.appendChild(b);
+    }
+  }
+
+  // 관리자: 지울 목록(media_cleanup_report — 아무것도 지우지 않는다)
+  async function openReport() {
+    let r;
+    try { r = await callTool("media_cleanup_report", {}); }
+    catch (e) { await ui.alert({ title: "목록을 읽지 못했습니다", message: e?.message || String(e) }); return; }
+    const list = r.upcoming || [];
+    const head = r.mode === "delete"
+      ? `지우기 켜짐 · ${r.since}부터 셈 · 하루 새벽 3시에 ${r.max}개까지.`
+      : `지금은 기록만(아무것도 지우지 않습니다). 오늘 지우기를 켜면 ${r.since}부터 28일을 세어 아래 순서로 지웁니다(하루 ${r.max}개까지).`;
+    const sum = `지울 수 있는 영상·음원 ${r.upcoming_count}개 · ${fmtBytes(r.upcoming_bytes) || "0B"}${r.due?.length ? ` · 오늘 차례 ${r.due.length}개` : ""}${r.usage_pending ? " · 쓰는 곳을 아직 다 세지 못함(다시 열면 이어 셈)" : ""}`;
+    await ui.sheet({
+      title: "자동 정리 미리 보기", wide: true,
+      message: `${head}\n${sum}\n이미지 · 저장한 배경 · 디자인 템플릿 · Base 예배 · PPT 라이브러리 파일은 목록에 없습니다(지우지 않음).`,
+      build: () => {
+        const box = el("div", "media-report");
+        if (!list.length) { box.appendChild(el("p", "muted", "지울 수 있는 파일이 없습니다.")); return box; }
+        for (const d of list) {
+          const row = el("div", "media-report-row");
+          row.appendChild(el("span", "mr-name", d.name || "(이름 없음)"));
+          row.appendChild(el("span", "mr-meta", [KIND_KO[d.kind], fmtBytes(d.bytes), `마지막 ${d.last_used}`].filter(Boolean).join(" · ")));
+          row.appendChild(el("span", "mr-day" + (d.days_left <= 7 ? " soon" : ""), d.days_left <= 0 ? `${d.delete_on} (오늘 차례)` : `${d.delete_on} 삭제 · ${d.days_left}일 뒤`));
+          box.appendChild(row);
+        }
+        if (r.upcoming_count > list.length) box.appendChild(el("p", "muted", `… 그 밖 ${r.upcoming_count - list.length}개`));
+        return box;
+      },
+    });
   }
 
   function render(appended = null) {

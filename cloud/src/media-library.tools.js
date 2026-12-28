@@ -1,0 +1,43 @@
+// 올린 파일 보관함 도구(클라우드 전용 — cloud/src/media-library.js). 편집기 "올린 파일" 창이 쓴다.
+// 편집자·관리자만(min_role editor) — 검토자(방송실 PC)·자동화 봇·공개 보기 링크는 목록을 못 본다.
+// 원격 MCP에는 내놓지 않는다(remote:false — 새 MCP 도구 없음). "changed"를 방송하지 않는다(church.js MEDIA_TOOL_NAMES).
+import { register } from "../../core/tools/registry.js";
+import { listMedia, useMedia, refreshUsage, PAGE } from "./media-library.js";
+
+register({
+  name: "list_media",
+  title: "올린 파일 보기",
+  access: "read",
+  min_role: "editor",
+  remote: false,
+  description: `이미 올린 영상·음원·이미지를 최신순으로 ${PAGE}개씩(PPT 라이브러리 그림 제외). 이름·크기·올린 날·쓰는 예배·보관(자동 삭제까지 남은 날). ` +
+    "kind = video | audio | image · query = 이름·예배 제목·트랙 이름 · offset = 더 보기(next_offset) · urls = 그 주소들만(이미 쓰는 자리의 보관 표시).",
+  input_schema: {
+    type: "object",
+    properties: {
+      kind: { type: "string", enum: ["video", "audio", "image"] },
+      kinds: { type: "array", items: { type: "string", enum: ["video", "audio", "image"] }, maxItems: 3 },
+      query: { type: "string" },
+      offset: { type: "integer", minimum: 0 },
+      limit: { type: "integer", minimum: 1, maximum: 100 },
+      urls: { type: "array", items: { type: "string" }, maxItems: 200 },
+    },
+  },
+  handler: (args, { db }) => {
+    // 바뀐 예배만 다시 훑는다(트리거가 표시한 것) — 남으면 pending > 0, 다음 호출이 이어 한다
+    const usage = refreshUsage(db);
+    return { ...listMedia(db, args), usage_pending: usage.pending };
+  },
+});
+
+register({
+  name: "use_media",
+  title: "올린 파일 다시 쓰기",
+  access: "add",
+  min_role: "editor",
+  remote: false,
+  description: "올린 파일 하나를 다시 쓴다고 알린다 — 저장소에 정말 있는지 확인하고(지워진 것은 NOT_FOUND) 마지막으로 쓴 날을 오늘로 올린다. " +
+    "돌려받은 url을 트랙·영상·배경·이미지에 그대로 쓴다(복사하지 않는다).",
+  input_schema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+  handler: ({ url }, ctx) => useMedia(ctx.db, ctx.cloud.bucket, url),
+});

@@ -34,7 +34,7 @@ const EXTRA = [
 // 이 스크립트는 빌드와 `bun run dev` 앞에서 항상 돌므로 사본이 낡을 틈이 없다.
 // 같은 이유로 주보 성구 추출(pdf-refs-core.js + bible-ref.js)도 사본을 둔다 — 클라우드 편집기는 브라우저의
 // pdf.js로 같은 규칙을 돌린다(설계 3.5: 서버에는 pdf.js·poppler가 없다).
-const SHARED_COPIES = ["element-match.js", "pdf-refs-core.js", "bible-ref.js"];
+const SHARED_COPIES = ["element-match.js", "pdf-refs-core.js", "bible-ref.js", "media-retention.js"];
 function syncSharedRule() {
   for (const name of SHARED_COPIES) {
     const src = join(ROOT, "core/lib", name);

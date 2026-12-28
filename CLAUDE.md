@@ -28,6 +28,18 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.50 (올린 파일 보관함 — 이미 올린 영상·음원·이미지를 골라 다시 쓰기)** — 구현 기준(현행). 2026-12-28 오너 요청 "이미 사용했던 음원을 다시 쓰려면 또 올려야 해서 중복된다 · 며칠 뒤 삭제되는지도 보이면"
+> - **클라우드 편집자·관리자만**(설치판·검토자·자동화 봇·공개 보기 링크엔 없다): ⚙예배 → **올린 파일…**(`#media-open`, 보기만) · 사운드 탭 **올린 음원**(`#sound-pick`) · 영상 요소 속성 "올린 영상에서 고르기" ·
+>   배경 창 "올린 파일에서 고르기"(`#bg-lib-btn`) · 속성 배경(이미지/영상) 칸 · 캔버스 이미지 도구(창 = 올린 이미지 + 새로 올리기) · 이미지 속성 "올린 이미지로 바꾸기". 창 = `client/editor/media-library.js`(`#media-modal`, PPT 라이브러리 창 모양 — 칩·찾기·줄 40개씩 더 보기).
+>   줄 = 이름(없으면 "‘예배’에서 쓴 음원"·트랙 이름 등) · 종류·크기·길이·올린 날·올린 사람 · 쓰는 곳 · **보관 배지** · ▶(음원·영상만 · 누를 때만 · `pbStartPreview`로 한 번에 하나 · 창 닫기/찾기에 멈춤) · 고르기. 고르면 **같은 주소**(복사 없음).
+>   이미 쓰는 자리(사운드 탭 트랙 · 영상 속성)에 "보관: …" 한 줄(`mlib.fillKeep` — 60초 캐시). 발표 출력·캔버스(늘 음소거)는 그대로.
+> - 도구 `list_media` · `use_media`(`cloud/src/media-library.tools.js` — `min_role: "editor"` + `remote: false`, changed·기록 없음). use_media = R2 HEAD로 있는지 보고(없으면 `status='deleted'` + NOT_FOUND → 편집기 알림창 + 목록 다시) `last_used_on` = 오늘(KST).
+> - **보관 규칙 = `core/lib/media-retention.js` 하나**(서버·편집기 공용, `client/shared/` 사본은 gen-assets 생성·커밋 안 함). 지금은 `RETENTION_DAYS = {}` → 모두 **"자동 삭제 없음"** — 클라우드엔 정리 작업이 아직 없다(README "아직 아닌 것").
+>   마지막 사용일 = 올린 날 · last_used_on · 쓰는 예배 날짜 중 최댓값 · `delete_on = 마지막 사용일 + N일` · `days_left ≤ 0`이면 지울 차례(경계 시험).
+> - 쓰는 곳 색인(DO, 비파괴): `media_usage` + `media_usage_state(dirty)` + 트리거 4개 + 부분 색인 — 목록을 열 때 바뀐 예배만(장 1,500개 예산) 다시 읽고 바뀐 줄만 쓴다. 처음 색인 때 예전 파일의 last_used_on을 예배 날짜로 채운다.
+>   PPT 라이브러리 그림(`pin_reason='library'`)·지운 파일은 목록에 없다. 같은 sha256·크기는 확장자가 달라도 `create_upload`가 `already`.
+> - 시험: `tests/media-retention.test.js` 8 · `cloud/test/media-library.test.js` 12 · **`cloud/test/e2e-media.js` 57개**(데스크톱/아이패드 820/휴대폰 390 — 고르기 여섯 자리 · ▶ 한 번에 하나 · 다시 올리기 = 같은 주소 · 44px · 검토자/봇 403 · 보기 링크 · 기본 대화상자 없음).
+
 > ⚠️ **v4.49 (캔버스 미리보기가 발표 화면을 따라간다)** — 구현 기준(현행). 2026-12-21 오너 보고 "발표 화면에서는 재생 위치가 옮겨지는데 리스트 탭 프리뷰는 안 따라가서 헷갈린다"
 > - 편집기가 **지금 발표 중인 그 장**(같은 예배 · `presentingSlideId()`)을 보여 주면 가운데 캔버스 `#preview`(휴대폰·아이패드 편집 화면도 같은 요소)의 영상 요소(`v:<장 id>:<n>`)·
 >   소리 켠 배경 영상(`bg:<주소>`)이 발표 화면이 알린 위치·재생/멈춤을 따른다(`editor.js` `followPreview` — 이 편집기·다른 편집기·리모컨·present_media 모두). **새 서버 요청 없음**: `liveMedia.snapshot()`(이미 받는 media-state + 보낸 값) ·

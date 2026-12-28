@@ -70,6 +70,7 @@
         <div class="menu-label">이 예배</div>
         <button id="sound-open" class="menu-item" title="오른쪽 패널의 사운드 탭을 엽니다(타일 보기면 리스트로)"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-volume-2"/></svg>사운드… <span class="mi-sub">트랙 · 소리 켠 영상</span></button>
         <button id="history-open" class="menu-item" hidden title="오른쪽 패널의 기록 탭을 엽니다(타일 보기면 리스트로) — 편집자·관리자"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-history"/></svg>기록… <span class="mi-sub">바꾼 기록 · 되돌리기</span></button>
+        <button id="media-open" class="menu-item" hidden title="이미 올린 영상·음원·이미지를 보고 다시 씁니다(클라우드 · 편집자·관리자)"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-upload"/></svg>올린 파일… <span class="mi-sub">영상 · 음원 · 이미지</span></button>
         <button id="tpl-btn" class="menu-item"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-palette"/></svg>디자인 템플릿…</button>
         <button id="viewlink-btn" class="menu-item" hidden title="로그인 없이 이 예배를 넘겨 보기만 하는 주소(클라우드 · 편집자)"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-link"/></svg>보기 링크… <span class="mi-sub">로그인 없이 보기만</span></button>
         <div id="menu-file-label" class="menu-label">파일</div>
@@ -193,6 +194,7 @@
       <div id="sound-pane" class="sound-pane" role="tabpanel" aria-labelledby="ptab-sound" hidden>
         <div class="sound-bar">
           <button id="sound-add" class="mini accent">＋ 음악 파일 추가</button>
+          <button id="sound-pick" class="mini media-pick-btn" type="button" hidden title="올린 음원에서 고르기 — 이미 올린 음원을 다시 씁니다(새로 올리지 않습니다)" aria-label="올린 음원에서 고르기">올린 음원</button>
           <span id="sound-status" class="muted"></span>
         </div>
         <p class="muted sound-hint">
@@ -369,6 +371,29 @@
         </form>
       </div>
       <datalist id="clib-cat-list"></datalist>
+    </div>
+  </div>
+
+  <!-- ===== 올린 파일(클라우드 · 편집자·관리자) =====
+       이미 올린 영상·음원·이미지를 보고 다시 쓴다(복사하지 않고 같은 주소). 고를 때 연다(트랙 · 영상 요소 · 배경 · 이미지) — ⚙예배 → 올린 파일…은 보기만.
+       PPT 라이브러리 그림은 여기 없다. 보관(자동 삭제까지 남은 날)은 core/lib/media-retention.js 한 곳의 규칙. client/editor/media-library.js -->
+  <div id="media-modal" class="modal-overlay" hidden>
+    <div class="modal modal-lib modal-media" role="dialog" aria-modal="true" aria-labelledby="media-title">
+      <div class="modal-head">
+        <strong id="media-title" class="clib-title">올린 파일</strong>
+        <span id="media-count" class="muted clib-count"></span>
+        <span class="spacer"></span>
+        <label id="media-upload" class="mini clib-accent media-upload" hidden><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-plus"/></svg><span>새로 올리기</span><input id="media-file" type="file" /></label>
+        <button id="media-close" class="mini icon-btn" type="button" aria-label="닫기" title="닫기"><svg class="ic" aria-hidden="true"><use href="/shared/icons.svg#i-x"/></svg></button>
+      </div>
+      <div class="clib-view">
+        <input id="media-query" type="search" placeholder="파일 이름 · 예배 제목 · 트랙 이름으로 찾기" autocomplete="off" enterkeyhint="search" aria-label="올린 파일 찾기" />
+        <div id="media-kinds" class="clib-cats" role="group" aria-label="종류"></div>
+        <p id="media-note" class="muted ex-note media-note"></p>
+        <div id="media-status" class="clib-msg muted" aria-live="polite"></div>
+        <div id="media-list" class="media-list" role="list" aria-label="올린 파일 목록"></div>
+        <button id="media-more" class="mini clib-more" type="button" hidden>더 보기</button>
+      </div>
     </div>
   </div>
 
@@ -629,6 +654,7 @@
       </p>
       <div class="sound-bar">
         <button id="bg-upload-btn" class="mini accent">＋ 영상·이미지 올리기</button>
+        <button id="bg-lib-btn" class="mini media-pick-btn" type="button" hidden title="이미 올린 영상·이미지를 다시 씁니다(새로 올리지 않습니다)">올린 파일에서 고르기</button>
         <span id="bg-status" class="muted"></span>
       </div>
       <div class="section-title">저장한 배경</div>

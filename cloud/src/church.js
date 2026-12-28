@@ -30,6 +30,7 @@ import { MCP_LOG_SQL, createMcpGuard } from "./mcp-guard.js";
 import { migrateEditLog, createEditLog } from "./edit-log.js";
 import { servicePayload } from "../../core/tools/service.tools.js";
 import { migrateLibrary, LIBRARY_TOOL_NAMES } from "./library.js";
+import { migrateMediaLibrary, MEDIA_TOOL_NAMES } from "./media-library.js";
 import { signDownload } from "./uploads.js";
 import { teamOrigin } from "./access.js";
 
@@ -102,6 +103,7 @@ export class Church extends DurableObject {
     migrateEditLog(this.db);   // 바꾼 기록 · 장의 예전 판(트리거) — 클라우드 전용(edit-log.js · 예전 DO엔 앞·뒤 장 열을 더한다)
     migrateViewLinks(this.db);   // view_links (+ 예전 DO에 include_hidden — 예전 링크는 0 = 숨긴 장 빠짐)
     migrateLibrary(this.db);     // PPT 라이브러리(library_items + trigram 색인 — 못 만들면 instr 검색)
+    migrateMediaLibrary(this.db);   // 올린 파일 보관함 — 쓰는 곳 색인(media_usage) + 바뀐 예배 표시 트리거(더하기만)
     await loadTools();
     // loadTools는 격리 공간당 한 번만 시드한다 — 이 객체의 DB에도 확실히(INSERT OR IGNORE라 이미 있으면 쓰지 않는다).
     seedBuiltins(this.db, get);
@@ -109,7 +111,7 @@ export class Church extends DurableObject {
     this.viewer = createViewer({ db: this.db, env: this.env });
     this.events.subscribe("changed", (info) => {
       // 멤버 관리·라이브러리 올리기/고치기는 예배 내용이 아니다 — 편집기를 다시 불러오게 하지 않는다(보기 링크 캐시도 그대로)
-      if (MEMBER_TOOL_NAMES.has(info?.tool) || LIBRARY_TOOL_NAMES.has(info?.tool)) return;
+      if (MEMBER_TOOL_NAMES.has(info?.tool) || LIBRARY_TOOL_NAMES.has(info?.tool) || MEDIA_TOOL_NAMES.has(info?.tool)) return;
       this.viewer.invalidate();
       this.broadcast(changedMessage(info));   // 바뀐 예배·장 목록까지(core/lib/changes.js) — 받는 쪽이 그 장만 다시 받는다
     });
@@ -157,7 +159,7 @@ export class Church extends DurableObject {
       audit: this.editLog ?? null,   // 바꾼 기록(Registry execute가 쓰기 호출 바깥에서 한 번 부른다)
       // 클라우드 전용 도구(cloud.tools.js)가 쓰는 것 — 설치판 도구는 보지 않는다.
       cloud: {
-        uploads: this.uploads, kickMediaScan: () => this.kickMediaScan(), publicOrigin, identity,
+        uploads: this.uploads, bucket: this.env.MEDIA, kickMediaScan: () => this.kickMediaScan(), publicOrigin, identity,
         signDownload: secret ? (payload) => signDownload(secret, payload) : null,
         views: this.viewLinkOps(),
         access: this.accessSync,

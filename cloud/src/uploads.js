@@ -18,6 +18,7 @@
 import { presignUrl } from "./sigv4.js";
 import { mediaContentType } from "./media.js";
 import { ulid } from "../../core/lib/ulid.js";
+import { kstDay } from "../../core/lib/media-retention.js";
 
 export const UPLOAD_SQL = `
 CREATE TABLE IF NOT EXISTS media (
@@ -154,15 +155,30 @@ export function createUploads({ db, bucket, env, now = () => new Date() }) {
   }
 
   // 이미 있는 R2 객체인데 media 행이 없으면(이전 도구로 올린 것) 행을 만든다.
+  // 같은 파일을 다시 올리면(이미 있음) 그것도 "쓴 것"이다 — 마지막으로 쓴 날을 오늘로, 이름 없는 옛 파일이면 이번 파일명을 이름으로.
   function ensureRow(key, head, meta, actorId) {
     const row = db.get("SELECT key, crc32 FROM media WHERE key = ?", key);
+    const today = kstDay(now());
     if (row) {
       if (row.crc32 == null && Number.isInteger(meta.crc32)) db.run("UPDATE media SET crc32 = ? WHERE key = ?", meta.crc32, key);
+      db.run("UPDATE media SET status = 'active', deleted_at = NULL, name = COALESCE(name, ?), " +
+        "last_used_on = CASE WHEN last_used_on IS NULL OR last_used_on < ? THEN ? ELSE last_used_on END WHERE key = ?",
+        meta.name ?? null, today, today, key);
       return;
     }
-    db.run("INSERT INTO media (key, kind, name, bytes, duration, width, height, codec, crc32, verified, uploaded_at, uploaded_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+    db.run("INSERT INTO media (key, kind, name, bytes, duration, width, height, codec, crc32, verified, uploaded_at, uploaded_by, last_used_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
       key, kindOf(key), meta.name ?? null, head.size, meta.duration ?? null, meta.width ?? null, meta.height ?? null, meta.codec ?? null,
-      Number.isInteger(meta.crc32) ? meta.crc32 : null, "migrated", (head.uploaded ? new Date(head.uploaded) : now()).toISOString(), actorId ?? null);
+      Number.isInteger(meta.crc32) ? meta.crc32 : null, "migrated", (head.uploaded ? new Date(head.uploaded) : now()).toISOString(), actorId ?? null, today);
+  }
+
+  // 같은 내용(sha256)이 다른 확장자로 이미 있으면(.jpg ↔ .jpeg, .mp4 ↔ .m4v 등) 그것을 쓴다 — 두 벌 두지 않는다.
+  async function sameBytes(sha256, bytes, kind) {
+    const rows = db.all("SELECT key FROM media WHERE key > ? AND key < ? AND status = 'active' AND kind = ? AND bytes = ?", sha256 + ".", sha256 + "/", kind, bytes);
+    for (const r of rows) {
+      const head = await bucket.head(`media/${r.key}`);
+      if (head && head.size === bytes) return { key: r.key, head };
+    }
+    return null;
   }
 
   return {
@@ -210,6 +226,11 @@ export function createUploads({ db, bucket, env, now = () => new Date() }) {
         if (head && head.size === bytes) {
           ensureRow(key, head, meta, actor?.id);
           return { already: true, url, key, bytes };
+        }
+        const twin = await sameBytes(sha256, bytes, meta.kind);
+        if (twin) {
+          ensureRow(twin.key, twin.head, meta, actor?.id);
+          return { already: true, url: mediaUrl(twin.key), key: twin.key, bytes };
         }
       }
 
@@ -283,11 +304,11 @@ export function createUploads({ db, bucket, env, now = () => new Date() }) {
           url = posterUrl(s.r2_key.slice(8, 72));
         } else {
           const key = s.r2_key.slice(6);
-          db.run("INSERT INTO media (key, kind, name, bytes, duration, width, height, codec, crc32, verified, uploaded_at, uploaded_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) " +
-            "ON CONFLICT(key) DO UPDATE SET status = 'active', deleted_at = NULL, bytes = excluded.bytes, " +
+          db.run("INSERT INTO media (key, kind, name, bytes, duration, width, height, codec, crc32, verified, uploaded_at, uploaded_by, last_used_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) " +
+            "ON CONFLICT(key) DO UPDATE SET status = 'active', deleted_at = NULL, bytes = excluded.bytes, last_used_on = excluded.last_used_on, name = COALESCE(media.name, excluded.name), " +
             "crc32 = COALESCE(media.crc32, excluded.crc32), duration = COALESCE(excluded.duration, media.duration), " +
             "width = COALESCE(excluded.width, media.width), height = COALESCE(excluded.height, media.height), codec = COALESCE(excluded.codec, media.codec)",
-            key, meta.kind, meta.name, s.bytes, meta.duration, meta.width, meta.height, meta.codec, meta.crc32, verified, at, actor?.id ?? null);
+            key, meta.kind, meta.name, s.bytes, meta.duration, meta.width, meta.height, meta.codec, meta.crc32, verified, at, actor?.id ?? null, kstDay(at));
           url = mediaUrl(key);
         }
         db.run("DELETE FROM upload_sessions WHERE id = ?", s.id);

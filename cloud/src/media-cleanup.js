@@ -86,6 +86,40 @@ export function libraryRef(db, key) {
   return !!db.get("SELECT 1 FROM library_items WHERE cover = ? OR instr(pages, ?) > 0 LIMIT 1", key, `"${key}"`);
 }
 
+/** 여러 파일 중 PPT 라이브러리가 가리키는 것(Set) — 한 번에. 장 그림은 거의 다 webp라, 후보의 확장자(mp4·mp3 …)가 든 항목만 SQLite instr로 먼저 거른다
+ *  (파일마다 library_items를 다 훑으면 운영 모양 스테이징에서 요청당 DO CPU가 30ms를 넘었다). */
+export function libraryRefsAmong(db, keys) {
+  const out = new Set();
+  if (!keys.length) return out;
+  const want = new Set(keys);
+  for (const r of db.all("SELECT cover FROM library_items WHERE cover IN (SELECT value FROM json_each(?))", JSON.stringify(keys))) out.add(r.cover);
+  const exts = [...new Set(keys.map((k) => k.slice(k.lastIndexOf("."))))];
+  for (let i = 0; i < exts.length; i += 50) {
+    const part = exts.slice(i, i + 50);
+    const rows = db.all(`SELECT pages FROM library_items WHERE ${part.map(() => "instr(pages, ?) > 0").join(" OR ")}`, ...part.map((e) => `${e}"`));
+    for (const r of rows) for (const m of r.pages.matchAll(/"([0-9a-f]{64}\.[a-z0-9]{1,10})"/g)) if (want.has(m[1])) out.add(m[1]);
+  }
+  return out;
+}
+
+/** 여러 파일을 쓰는 예배(Map key → service id 배열) — 장·트랙·테마를 **한 번** 훑는다(파일 주소를 SQL에서 거르고 맞은 행만 JS로 가른다).
+ *  다시 확인용 — 색인을 믿지 않는다. 라이브러리 확인(libraryRefsAmong)도 한 번에 — 파일마다 훑으면 운영 모양 스테이징에서 지우기 실행이 DO CPU 30ms를 넘었다. */
+export function serviceRefsAmong(db, keys) {
+  const out = new Map(keys.map((k) => [k, new Set()]));
+  const hit = (id, text) => { if (!text) return; for (const k of keys) if (text.includes(`/uploads/${k}`)) out.get(k).add(id); };
+  for (let i = 0; i < keys.length; i += 24) {   // DO SQLite는 문장 하나에 바인딩 100개까지 — 24개 × 칸 둘
+    const part = keys.slice(i, i + 24).map((k) => `/uploads/${k}`);
+    const cond = (col) => part.map(() => `instr(${col}, ?) > 0`).join(" OR ");
+    for (const r of db.all(`SELECT service_id, background, elements FROM slides WHERE ${cond("background")} OR ${cond("elements")}`, ...part, ...part)) {
+      hit(r.service_id, r.background); hit(r.service_id, r.elements);
+    }
+    for (const r of db.all(`SELECT id, tracks, theme_overrides FROM services WHERE ${cond("coalesce(tracks, '')")} OR ${cond("coalesce(theme_overrides, '')")}`, ...part, ...part)) {
+      hit(r.id, r.tracks); hit(r.id, r.theme_overrides);
+    }
+  }
+  return new Map([...out].map(([k, v]) => [k, [...v]]));
+}
+
 /** 지울 차례(due)와 곧 지울 것(soon — 7일 안) — 영상·음원만, 행 순서 = 지우는 날이 이른 것부터 */
 export function planCleanup(db, rc, now = new Date()) {
   if (!rc?.policy || !Object.keys(rc.policy).length) return { today: kstDay(now), due: [], soon: [], all: [], kept: 0 };
@@ -101,12 +135,13 @@ export function planCleanup(db, rc, now = new Date()) {
   }
   const due = [], soon = [], all = [];
   let kept = 0;
+  const lib = libraryRefsAmong(db, rows.map((r) => r.key));
   for (const r of rows) {
     const svc = dates.get(r.key) || [];
     const keep = keepReason(shared.byKey.get(r.key), svc.map((s) => s.id), shared) || (r.pin_reason ? "PPT 라이브러리" : null);
     const ret = retentionOf(r, { today, serviceDates: svc.map((s) => s.date), policy: rc.policy, since: rc.since, keep });
     if (!ret.auto_delete) { kept++; continue; }
-    if (libraryRef(db, r.key)) { kept++; continue; }   // PPT 라이브러리 — 종류와 상관없이(영상·음원 몇십 개뿐이라 하나씩 봐도 짧다)
+    if (lib.has(r.key)) { kept++; continue; }   // PPT 라이브러리 — 종류와 상관없이(핀이 빠졌어도)
     const item = { key: r.key, kind: r.kind, name: r.name ?? null, bytes: r.bytes ?? 0, poster_key: r.poster_key ?? null,
       last_used: ret.last_used, used: lastUsedDay(r, svc.map((s) => s.date)), delete_on: ret.delete_on, days_left: ret.days_left, services: svc.length };
     all.push(item);
@@ -130,13 +165,13 @@ export function recheckDue(db, key, rc, _shared = null, now = new Date()) {
   if (!row || row.status !== "active") return { due: false, why: "not-active", services: [] };
   if (!canAutoDelete(row.kind)) return { due: false, why: "종류(영상·음원만 지운다)", services: [] };
   if (row.pinned || row.pin_reason) return { due: false, why: row.pin_reason === "library" ? "PPT 라이브러리" : "고정", services: [] };
-  if (libraryRef(db, key)) return { due: false, why: "PPT 라이브러리", services: [] };
+  if (_shared?.lib ? _shared.lib.has(key) : libraryRef(db, key)) return { due: false, why: "PPT 라이브러리", services: [] };
   if (db.get("SELECT 1 FROM settings WHERE instr(value, ?) > 0 LIMIT 1", k)) return { due: false, why: "설정(저장한 배경 등)", services: [] };
   if (db.get("SELECT 1 FROM templates WHERE instr(spec, ?) > 0 LIMIT 1", k)) return { due: false, why: "디자인 템플릿", services: [] };
-  const ids = db.all("SELECT DISTINCT service_id AS id FROM slides WHERE instr(background, ?) > 0 OR instr(elements, ?) > 0 " +
+  const ids = _shared?.refs?.get(key) ?? db.all("SELECT DISTINCT service_id AS id FROM slides WHERE instr(background, ?) > 0 OR instr(elements, ?) > 0 " +
     "UNION SELECT id FROM services WHERE instr(coalesce(tracks, ''), ?) > 0 OR instr(coalesce(theme_overrides, ''), ?) > 0", k, k, k, k).map((r) => r.id);
   if (ids.length) {
-    const base = baseServiceIds(db);   // 새로 읽는다(그 사이 제목을 "Base"로 바꿨거나 설정을 바꿨을 수 있다)
+    const base = _shared?.baseIds ?? baseServiceIds(db);   // 새로 읽는다(그 사이 제목을 "Base"로 바꿨거나 설정을 바꿨을 수 있다)
     for (const id of ids) if (base.has(id)) return { due: false, why: "Base 예배", services: ids };
   }
   const dates = ids.length ? db.all(`SELECT date FROM services WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids).map((r) => r.date) : [];
@@ -183,15 +218,19 @@ export async function runCleanup({ db, bucket, mode, max = DEFAULT_MAX, live = f
     // 기록 = 지울 차례인 것(처음 켠 날이 있을 때) 또는 "오늘 켜면" 먼저 지울 것 50개
     const detail = (plan.due.length ? plan.due : plan.all.slice(0, 50)).map(({ key, name, kind, bytes, delete_on }) => ({ key, name, kind, bytes, delete_on, action: "would-delete" }));
     log(db, { run_at: at, mode, outcome: "reported", due: plan.due.length, bytes: plan.due.reduce((n, d) => n + (d.bytes || 0), 0), detail });
-    return { outcome: "reported", due: plan.due.length, items: plan.due, since: rc.since, hypothetical: !!rc.hypothetical };
+    return { outcome: "reported", due: plan.due.length, items: plan.due, since: rc.since, hypothetical: !!rc.hypothetical,
+      upcoming: plan.all.length, upcoming_bytes: plan.all.reduce((n, d) => n + (d.bytes || 0), 0), first_delete_on: plan.all[0]?.delete_on ?? null };
   }
   const pick = plan.due.slice(0, max);
   const detail = [];
   // ③ 이번에 지울 파일을 **모두** 먼저 다시 확인한다(await 없음). 하나라도 오류면 아무것도 지우지 않는다.
   const go = [];
   try {
+    // 같은 동기 구간에서 한 번에 새로 읽는다(Base · 쓰는 예배) — 이 뒤 상태를 바꿀 때까지 await 없음
+    const keys = pick.map((d) => d.key);
+    const fresh = { baseIds: baseServiceIds(db), refs: serviceRefsAmong(db, keys), lib: libraryRefsAmong(db, keys) };
     for (const d of pick) {
-      const chk = recheckDue(db, d.key, rc, null, t);
+      const chk = recheckDue(db, d.key, rc, fresh, t);
       if (chk.due) { go.push(d); continue; }
       // 색인과 DB가 어긋났다(또는 그 사이 바뀌었다) — 지우지 않고, 그 예배들을 다시 색인하게 표시
       for (const id of chk.services) db.run("UPDATE media_usage_state SET dirty = 1 WHERE service_id = ? AND dirty = 0", id);

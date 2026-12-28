@@ -7,7 +7,7 @@ import { fakeR2 } from "./_fake-r2.js";
 import { createDoDb, DO_SQL } from "../src/do-runtime.js";
 import { UPLOAD_SQL } from "../src/uploads.js";
 import { migrateMediaLibrary, refreshUsage, listMedia, useMedia, deletedMediaIn } from "../src/media-library.js";
-import { migrateCleanup, libraryRef, cleanupMode, cleanupMax, retentionContext, planCleanup, recheckDue, runCleanup, cleanupReport, nextRunAt, dueNow, markRan } from "../src/media-cleanup.js";
+import { migrateCleanup, libraryRef, cleanupMode, cleanupMax, retentionContext, planCleanup, recheckDue, serviceRefsAmong, runCleanup, cleanupReport, nextRunAt, dueNow, markRan } from "../src/media-cleanup.js";
 import { migrate } from "../../core/db/migrate.js";
 import { migrateLibrary } from "../src/library.js";
 
@@ -220,7 +220,7 @@ describe("자동 정리 — 지우는 종류는 영상·음원만(오너 결정 
     const names = planCleanup(db, rc, NOW).due.map((d) => d.name).sort();
     expect(names).toEqual(["합성 옛 영상.mp4", "합성 옛 영상2.mp4", "합성 옛 음원.mp3"].sort());
     for (const n of ["합성 옛 이미지.png", "합성 옛 PDF.pdf", "합성 옛 GIF.gif", "합성 모르는 종류.bin"])
-      expect(recheckDue(db, keyOf(db, n), rc, { baseIds: new Set() }, NOW)).toMatchObject({ due: false });
+      expect(recheckDue(db, keyOf(db, n), rc, null, NOW)).toMatchObject({ due: false });
   });
 
   test("PPT·PDF에서 만든 그림 장(예배 안 이미지)은 지난 예배에서만 써도 그대로 — 실제로 지우기를 돌려도", async () => {
@@ -243,7 +243,7 @@ describe("자동 정리 — 지우는 종류는 영상·음원만(오너 결정 
     expect(libraryRef(db, f["옛 영상2"].key)).toBe(false);
     const rc = retentionContext(db, "delete");
     expect(planCleanup(db, rc, NOW).due.map((d) => d.name)).toEqual(["합성 옛 영상2.mp4"]);
-    expect(recheckDue(db, f["옛 영상"].key, rc, { baseIds: new Set() }, NOW)).toMatchObject({ due: false, why: "PPT 라이브러리" });
+    expect(recheckDue(db, f["옛 영상"].key, rc, null, NOW)).toMatchObject({ due: false, why: "PPT 라이브러리" });
     const r = await runCleanup({ db, bucket, mode: "delete", now: () => NOW });
     expect(r.deleted).toBe(1);
     expect(bucket.objects.has(`media/${f["옛 영상"].key}`)).toBe(true);
@@ -309,7 +309,7 @@ describe("자동 정리 — 안전장치", () => {
     const { db, bucket, files: f } = await standard();
     const rc = retentionContext(db, "delete");
     db.run("UPDATE settings SET value = ? WHERE key = 'backgrounds'", JSON.stringify([{ name: "합성 새 배경", background: { type: "video", url: f["옛 영상2"].url } }]));
-    expect(recheckDue(db, f["옛 영상2"].key, rc, { baseIds: new Set() }, NOW)).toMatchObject({ due: false });
+    expect(recheckDue(db, f["옛 영상2"].key, rc, null, NOW)).toMatchObject({ due: false });
   });
 
   test("다시 확인이 실패(오류)하면 이번 실행을 멈춘다 — 그 뒤 파일도 안 지운다", async () => {
@@ -317,7 +317,7 @@ describe("자동 정리 — 안전장치", () => {
     let calls = 0;   // 셋째 파일의 확인에서만 실패 — 앞의 두 파일도 지우지 않아야 한다
     const broken = new Proxy(db, {
       get(t, k) {
-        if (k === "all") return (sql, ...a) => { if (/UNION SELECT id FROM services/.test(sql) && ++calls === 3) throw new Error("합성 오류"); return t.all(sql, ...a); };
+        if (k === "get") return (sql, ...a) => { if (/FROM templates WHERE instr/.test(sql) && ++calls === 3) throw new Error("합성 오류"); return t.get(sql, ...a); };
         const v = t[k];
         return typeof v === "function" ? v.bind(t) : v;
       },
@@ -379,6 +379,20 @@ describe("자동 정리 — 안전장치", () => {
     expect(planCleanup(db, rc, NOW).due.some((d) => d.key === f["옛 영상"].key)).toBe(true);
     db.run("UPDATE services SET title = '합성 지난 예배 base' WHERE id = 'S1'");
     expect(recheckDue(db, f["옛 영상"].key, rc, null, NOW)).toMatchObject({ due: false, why: "Base 예배" });
+  });
+
+  test("한 번에 훑기(serviceRefsAmong) = 파일마다 묻기 — 장 배경·요소·트랙·테마", async () => {
+    const { db, files: f } = await standard();
+    const keys = db.all("SELECT key FROM media").map((r) => r.key);
+    const all = serviceRefsAmong(db, keys);
+    for (const k of keys) {
+      const u = `/uploads/${k}`;
+      const one = db.all("SELECT DISTINCT service_id AS id FROM slides WHERE instr(background, ?) > 0 OR instr(elements, ?) > 0 " +
+        "UNION SELECT id FROM services WHERE instr(coalesce(tracks, ''), ?) > 0 OR instr(coalesce(theme_overrides, ''), ?) > 0", u, u, u, u).map((r) => r.id).sort();
+      expect([...all.get(k)].sort()).toEqual(one);
+    }
+    expect([...all.values()].some((v) => v.length)).toBe(true);
+    expect(f).toBeTruthy();
   });
 
   test("발표 화면이 붙어 있어 건너뛴 기록은 하루 한 번", async () => {

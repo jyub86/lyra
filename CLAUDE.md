@@ -41,7 +41,8 @@
 > - **지워진 파일**: 편집기 = 장 속성 "이 장의 영상 1개: 4주 동안 쓰지 않아 지워졌습니다"(`#insp-missing`) · 배경/트랙 보관 줄 · 올린 파일 목록에서 빠짐. **발표 출력엔 아무것도 없다**: 배경 영상 = 이전 배경 그대로(v4.42) · 영상 요소 = 못 받으면 상자째 감춤(`.el-video.el-missing` — 검정 바탕이 크로마키에 남지 않게) · 음원 = 소리 없음.
 > - 관리자: 올린 파일 창 → **[자동 정리 미리 보기…]**(report·delete일 때만) = 도구 `media_cleanup_report`(`min_role: "admin"` · `remote:false` — 지우는 날 순 100개 · 수 · 크기 · 최근 실행). 원격 MCP 목록 수 그대로. 표 `media_cleanup_log`(200줄 · 이름은 DO 안에만, Cloudflare 로그엔 수만).
 >   `/_migrate/media-cleanup`(이전 도구 토큰이 있을 때만 — 운영은 은퇴) = 지금 한 번(스위치보다 세게 못 돈다). 시험 시계 `LYRA_MEDIA_CLEANUP_CLOCK_DAYS`는 localhost 개발 우회 또는 스테이징 전용 `LYRA_MEDIA_CLEANUP_TEST_CLOCK=1`에서만.
-> - 켜기·끄기·되돌리기 = `cloud/README.md` "자동 정리". 시험: `tests/media-retention.test.js` · `cloud/test/media-cleanup.test.js` 35(KST 경계 · 보호 · 막 고른 파일 · 확인 실패 = 0개 · 상한 · R2 실패 · 되살아남 · Base 새로 읽기 · report 화면) · **`cloud/test/e2e-cleanup.js` 52개**(wrangler dev 8803 · 데스크톱/아이패드 820/휴대폰 390 · 발표 출력 배경·영상 요소 · 되살리기 알림 · 관리자 미리 보기).
+> - 켜기·끄기·되돌리기 = `cloud/README.md` "자동 정리". 스테이징(운영 모양 합성 — 장 20,541): report 실행 DO CPU 6ms · delete 실행(상한 3) 15~25ms(다시 확인을 한 번에 훑기 전 29~38).
+  시험: `tests/media-retention.test.js` · `cloud/test/media-cleanup.test.js` 36(KST 경계 · 보호 · 막 고른 파일 · 확인 실패 = 0개 · 한 번에 훑기 = 파일마다 묻기 · 상한 · R2 실패 · 되살아남 · Base 새로 읽기 · report 화면) · **`cloud/test/e2e-cleanup.js` 52개**(wrangler dev 8803 · 데스크톱/아이패드 820/휴대폰 390 · 발표 출력 배경·영상 요소 · 되살리기 알림 · 관리자 미리 보기).
 
 > ⚠️ **v4.50 (올린 파일 보관함 — 이미 올린 영상·음원·이미지를 골라 다시 쓰기)** — 구현 기준(현행). 2026-12-28 오너 요청 "이미 사용했던 음원을 다시 쓰려면 또 올려야 해서 중복된다 · 며칠 뒤 삭제되는지도 보이면"
 > - **클라우드 편집자·관리자만**(설치판·검토자·자동화 봇·공개 보기 링크엔 없다): ⚙예배 → **올린 파일…**(`#media-open`, 보기만) · 사운드 탭 **올린 음원**(`#sound-pick`) · 영상 요소 속성 "올린 영상에서 고르기" ·

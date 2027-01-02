@@ -103,6 +103,21 @@ out.mcp = {
   add: await mcp("automation", "add_library_slides", { service_id: svc.service_id, item_id, pages: [1] }),
   create: await mcp("editor", "create_library_item", { title: "x", pages }),
 };
+// 주보 2부예배(build_weekly_service part 2)가 이 라이브러리 표(진짜 스키마 · DO 어댑터)에서 찬송 그림을 찾는다 — 봇 · 원격 MCP
+{
+  const { PART_BASE, insertContent, insertPartBase, partSpec } = await import("../../tests/fixtures/weekly-fixture.js");
+  insertContent(db); insertPartBase(db, 2);
+  await reg.execute("create_library_item", { title: "901장", category: "찬송가", pages: pages.slice(0, 2) }, ctx("editor"));
+  await reg.execute("create_library_item", { title: "합성 첫 줄 (합성 주제곡)", category: "찬양", pages }, ctx("editor"));
+  await bucket.put("media/synthetic-table.png", new Uint8Array([1]));
+  const spec = { ...partSpec(), announcements: [{ text: "합성 광고" }], theme_praise: { title: "합성 주제곡", pages: 3 } };
+  const call = async () => JSON.parse((await callTool("build_weekly_service", { spec, part: 2, base_service_id: PART_BASE[2] },
+    reg.makeCtx({ db, storage, events, local: false, readonly: false, actor: mcpActor({ ...who("automation"), via: "mcp" }), cloud: { uploads } }), { surface: "remote" })).content[0].text);
+  const a = await call(), b = await call();
+  const urls = (await reg.execute("get_service", { service_id: a.service_id }, ctx("editor"))).slides.flatMap((s) => s.elements.filter((e) => e.type === "image").map((e) => e.url));
+  const n = (i) => urls.filter((u) => u === `/uploads/${pages[i].key}`).length;
+  out.weekly = { status: a.status, again: b.status, same: a.service_id === b.service_id, page_uses: [n(0), n(1), n(2)], not_in_library: a.not_in_library.map((x) => x.number) };
+}
 out.del = {
   automation: await code(reg.execute("delete_library_item", { item_id }, ctx("automation"))),
   editor: (await reg.execute("delete_library_item", { item_id }, ctx("editor"))).deleted,

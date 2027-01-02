@@ -1,0 +1,240 @@
+// 토요일 실행 — scripts/weekly-services.js(만들기 · 보고 파일) · weekly-bulletin-cron.sh · fetch-bulletin.js의 PDF 고르기.
+// 클라우드는 가짜(함수 또는 로컬 HTTP 서버), 글자는 모두 합성. Claude도 가짜 실행파일이다.
+import { test, expect, describe, beforeEach, afterAll } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { build, comingSunday, loadWeeklyConfig, toMarkdown } from "../scripts/weekly-services.js";
+import { client } from "../scripts/lyra-remote.js";
+import { pickBulletin, dateOf } from "../scripts/fetch-bulletin.js";
+import { partSpec } from "./fixtures/weekly-fixture.js";
+
+const ROOT = join(import.meta.dir, "..");
+const dirs = [];
+let dir;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(dir); });
+afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+const config = { bases: { 1: "B1", 2: "B2" }, theme_praise: { title: "합성 주제곡", pages: 12 } };
+const json = (p) => JSON.parse(readFileSync(p, "utf8"));
+const fail = (msg, exit) => Object.assign(new Error(msg), { exit });
+
+// 가짜 클라우드: 도구와 같은 약속(part마다 하나, 있으면 exists). hook(args)이 던지면 그 호출은 실패.
+function cloud(hook = () => {}, { byTool = true } = {}) {
+  const made = {}, calls = [];
+  const answer = (args) => {
+    const head = { part: args.part, title: `합성 ${args.part}부`, total: 10 };
+    const found = { missing: [{ key: "prayer", label: "기도 맡은 분", kind: "bulletin" }], not_in_library: [{ where: "찬송 2", number: 902, title: "합성", used: "lyrics" }], checks: ["합성 확인"], warnings: [] };
+    if (args.dry_run) return { ...head, status: "planned", ...found, existing: made[args.part] ? { service_id: made[args.part], title: head.title } : null };
+    const slots = [{ key: "praise_main", label: "찬양 곡", filled: false, before_slide_id: "s9", position_now: 9 }];
+    const gap = { key: "praise_main", label: "찬양 곡", kind: "song" };
+    if (made[args.part]) return { ...head, status: "exists", by_tool: byTool, service_id: made[args.part], slots, missing: [gap], not_in_library: [] };
+    made[args.part] = `NEW${args.part}`;
+    return { ...head, status: "created", service_id: made[args.part], slots, missing: [{ key: "prayer", label: "기도 맡은 분", kind: "bulletin" }, gap],
+      not_in_library: [{ where: "찬송 2", number: 902, title: "합성", used: "lyrics" }], checks: ["합성 확인"], warnings: [] };
+  };
+  return { made, calls, answer, call: async (name, args) => {
+    calls.push({ name, part: args.part, dry: !!args.dry_run, spec: args.spec });
+    const after = await hook(args, calls.length);
+    const r = answer(args);
+    if (after === "lost") throw fail("응답을 못 받음", 4);   // 서버는 만들었는데 답을 못 받은 경우
+    return r;
+  } };
+}
+const run = (c, more = {}) => build({ spec: partSpec(), config, c, dir, ...more });
+
+describe("만들기와 보고", () => {
+  test("둘 다 만들고 같은 내용을 latest-report와 날짜 폴더에 쓴다", async () => {
+    const c = cloud();
+    const r = await run(c, { spec: { ...partSpec(), theme_praise: undefined, notes: ["합성 메모"] } });
+    expect(r.status).toBe("ok");
+    expect(c.calls.map((x) => [x.part, x.dry])).toEqual([[1, true], [2, true], [1, false], [2, false]]);
+    expect(c.calls[0].spec.notes).toBeUndefined();                       // 메모는 보고에만
+    expect(c.calls[0].spec.theme_praise).toEqual(config.theme_praise);   // 그해 주제찬양은 설정에서
+    const latest = json(join(dir, "latest-report.json"));
+    expect(latest).toEqual(json(join(dir, "2030-03-03", "report.json")));
+    expect(latest).toMatchObject({ date: "2030-03-03", status: "ok", notes: ["합성 메모"] });
+    expect(latest.parts[0].slots[0].before_slide_id).toBe("s9");
+    const md = readFileSync(join(dir, "latest-report.md"), "utf8");
+    for (const t of ["1부·2부 모두 준비됨", "기도 맡은 분", "902장", "가사 장으로", "합성 확인", "합성 메모", "NEW1"]) expect(md).toContain(t);
+    expect(r.how_to_fill).toContain("before_slide_id");
+  });
+
+  test("다시 돌려도 첫 보고의 확인할 것·없는 찬송이 사라지지 않는다", async () => {
+    const c = cloud();
+    await run(c);
+    const r = await run(c);
+    expect(r.parts[0]).toMatchObject({ status: "created", checks: ["합성 확인"], not_in_library: [{ number: 902 }] });
+    expect(r.parts[0].missing.map((m) => m.key)).toEqual(["prayer", "praise_main"]);
+    expect(Object.keys(c.made).length).toBe(2);
+  });
+
+  test("dry-run은 만들지 않고 latest-report를 건드리지 않는다", async () => {
+    const c = cloud();
+    const r = await run(c, { dryRun: true });
+    expect([r.status, c.calls.every((x) => x.dry)]).toEqual(["dry-run", true]);
+    expect(existsSync(join(dir, "latest-report.json"))).toBe(false);
+    expect(existsSync(join(dir, "2030-03-03", "dry-run-report.md"))).toBe(true);
+  });
+
+  test("한 부의 스펙이 틀리면 아무것도 안 만들고, 마지막 시도(partial)에서는 되는 부라도 만든다", async () => {
+    const c = cloud((a) => { if (a.part === 2) throw fail("교독문 없음: 999", 6); });
+    const r = await run(c);
+    expect([r.status, c.made]).toEqual(["failed", {}]);
+    expect(r.parts[1].error).toContain("교독문 없음");
+    const p = await run(c, { partial: true });
+    expect([p.status, c.made]).toEqual(["partial", { 1: "NEW1" }]);
+    // 이미 만든 부는 다른 부가 계속 틀려도 보고에 남는다
+    expect((await run(c)).parts[0]).toMatchObject({ service_id: "NEW1", checks: ["합성 확인"] });
+  });
+
+  test("답을 못 받아도 한 번 더 불러 하나만 만든다 · 계속 끊기면 실패로 남긴다", async () => {
+    let lost = 0;
+    const c = cloud((a) => (!a.dry_run && a.part === 1 && !lost++ ? "lost" : null));
+    const r = await run(c);
+    expect(r).toMatchObject({ status: "ok", parts: [{ status: "exists", service_id: "NEW1" }, { status: "created" }] });
+    // 만든 답을 못 받았어도 확인할 것·빠진 것은 이번 미리 보기에서 잇는다
+    expect(r.parts[0]).toMatchObject({ checks: ["합성 확인"], not_in_library: [{ number: 902 }] });
+    expect(r.parts[0].missing.map((m) => m.key)).toEqual(["prayer", "praise_main"]);
+    const down = await run(cloud(() => { throw fail("연결 실패", 4); }));
+    expect(down).toMatchObject({ status: "failed", error: "연결 실패", exit: 4 });
+    expect(json(join(dir, "latest-report.json")).status).toBe("failed");
+    expect(json(join(dir, "2030-03-03", "report.json")).status).toBe("ok");   // 만든 예배의 보고는 덮지 않는다
+  });
+
+  test("사람이 만든 예배면 이번 스펙의 확인할 것을 붙이지 않는다", async () => {
+    const c = cloud(() => {}, { byTool: false }); c.made[1] = "HUMAN";
+    expect((await run(c)).parts[0]).toMatchObject({ status: "exists", service_id: "HUMAN", missing: [{ key: "praise_main" }] });
+    expect(json(join(dir, "latest-report.json")).parts[0].checks).toBeUndefined();
+  });
+
+  test("한 부만 다시 돌려도 다른 부의 결과가 남는다", async () => {
+    const c = cloud();
+    await run(c);
+    const r = await run(c, { parts: [2] });
+    expect([r.status, r.parts.map((p) => p.part), r.parts[0].checks]).toEqual(["ok", [1, 2], ["합성 확인"]]);
+  });
+
+  test("답을 받다 끊긴 것도 연결 실패(4)로 본다 — 다시 부르게", async () => {
+    const broken = async () => new Response(new ReadableStream({ start(s) { s.enqueue(new TextEncoder().encode("{")); s.error(new Error("끊김")); } }));
+    const c = client({ server: { url: "http://127.0.0.1:1/mcp" }, fetchImpl: broken });
+    const e = await c.call("whoami").catch((x) => x);
+    expect([e.exit, e.message.includes("연결하지 못했습니다")]).toEqual([4, true]);
+  });
+
+  test("예전 Worker(part를 모른다)면 만들기 전에 멈춘다", async () => {
+    const c = cloud(); const calls = [];
+    const r = await run({ call: async (_n, a) => { calls.push(a.dry_run); return { ...c.answer(a), part: undefined }; } });
+    expect([r.status, calls]).toEqual(["failed", [true]]);
+    expect(r.error).toContain("예전 버전");
+  });
+
+  test("광고 그림: 없는 파일이면 부르기 전에 멈춘다", async () => {
+    const c = cloud();
+    const r = await run(c, { spec: { ...partSpec(), announcements: [{ image: "없음.png" }] }, specDir: dir });
+    expect([r.status, c.calls.length, r.exit]).toEqual(["failed", 0, 2]);
+    // 마지막 시도에서는 그림만 빼고 만들고 적는다
+    const last = await run(c, { spec: { ...partSpec(), announcements: [{ text: "글", image: "없음.png" }] }, specDir: dir, partial: true });
+    expect([last.status, last.notes.join().includes("없음.png"), c.calls[0].spec.announcements]).toEqual(["ok", true, [{ text: "글" }]]);
+  });
+});
+
+test("다가오는 주일(KST) · 설정이 없는 해는 실패", () => {
+  expect(comingSunday(Date.parse("2027-01-09T09:17:00+09:00"))).toBe("2027-01-10");
+  expect(comingSunday(Date.parse("2027-01-10T00:30:00+09:00"))).toBe("2027-01-10");
+  expect(comingSunday(Date.parse("2027-01-10T23:59:00+09:00"))).toBe("2027-01-10");
+  expect(comingSunday(Date.parse("2027-01-11T00:00:00+09:00"))).toBe("2027-01-17");
+  const p = join(dir, "weekly.json");
+  expect(() => loadWeeklyConfig("2030-03-03", p)).toThrow("설정 파일이 없습니다");
+  writeFileSync(p, JSON.stringify({ 2030: config }));
+  expect(loadWeeklyConfig("2030-03-03", p)).toEqual(config);
+  expect(() => loadWeeklyConfig("2031-01-05", p)).toThrow("2031년");
+  expect(toMarkdown({ date: "2030-03-03", status: "running" })).toContain("실행 중");
+});
+
+test("글 제목에서 날짜 읽기", () => {
+  expect([dateOf("2030년 3월 3일 교회소식"), dateOf("합성 공지")]).toEqual(["2030-03-03", null]);
+});
+
+test("PDF 첨부가 여러 개면 호수·날짜로 주보를 고르고, 못 정하면 멈춘다", () => {
+  const a = (name) => ({ name, url: `https://example.org/${encodeURIComponent(name)}` });
+  const form = a("합성 신청서.pdf"), b = a("2030년(70-9호) 3월 3일.pdf"), img = a("그림.png");
+  expect(pickBulletin([img, form], "2030-03-03").pdf).toBe(form);
+  expect(pickBulletin([form, b], "2030-03-03").pdf).toBe(b);
+  expect(pickBulletin([form, a("13월 3일 표.pdf"), a("3월 3일 주보.pdf".normalize("NFD"))], "2030-03-03").pdf.url).toContain("3");
+  expect(pickBulletin([form, a("안내.pdf")], "2030-03-03").error).toContain("1) 합성 신청서.pdf, 2) 안내.pdf");
+  expect(pickBulletin([form, b], "2030-03-03", 1).pdf).toBe(form);
+  expect(pickBulletin([form], "2030-03-03", 2).error).toContain("없습니다");
+  expect(pickBulletin([img], "2030-03-03").error).toContain("PDF 첨부가 없습니다");
+});
+
+// 실제 셸 스크립트를 가짜 Claude·가짜 클라우드로 — 알림은 끈다(LYRA_NOTIFY=0), 로그·보고는 임시 폴더.
+describe.skipIf(!existsSync("/bin/zsh"))("weekly-bulletin-cron.sh", () => {
+  const sunday = comingSunday();
+  async function cron({ claude = "", target = "cloud", role = "automation", c = cloud(), weekly = { [sunday.slice(0, 4)]: config }, env = {} } = {}) {
+    const server = Bun.serve({ port: 0, async fetch(req) {
+      const { id, params } = await req.json();
+      const reply = (v, isError) => Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }], isError } });
+      if (params.name === "whoami") return reply({ kind: "bot", id: "bot:synthetic", role, readonly: false });
+      try { return reply(await c.call(params.name, params.arguments)); } catch (e) { return reply(e.message, true); }
+    } });
+    const bin = join(dir, "claude");
+    writeFileSync(bin, `#!/bin/sh\necho "$@" > "${dir}/claude-args"\nmkdir -p "${dir}/${sunday}"\n${claude}\n`); chmodSync(bin, 0o755);
+    writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { lyra: { type: "http", url: `http://127.0.0.1:${server.port}/mcp` } } }));
+    writeFileSync(join(dir, "weekly.json"), JSON.stringify(weekly));
+    try {
+      const p = Bun.spawn(["/bin/zsh", join(ROOT, "scripts/weekly-bulletin-cron.sh")], { stdout: "pipe", stderr: "pipe", env: { ...process.env, LYRA_ROOT: ROOT,
+        LYRA_LOG_DIR: dir, LYRA_CLAUDE_BIN: bin, LYRA_MCP_CONFIG: join(dir, "mcp.json"), LYRA_WEEKLY_CONFIG: join(dir, "weekly.json"), LYRA_TARGET: target, LYRA_NOTIFY: "0", ...env } });
+      const code = await p.exited;
+      return { code, c, report: json(join(dir, "latest-report.json")), log: readFileSync(join(dir, "cron.log"), "utf8") };
+    } finally { server.stop(true); }
+  }
+  const specFile = () => { const p = join(dir, "made-spec.json"); writeFileSync(p, JSON.stringify(partSpec(sunday))); return p; };
+
+  test("Claude가 스펙만 쓰고 죽어도 마무리가 둘 다 만든다 · MCP는 주지 않는다", async () => {
+    const r = await cron({ claude: `cp "${specFile()}" "${dir}/${sunday}/spec.json"; exit 9` });
+    expect([r.code, r.report.status, r.report.date]).toEqual([0, "ok", sunday]);
+    expect(r.c.made).toEqual({ 1: "NEW1", 2: "NEW2" });
+    for (const p of r.report.parts) expect(p.checks[0]).toContain("종료코드 9");   // 마지막 확인을 못 한 스펙이라고 알린다
+    const args = readFileSync(join(dir, "claude-args"), "utf8");
+    expect(args).toContain("--strict-mcp-config");
+    expect(args).not.toMatch(/--mcp-config |mcp__/);
+  }, 30_000);
+
+  test("Claude가 도는 동안은 '실행 중' · 시간 제한에 걸리면 멈추고 저장된 스펙으로 · 이미 끝났으면 마무리는 아무것도 안 한다", async () => {
+    const r = await cron({ env: { LYRA_CLAUDE_TIMEOUT: "1" }, claude: `cp "${dir}/latest-report.json" "${dir}/during.json"; cp "${specFile()}" "${dir}/${sunday}/spec.json"; exec sleep 20` });
+    expect(json(join(dir, "during.json"))).toMatchObject({ status: "running", date: sunday });
+    expect([r.code, r.report.status, r.report.parts[0].checks[0].includes("종료코드 124")]).toEqual([0, "ok", true]);
+    const done = await cron({ claude: `bun run "${ROOT}/scripts/weekly-services.js" build "${specFile()}"` });
+    expect([done.code, done.c.calls.length, done.report.parts[0].checks]).toEqual([0, 4, ["합성 확인"]]);
+    expect(done.log).toContain("이미 끝남");
+  }, 40_000);
+
+  test("다른 주일 스펙·local 대상은 거절 · bun이 스크립트를 못 돌리면 셸이 실패를 적는다", async () => {
+    const cli = async (env, ...a) => { const p = Bun.spawn(["bun", join(ROOT, "scripts/weekly-services.js"), ...a], { stdout: "pipe", stderr: "pipe", env: { ...process.env, LYRA_LOG_DIR: dir, LYRA_TARGET: "cloud", ...env } }); return [await p.exited, await new Response(p.stderr).text()]; };
+    const old = join(dir, "old.json"); writeFileSync(old, JSON.stringify(partSpec("2030-03-03")));
+    const [c1, e1] = await cli({}, "build", old), [c2, e2] = await cli({ LYRA_TARGET: "local" }, "build", specFile());
+    expect([c1, e1.includes("이번 주일"), c2, e2.includes("local")]).toEqual([2, true, 2, true]);
+    mkdirSync(join(dir, sunday), { recursive: true }); writeFileSync(join(dir, sunday, "spec.json"), JSON.stringify(partSpec("2030-03-03")));
+    expect((await cli({}, "finish"))[0]).toBe(2);
+    writeFileSync(join(dir, "latest-report.json"), JSON.stringify({ date: sunday, status: "ok" }));
+    const r = await cron({ env: { LYRA_ROOT: dir } });
+    expect([r.code, r.report.status, r.report.date]).toEqual([1, "failed", null]);
+  }, 40_000);
+
+  test("스펙이 없으면 실패로 남는다(지난주 보고가 남아 있어도)", async () => {
+    writeFileSync(join(dir, "latest-report.json"), JSON.stringify({ date: "2030-01-06", status: "ok" }));
+    const r = await cron({ claude: "exit 0" });
+    expect([r.code, r.report.status, r.report.date]).toEqual([2, "failed", sunday]);
+    expect(r.report.error).toContain("스펙이 없습니다");
+  }, 30_000);
+
+  test("한 부만 되면 7 · 역할이 다르거나 대상이 local이면 Claude를 부르지 않는다", async () => {
+    const half = await cron({ claude: `cp "${specFile()}" "${dir}/${sunday}/spec.json"`, c: cloud((a) => { if (a.part === 2) throw new Error("합성 오류"); }) });
+    expect([half.code, half.report.status]).toEqual([7, "partial"]);
+    rmSync(join(dir, "claude-args"));
+    for (const [opt, code] of [[{ role: "reviewer" }, 5], [{ target: "local" }, 2]]) {
+      const r = await cron(opt);
+      expect([r.code, r.report.status, existsSync(join(dir, "claude-args"))]).toEqual([code, "failed", false]);
+    }
+  }, 40_000);
+});

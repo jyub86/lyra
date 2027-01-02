@@ -256,6 +256,10 @@ describe("도구(따로 뜬 프로세스)", () => {
   const run = Bun.spawnSync(["bun", "run", new URL("./_library-probe.js", import.meta.url).pathname], { stdout: "pipe", stderr: "pipe" });
   const out = JSON.parse(String(run.stdout).trim().split("\n").pop() || "{}");
 
+  test("주보 2부예배: 찬송·주제찬양을 라이브러리 그림으로, 다시 돌려도 하나", () => {
+    expect(out.weekly).toEqual({ status: "created", again: "exists", same: true, page_uses: [2, 2, 1], not_in_library: [902, 904] });
+  });
+
   test("역할: 찾기 = 검토자 이상 · 넣기 = 자동화 이상 · 올리기·고치기·지우기 = 편집자 이상", () => {
     expect(run.exitCode).toBe(0);
     expect(out.search).toEqual({ reviewer: "ok", automation: "ok", editor: "ok", admin: "ok" });

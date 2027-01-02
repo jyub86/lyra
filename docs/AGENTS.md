@@ -23,7 +23,8 @@ bun run mcp          # stdio MCP 서버. 설치판에서 쓸 수 있는 도구�
 - `whoami`로 지금 누구로 보이는지(역할·읽기 전용 여부)를 확인할 수 있다.
 - 주보로 그 주 예배를 만들 때는 `build_weekly_service(spec, base_service_id, dry_run: true)`로 먼저 계획을 보고
   같은 인자로 `dry_run: false`. Base를 본떠 한 번에(한 트랜잭션) 만들고, 손대기 전 Base는 `get_service_snapshots`에 남는다.
-  광고 이미지는 `upload_media`로 먼저 올린 url을 넣는다.
+  광고 이미지는 `upload_media`로 먼저 올린 url을 넣는다. 2027년부터는 `part: 1`·`part: 2`로 부마다 예배 하나씩
+  (`docs/weekly-bulletin-2027.md`) — 결과의 `missing`·`slots`가 아직 빈 자리다.
 
 ### CLI (셸 / cron / 스크립트)
 ```bash

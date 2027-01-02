@@ -47,7 +47,7 @@ export function client({ server = loadConfig(), fetchImpl = fetch } = {}) {
   const url = server.url;
   const origin = new URL(url).origin;
   async function rpc(method, params = {}) {
-    let res;
+    let res, text;
     try {
       res = await fetchImpl(url, {
         method: "POST",
@@ -58,10 +58,10 @@ export function client({ server = loadConfig(), fetchImpl = fetch } = {}) {
           "io.modelcontextprotocol/clientInfo": { name: "lyra-remote", version: "1" }, "io.modelcontextprotocol/clientCapabilities": {} } } }),
         redirect: "manual",
       });
+      text = await res.text();   // 답을 받다 끊긴 것도 연결 실패(4)다 — 서버는 이미 썼을 수 있다
     } catch (e) {
       throw new Fail(4, `클라우드 Lyra에 연결하지 못했습니다(${origin}): ${e.message}`);
     }
-    const text = await res.text();
     // Access가 막으면 로그인 화면으로 돌려보내거나(302) 401/403을 준다.
     if (res.status === 401 || res.status === 403 || (res.status >= 300 && res.status < 400)) {
       let why = "";

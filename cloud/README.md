@@ -268,14 +268,12 @@ bun run cloud/test/e2e-editor.js          # 17개(구글 크롬 + ffmpeg 필요)
 
 ### 주보 자동화를 클라우드로(설계 3.7.6)
 
-`.claude/skills/weekly-bulletin/SKILL.md`와 `scripts/weekly-bulletin-cron.sh`는 **대상**을 본다: `LYRA_TARGET` 또는
-`~/.config/lyra/target`(`cloud` | `local`, 없으면 local). 설치판으로 되돌리려면 이 파일을 `local`로 바꾸면 된다
-(같은 `build_weekly_service` 도구라 결과가 같다 — `tests/weekly-regression.js`).
+2027년부터 1부·2부 예배를 따로 만든다 — 순서·보고 파일·설정(`~/.config/lyra/weekly.json`)·켜고 되돌리는 법은 **`docs/weekly-bulletin-2027.md`**.
+`scripts/weekly-bulletin-cron.sh`는 **대상**(`LYRA_TARGET` 또는 `~/.config/lyra/target`)이 `cloud`가 아니면 만들지 않고 실패를 알린다(설치판은 읽기 전용이다).
 
-cloud일 때 cron은 ① `scripts/lyra-remote.js check --expect-role automation`(whoami)을 먼저 부르고 — 401/403·멤버 아님·연결 실패·읽기 전용이면
-**Claude를 부르지 않고** 이유를 알림으로 띄우고 끝낸다(종료코드 3 인증 · 4 연결 · 5 역할/모드) ② 통과하면 `claude -p … --mcp-config
-~/.config/lyra/mcp-cloud.json --strict-mcp-config --allowedTools … mcp__lyra`로 원격 MCP만 쓰게 한다. 스킬은 광고 이미지를
-`lyra-remote.js upload`로 올리고 `mcp__lyra__build_weekly_service`를 dry_run → 실제 순서로 부른다.
+cron은 ① `scripts/lyra-remote.js check --expect-role automation`(whoami)을 먼저 부르고 — 401/403·멤버 아님·연결 실패·읽기 전용이면
+**Claude를 부르지 않고** 이유를 알림·보고 파일로 남기고 끝낸다(종료코드 3 인증 · 4 연결 · 5 역할/모드) ② 통과하면 Claude가 주보를 읽어 `spec.json`을 쓰고
+`scripts/weekly-services.js`를 돌린다. Claude에는 MCP를 주지 않는다 — 광고 이미지 올리기와 `build_weekly_service` 호출(부마다 dry_run → 실제)은 그 스크립트가 아래 설정으로 한다.
 
 설정(오너의 맥, 한 번):
 
@@ -297,7 +295,7 @@ secret=$(security find-generic-password -s lyra-mcp -a client-secret -w) || exit
 printf '{"CF-Access-Client-Id":"%s","CF-Access-Client-Secret":"%s"}' "$id" "$secret"
 ```
 
-`~/.config/lyra/mcp-cloud.json`(Claude Code `--mcp-config` 형식 — `lyra-remote.js`도 같은 파일을 읽는다):
+`~/.config/lyra/mcp-cloud.json`(Claude Code `--mcp-config` 형식 — `lyra-remote.js`·`weekly-services.js`가 읽는다):
 
 ```json
 { "mcpServers": { "lyra": { "type": "http", "url": "https://<lyra 주소>/mcp",
@@ -665,6 +663,7 @@ CPU는 `wrangler tail --format json`의 `cpuTime`(호출마다 ms 정수). 계�
 |---|---|
 | Access 없이 접속 | 302 → Access 로그인(편집기·`/mcp`·`/api/download` 모두) |
 | 원격 MCP 봇(서비스 토큰 → headersHelper → 키체인) | `lyra-remote.js check` 통과 · 업로드 0.7초 · `build_weekly_service` dry_run 211ms / 실제 43장 399ms(DO CPU 9 / **11ms**) · 남의 예배 `remove_slide` FORBIDDEN |
+| **1부·2부 따로 만들기**(2027-01-02, `weekly-services.js` → `build_weekly_service(part)` — 합성, 부마다 요청 하나) | 두 부 미리 보기 1.3초 · 실제(광고 그림 올리기 포함) 2.4초 · 다시 돌리기 1.7초(새로 만든 예배 0) / 요청당 Worker CPU 0~5ms · DO CPU 미리 보기 3~8ms · 실제 2부 48장 5~11ms · 108~110장 9~13ms(진짜 2부는 약 66장) · 모두 `ok` — 예전 한 예배(43장 11ms)와 비슷하다 |
 | `/uploads` 영상 28MB 전체 · Range 1MB | Worker CPU 0~2ms(R2 본문을 그대로 돌려줘 JS를 안 거친다) |
 | **첫 배포 media 스캔**(R2 592개, 새 DO) — 100개 묶음 | 알람 **6번** · 알람당 DO CPU **3~6ms** · 모두 `ok`(예전 CRC32 계산 묶음: 13번 · 64~190ms) |
 | 새 DO의 첫 요청(스키마 만들기) | DO CPU 19ms(한 번만) |

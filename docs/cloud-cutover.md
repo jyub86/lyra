@@ -173,7 +173,8 @@
        - **보기 링크는 옮기지 않는다**(클라우드 DO에만 있는 `view_links` 표 — 설치판에는 공개 링크가 없다). 클라우드를 접으면 링크도 함께 멈춘다.
 4. [ ] Lyra를 끄고 → 지금 데이터 폴더를 옆으로 옮기고 → 새 데이터 폴더를 그 자리에 둔다(또는 `LYRA_DATA=<새 폴더>`). 새 폴더에는 `READONLY`가 없으므로
        켜면 바로 편집할 수 있다. (다른 설치판의 `READONLY`는 `bun run scripts/lyra-readonly.js off`로 지운다.)
-5. [ ] MCP·자동화 되돌리기: `echo local > ~/.config/lyra/target`(주보가 설치판 `build_weekly_service`로 간다 — 같은 도구라 결과가 같다),
+5. [ ] MCP·자동화 되돌리기: `echo local > ~/.config/lyra/target`(2027 순서는 클라우드에만 만든다 — cron이 실패를 알리고 아무것도 만들지 않는다.
+       설치판에서 예배를 만들려면 스크립트도 예전으로: `docs/weekly-bulletin-2027.md` "되돌리기"),
        Claude Code `claude mcp remove lyra -s user` → `claude mcp add lyra -s user -- bun run <저장소>/adapters/mcp.js`, Claude Desktop 커넥터 끄기.
 6. [ ] `npx wrangler secret delete LYRA_MIGRATE_TOKEN`. 클라우드 리소스는 바로 지우지 말고 한두 주 읽기 전용으로 둔다.
        공개를 바로 닫으려면 보기 링크 Bypass 앱만 지운다(`/v/`가 다시 Access 로그인으로 막힌다).

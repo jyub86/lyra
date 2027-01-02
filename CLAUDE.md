@@ -28,6 +28,16 @@
 >   프로필은 `-env:UserInstallation`(OS 무관). 미설치 시 명확 안내로 graceful. Windows: LibreOffice/poppler 설치+PATH.
 > - DB 마이그레이션은 **비파괴**(services에 theme_overrides·transition 컬럼 ALTER 추가, `core/db/index.js` ensureColumn).
 
+> ⚠️ **v4.52 (토요일 주보 자동화 — 2027 순서: 1부·2부 예배 따로)** — 구현 기준(현행). 2027-01-02 오너 결정. 순서 표·보고·설정·켜기·되돌리기 = **`docs/weekly-bulletin-2027.md`**
+> - `build_weekly_service(…, part: 1|2)` = 그 부의 예배 하나(한 트랜잭션). `part`가 없으면 예전 그대로(회귀 시험). 새 도구·표·설정 행 없음.
+>   조립은 `core/tools/weekly-part.js` — **허용 목록**: Base에서는 표지 · 순서 제목 · 사도신경 · 새가족(늘 숨김) · 찬양대 빈 장 · 마지막 그림만 온다(지난 곡·가사·광고가 남아 있어도 안 넘어간다).
+>   찬송·주제찬양·주제찬송 = PPT 라이브러리 장 그림(`core/lib/library-pages.js`, 분류 찬송가 "N장"), 없으면 가사 장 + `not_in_library`. 절 지정은 장수 = 절 수일 때만 그 장, 아니면 전체 + `checks`.
+>   같은 날짜·같은 부가 있으면 만들지 않는다(`status: "exists"`, 트랜잭션 안에서 다시 확인).
+> - 주보에 없는 곡·가사는 **장에 아무 글도 쓰지 않고** `missing`·`slots`(넣을 자리 = `before_slide_id`)로만 알린다.
+> - 나누기: Claude(스킬)는 `spec.json`만 쓴다 · Lyra 호출과 보고는 전부 `scripts/weekly-services.js`. 보고 = `data/bulletins/latest-report.{md,json}`(늘 같은 자리 — Lyra 봇이 09:45에 읽는다).
+>   Base id·그해 주제찬양은 맥의 `~/.config/lyra/weekly.json`(해마다 한 칸, 없으면 실패). Base 제목엔 "Base"(자동 정리 보호).
+> - 시험: `tests/weekly-part.test.js` · `tests/weekly-services.test.js`(가짜 클라우드 + 진짜 zsh cron) · `cloud/test/library.test.js`(DO 어댑터) · `cloud/test/e2e-mcp.js` 4-2.
+
 > ⚠️ **v4.51 (올린 영상·음원 자동 정리 — 마지막으로 쓴 뒤 4주 · 스위치로 켠다)** — 구현 기준(현행). 2026-12-28 오너 결정 "영상·음원은 4주 뒤 삭제 · PPT용 PDF 같은 이미지는 지우면 안 된다"
 > - **배포만으로는 아무것도 안 지운다**: 교회 DO env `LYRA_MEDIA_CLEANUP` = `off`(기본 — 비었거나 모르는 값도) | `report`(하루 한 번 "켜면 지울 것"을 `media_cleanup_log`에 기록만) | `delete`(실제로). 상한 `LYRA_MEDIA_CLEANUP_MAX`(**하룻밤** 합계 — 기본 10 · 최대 100 · 수동 경로·알람 다시 돌기 포함, `do_meta media_cleanup_count`).
 >   **스위치는 배포 설정에 둔다**: `cloud/scripts/deploy-config.js --media-cleanup <모드> [--media-cleanup-max N]` — 값을 안 주면 지난번 `.wrangler.*.jsonc`의 값을 이어받고(다시 만들어도 조용히 꺼지지 않게) 만들 때·`bun run deploy` 직전에 배포할 값을 찍는다(`scripts/show-deploy-vars.js`).

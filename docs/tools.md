@@ -4,7 +4,7 @@
 > 개념 모델·연결 방법·워크플로우는 [AGENTS.md](./AGENTS.md) 참고.
 > 런타임에서 최신 스키마 확인: CLI `bun run cli schema <이름>`, MCP `tools/list`.
 
-총 **101개** 도구.
+총 **102개** 도구.
 
 ## 읽기 · 콘텐츠 검색 (LLM 그라운딩)
 
@@ -72,14 +72,16 @@ _(입력 없음)_
 
 ### `build_weekly_service` — 주보로 이번 주 예배 만들기  _(추가)_
 
-주보에서 읽은 스펙으로 그 주 예배 순서를 만든다. Base 예배를 본떠 순서 슬라이드의 글자(찬송·교독문·기도·헌금·성경봉독·찬양·말씀)를 바꾸고, 광고(교회소식)를 다시 짜고, 찬송 가사·교독문·성경 본문 슬라이드를 새로 만들어 Base 디자인을 입힌다. Base 스냅샷과 새 예배를 **한 번에** 쓴다(중간에 실패하면 아무것도 남지 않는다). dry_run=true면 쓰지 않고 바뀔 내용·장수·'손대지 않음' 목록만 돌려준다 — 먼저 dry_run으로 확인할 것. 광고 image는 이미 올린 url(/uploads/…)이다(설치판은 upload_media로 먼저 올린다). 주보 해석은 호출자가 한다 — 이 도구는 조립만 한다. 같은 날짜 예배가 이미 있는지는 list_services로 먼저 확인.
+주보에서 읽은 스펙으로 그 주 예배 순서를 만든다. Base 예배를 본떠 순서 슬라이드의 글자(찬송·교독문·기도·헌금·성경봉독·찬양·말씀)를 바꾸고, 광고(교회소식)를 다시 짜고, 찬송 가사·교독문·성경 본문 슬라이드를 새로 만들어 Base 디자인을 입힌다. Base 스냅샷과 새 예배를 **한 번에** 쓴다(중간에 실패하면 아무것도 남지 않는다). dry_run=true면 쓰지 않고 바뀔 내용·장수·'손대지 않음' 목록만 돌려준다 — 먼저 dry_run으로 확인할 것. 광고 image는 이미 올린 url(/uploads/…)이다(설치판은 upload_media로 먼저 올린다). part: 1 | 2를 주면 2027 순서로 **그 부 예배 하나**를 만든다(base_service_id = 그 부의 Base, 필수). 찬송·주제찬양은 PPT 라이브러리 그림으로 넣고(없으면 가사), 주보에 없는 찬양 곡·찬양대 가사는 자리만 비워 결과의 missing·slots로 알려 준다. 그 날짜·그 부 예배가 이미 있으면 만들지 않고 status:"exists"로 그 예배를 알려 준다(사람이 고친 것을 건드리지 않는다). 주보 해석은 호출자가 한다 — 이 도구는 조립만 한다. 같은 날짜 예배가 이미 있는지는 list_services로 먼저 확인.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `spec` | object | ✔ |  | 주보 스펙 (예: scripts/spec.example.json 모양) |
 | `base_service_id` | string |  |  | 본뜰 Base 예배 id. 생략하면 설정 weekly_base_service_id |
 | `title` | string |  |  | 새 예배 제목(생략 시 '<날짜> 주일오전예배') |
-| `worship_part` | string |  | `"1부"` |  |
+| `worship_part` | string |  | `"1부"` | part를 주면 그 부로 정해진다 |
+| `part` | integer (1\|2) |  |  | 2027 순서 — 1부 또는 2부 예배 하나. 생략하면 예전 통합 순서 |
+| `cover` | object |  |  | (part) 이 기간의 표지 영상 · 마지막 그림 — 이미 올린 url. 없거나 저장소에 없으면 Base의 것을 그대로 쓴다(결과의 cover가 false) |
 | `dry_run` | boolean |  | `false` | true면 쓰지 않고 계획만 돌려준다 |
 
 ### `get_service_snapshots` — 예배 스냅샷 보기  _(읽기)_
@@ -648,6 +650,8 @@ _(입력 없음)_
 | `loop` | boolean |  | `true` |  |
 | `volume` | number |  | `0.8` | 0~1 |
 | `fade_in` | number |  | `0.15` | 시작 페이드 시간(초). 0.15=바로 들림, 크게 주면 서서히 커진다 |
+| `play_start` | number |  |  | 파일 안 재생 시작 지점(초). 생략·null = 처음부터 |
+| `play_end` | number |  |  | 파일 안 재생 끝 지점(초). 생략·null = 파일 끝까지(반복이면 시작 지점으로 돌아간다) |
 
 ### `apply_update` — 업데이트 설치  _(설치판 전용 · 쓰기)_
 
@@ -847,6 +851,18 @@ _(입력 없음)_
 | `paths` | array[string] |  |  | 미리 변환할 파일 경로 배열 |
 | `force` | boolean |  | `false` | true면 이미 캐시돼 있어도 다시 변환 |
 
+### `present_media` — 발표 중 영상·음원 위치 옮기기·멈춤·재생  _(수정·삭제 · 원격 MCP 비노출)_
+
+발표 중인 세션의 발표 화면 모두에서 지금 장의 영상(영상 요소·소리 켠 배경 영상) 또는 재생 중인 사운드 트랙을 옮기거나(seek, t = 초) 멈추거나(pause) 다시 튼다(play). 위치는 그 영상·트랙의 재생 구간(play_start~play_end) 안으로 맞춰진다. key는 발표 화면이 알린 대상("t:<트랙 id>" · "v:<장 id>:<번째>" · "bg:<주소>") — 생략하면 지금 재생 중인 첫 대상. 발표 상태는 바꾸지 않는다(넘기기·블랙아웃 그대로). session을 생략하면 기본 세션.
+
+| 파라미터 | 타입 | 필수 | 기본값 | 설명 |
+|---|---|---|---|---|
+| `op` | string (seek\|pause\|play) | ✔ |  |  |
+| `t` | number |  |  | seek일 때 옮길 위치(초) |
+| `key` | string |  |  | 대상(발표 화면이 알린 key). 생략하면 지금 재생 중인 첫 대상 |
+| `session` | string |  |  | 발표 세션 id. 생략하면 기본 세션(예전 동작 — 세션이 하나뿐이던 때와 같다) |
+| `nonce` | integer |  |  | 보낸 쪽 요청 번호(에코에 그대로 실린다) |
+
 ### `present_set_service` — 발표할 예배 바꾸기(예전 이름)  _(수정·삭제 · 원격 MCP 비노출)_
 
 present_start의 예전 이름(스크립트 호환용) — 기본 세션(또는 session)에서 발표를 시작한다. 같은 예배면 위치를 유지하고, 다르면 그 예배의 첫 장부터. 편집기는 더 이상 예배를 열 때 이 도구를 부르지 않는다.
@@ -951,13 +967,13 @@ data/source/ 의 원본 파일을 지금 DB에 등록한다. 이미 등록된 �
 
 ### `update_track` — 사운드 트랙 고치기  _(수정·삭제)_
 
-사운드 트랙을 수정한다(name/url/start_slide_id/end_slide_id/loop/volume). end_slide_id를 null로 주면 예배 끝까지.
+사운드 트랙을 수정한다(name/url/start_slide_id/end_slide_id/loop/volume/fade_in/play_start/play_end). end_slide_id를 null로 주면 예배 끝까지. play_start·play_end = 음악 파일 안의 재생 구간(초, null = 파일 처음·끝). url을 바꾸면서 구간을 같이 주지 않으면 구간은 지워진다.
 
 | 파라미터 | 타입 | 필수 | 기본값 | 설명 |
 |---|---|---|---|---|
 | `service_id` | string | ✔ |  |  |
 | `track_id` | string | ✔ |  |  |
-| `fields` | object | ✔ |  | { name?, url?, start_slide_id?, end_slide_id?, loop?, volume?, fade_in? } |
+| `fields` | object | ✔ |  | { name?, url?, start_slide_id?, end_slide_id?, loop?, volume?, fade_in?, play_start?, play_end? } |
 
 ### `upgrade_template_params` — 템플릿 입력칸 만들기  _(수정·삭제)_
 

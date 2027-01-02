@@ -14,60 +14,19 @@
 // 찬송은 악보 PPT를 쓰지 않는다(2026-09). 찬송가 DB에서 가사 슬라이드를 만들고 Base의 찬송 가사
 // 디자인과 배경(영상)을 그대로 입힌다.
 //
+// part: 1 | 2를 주면 2027 순서(1부·2부를 따로 — weekly-part.js). 안 주면 아래 통합 순서 그대로다.
+//
 // 런타임 중립: DB 어댑터·저장소 어댑터만 쓴다(광고 이미지는 이미 올린 url로 받는다).
-import { register, execute, get } from "./registry.js";
-import { validate } from "../lib/validate.js";
+import { register, execute } from "./registry.js";
 import { assetKey } from "../lib/uploads.js";
-import { slidesOf, parseTracks, writeService, assertServiceDate } from "./service.tools.js";
+import { slidesOf, parseTracks, writeService, assertServiceDate, servicePayload } from "./service.tools.js";
 import { templateSlides } from "./template.tools.js";
 import { takeSnapshot } from "./snapshot.tools.js";
+import { isSection, titleOf, setText, captionEls, biggestText, kdate, hymnLabel, toolParams, BASE_BROKEN } from "./weekly-helpers.js";
+import { planPart, slotsOf, emptySlots, libraryGaps, findExisting, partReason, partTitle } from "./weekly-part.js";
+import { validate } from "../lib/validate.js";
 
-// 순서(구분) 슬라이드 = 큰 글씨(size ≥ 7) 가운데정렬 텍스트가 있는 장. 가사·본문·광고 등 내용 슬라이드는
-// 최대 5 수준이라 확실히 갈린다. 요소 '종류'가 아니라 이 기준이라 악보 이미지 → 가사 같은 구성 변화에도 버틴다.
-const SECTION_MIN_SIZE = 7;
 const REQUIRED = ["묵도", "교독문", "신앙고백", "헌금봉헌", "교회소식", "성경봉독", "말씀선포", "축도"];
-
-function sectionTitleEl(slide) {
-  return (slide.elements || []).find(
-    (e) => e.type === "text" && e.text && e.align === "center" && (e.size || 0) >= SECTION_MIN_SIZE
-  );
-}
-const isSection = (slide) => !!sectionTitleEl(slide);
-function titleOf(slide) {
-  const el = sectionTitleEl(slide);
-  return el ? el.text.replace(/\s+/g, "") : null;
-}
-// 텍스트 교체 시 html(부분 서식)은 지운다 — 렌더러가 html을 우선하기 때문
-function setText(el, next, where) {
-  if (!el) throw new Error(`'${where}' 슬라이드에서 바꿀 글자 요소를 찾지 못했습니다 — Base 구조가 바뀌었는지 확인하세요.`);
-  el.text = next;
-  delete el.html;
-}
-// 슬라이드 안에서 '작은 글씨' 텍스트(=캡션/부제) 요소들
-function captionEls(elements) {
-  const t = (elements || []).filter((e) => e.type === "text");
-  const max = Math.max(...t.map((e) => e.size || 0));
-  return t.filter((e) => (e.size || 0) < max);
-}
-function biggestText(elements, where) {
-  const t = (elements || []).filter((e) => e.type === "text");
-  if (!t.length) throw new Error(`'${where}' 슬라이드에 글자 요소가 없습니다 — Base 구조가 바뀌었는지 확인하세요.`);
-  return t.reduce((a, b) => ((b.size || 0) > (a.size || 0) ? b : a));
-}
-function kdate(iso) {
-  const [y, m, d] = iso.split("-").map(Number);
-  return `${y}年 ${m}月 ${d}日`;
-}
-// 순서 슬라이드 제목: 새찬송가면 "찬송 NN장", 번호 없는 곡이면 주보처럼 "찬송"
-const hymnLabel = (h) => (h.number ? `찬송 ${h.number}장` : "찬송");
-const BASE_BROKEN = "Base 구조가 바뀌었는지 확인하세요(get_service_snapshots로 최근 스냅샷과 비교).";
-
-// 콘텐츠 도구(add_*_slides)가 apply_template에 넘기는 것과 **같은** params — 기본값까지 그 도구의 스키마에서 채운다.
-function toolParams(name, args) {
-  const { value } = validate(get(name).input_schema, { service_id: "-", ...args });
-  const { service_id, ...params } = value;
-  return params;
-}
 
 // ── 조립(쓰기 없음) ─────────────────────────────────────────────────────────────
 // base = { service, slides(파싱된 행) }. 반환: 최종 슬라이드 목록과 보고 내용.
@@ -251,9 +210,121 @@ function plan(db, base, spec) {
   };
 }
 
-const HYMN = { type: "object", properties: { number: { type: "integer", description: "새찬송가 번호(복음성가 등은 생략)" }, title: { type: "string" } }, required: ["title"] };
+const HYMN = { type: "object", properties: { number: { type: "integer", description: "새찬송가 번호(복음성가 등은 생략)" }, title: { type: "string" } } };
 const PAIR = { type: "object", properties: { part1: { type: "string" }, part2: { type: "string" } } };
+const SCRIPTURE = {
+  book: { type: "string" }, chapter: { type: "integer" }, verse_start: { type: "integer" }, verse_end: { type: "integer" },
+  ref_text: { type: "string", description: "예: 요한복음 6:41-59" }, page_text: { type: "string", description: "예: (신약 154쪽)" },
+  layout: { type: "string", enum: ["auto", "one-per-verse", "all-in-one"], description: "생략 시 one-per-verse" },
+};
+const SERMON = { title: { type: "string" }, preacher: { type: "string" } };
 const CHOIR = { type: "object", properties: { team: { type: "string" }, song: { type: "string" } } };
+
+// 통합 순서(part 없음)에서만 꼭 있어야 하는 것 — 부마다 만들 때는 주보에 없는 칸을 빼고 부르면 missing으로 알린다.
+const need = (...required) => ({ type: "object", properties: {}, required });
+const WHOLE_SPEC = { type: "object", properties: { spec: { type: "object", required: ["hymn1", "hymn2", "reading", "scripture", "sermon"], properties: {
+  hymn1: need("title"), hymn2: need("title"), reading: need("number", "title"), scripture: need("ref_text", "page_text"), sermon: need("title", "preacher"),
+} } } };
+
+// 광고 이미지는 저장소에 있어야 한다 — 실제 실행은 거절, dry_run은 경고만.
+async function checkImages(spec, storage, dry_run) {
+  const warnings = [];
+  for (const [i, a] of (spec.announcements || []).entries()) {
+    if (!a.image) continue;
+    const key = assetKey(a.image);
+    if (key && await storage.head(key)) continue;
+    const msg = `광고 ${i + 1}의 이미지가 저장소에 없습니다: ${a.image} — upload_media로 먼저 올리고 그 url을 넣으세요`;
+    if (!dry_run) throw new Error(msg);
+    warnings.push(msg);
+  }
+  return warnings;
+}
+
+function movedTracks(svc, fromBase) {
+  const posOf = new Map(fromBase.map((id, i) => [id, i]).filter(([id]) => id));
+  return parseTracks(svc.tracks).map(({ id, start_slide_id, end_slide_id, ...rest }) => ({
+    ...rest, start: posOf.get(start_slide_id) ?? null, end: posOf.get(end_slide_id) ?? null,
+  }));
+}
+
+// 2027 순서 — 한 부의 예배 하나(weekly-part.js). 이미 있으면 만들지 않는다: 토요일 자동 실행이 두 번 돌아도 예배는 하나.
+// 끝 장이 버려진 트랙은 그 앞에 남은 마지막 장에서 끝낸다 — 끝이 비면 "예배 끝까지"라 소리가 예배 내내 난다.
+function keptTracks(svc, baseSlides, p) {
+  const raw = parseTracks(svc.tracks), idx = new Map(baseSlides.map((s, i) => [s.id, i]));
+  return movedTracks(svc, p.fromBase).flatMap((t, i) => {
+    if (t.start == null) return [];
+    const endId = raw[i].end_slide_id;
+    if (!endId || t.end != null) return [t];
+    if (!idx.has(endId)) return [];   // 끝 장이 Base에도 없다 — 발표에서도 안 나던 트랙
+    const end = p.fromBase.findLastIndex((id) => id && idx.get(id) <= idx.get(endId));
+    p.checks.push(`소리 "${t.name || "이름 없음"}": Base에서 끝나던 장이 새 예배에 없어 ${end + 1}번째 장에서 끝나게 했습니다 — 확인해 주세요`);
+    return [{ ...t, end }];
+  });
+}
+
+// 기간 표지 — 저장소에 있는 것만 쓴다. 없거나 못 읽으면 null(Base의 것을 그대로 쓰고 결과의 cover로 알린다). 표지 때문에 실패하지 않는다.
+async function coverMedia(cover, storage) {
+  const usable = async (url, ext) => {
+    try { const key = ext.test(url || "") && assetKey(url); return key && await storage.head(key) ? url : null; } catch { return null; }
+  };
+  const [video, closing] = await Promise.all([usable(cover?.video, /\.mp4$/i), usable(cover?.closing, /\.(png|jpe?g|webp)$/i)]);
+  return { video, closing };
+}
+
+async function buildPart({ spec, base_service_id, title, part, dry_run, cover }, { db, storage, actor }) {
+  if (!base_service_id) throw new Error(`base_service_id가 필요합니다 — ${part}부 Base 예배의 id(통합 순서의 설정 weekly_base_service_id는 쓰지 않습니다)`);
+  const { date } = spec;
+  const report = (row, more) => {
+    const slides = slidesOf(db, row.id), slots = slotsOf(slides, part);
+    return { part, dry_run: !!dry_run, service_id: row.id, title: row.title, date: row.date, total: slides.length, slots, ...more(slides, slots) };
+  };
+  // by_tool: 이 도구가 만든 예배인가(사람이 만든 것이면 부르는 쪽이 이번 스펙의 확인할 것을 붙이지 않는다)
+  const existsReport = (row) => report(row, (slides, slots) => ({ status: "exists", by_tool: !!row.by_tool, missing: emptySlots(slots), not_in_library: libraryGaps(slides),
+    // 지금 들어 있는 것이 부른 쪽이 정한 것과 같은가(고치지는 않는다)
+    ...(cover ? { cover: { video: !!cover.video && slides[0]?.background?.url === cover.video,
+      closing: !!cover.closing && !!slides[slides.length - 1]?.elements?.some((e) => e.type === "image" && e.url === cover.closing) } } : {}) }));
+
+  const found = findExisting(db, date, part, base_service_id);
+  if (found && !dry_run) return existsReport(found);
+
+  const svc = db.query("SELECT * FROM services WHERE id = ?").get(base_service_id);
+  if (!svc) throw new Error(`unknown service: ${base_service_id}`);
+  const baseSlides = slidesOf(db, base_service_id);
+  const media = await coverMedia(cover, storage);
+  const p = planPart(db, { service: svc, slides: baseSlides }, spec, part, media);
+  const warnings = [...p.warnings, ...await checkImages(spec, storage, dry_run)];
+  // 제목에 Base가 없으면 첫 실행 전까지 자동 정리(v4.51)가 표지 영상을 Base 것으로 알아보지 못한다
+  if (!/base/i.test(svc.title)) warnings.push(`Base 예배 제목에 "Base"가 없습니다("${svc.title}") — 표지 영상이 자동 정리에서 지켜지게 제목에 Base를 넣어 주세요`);
+  // 곡에 걸린 소리가 표지로 옮겨 오지 않게 — 시작 장이 남은 트랙만
+  const tracks = keptTracks(svc, baseSlides, p);
+  const meta = {
+    title: title || partTitle(date, part), date, worship_part: `${part}부`, theme_id: svc.theme_id,
+    theme_overrides: svc.theme_overrides, transition: svc.transition, tracks,
+  };
+  const plan = {
+    base: { service_id: svc.id, title: svc.title }, order: p.order, edits: p.edits, announcements: p.announcements,
+    not_in_library: p.not_in_library, checks: p.checks, warnings, removed: p.removed,
+    cover: { video: !!media.video, closing: !!media.closing },
+  };
+  if (dry_run) {
+    const slots = slotsOf(p.slides.map((s, i) => ({ ...s, id: `#${i}` })), part)
+      .map(({ key, label, filled, position_now }) => ({ key, label, filled, position_now }));
+    return { part, status: "planned", dry_run: true, service_id: null, title: meta.title, date, total: p.slides.length, slots,
+      missing: [...p.missing, ...emptySlots(slots)], ...plan, existing: found ? { service_id: found.id, title: found.title } : null };
+  }
+  let made = null, snapshot_id = null, other = null;
+  db.transaction(() => {
+    // 이미지 확인을 기다리는 사이 다른 실행이 먼저 만들었을 수 있다 — 쓰기와 같은 트랜잭션에서 다시 본다
+    other = findExisting(db, date, part, base_service_id);
+    if (other) return;
+    made = writeService(db, meta, p.slides, actor);
+    snapshot_id = takeSnapshot(db, base_service_id, servicePayload(db, base_service_id), { reason: partReason(date, part, made), actor });
+  })();
+  if (other) return existsReport(other);
+  return report({ id: made, title: meta.title, date }, (_s, slots) => ({
+    status: "created", missing: [...p.missing, ...emptySlots(slots)], ...plan, snapshot_id,
+  }));
+}
 
 register({
   name: "build_weekly_service",
@@ -264,6 +335,9 @@ register({
     "Base 디자인을 입힌다. Base 스냅샷과 새 예배를 **한 번에** 쓴다(중간에 실패하면 아무것도 남지 않는다). " +
     "dry_run=true면 쓰지 않고 바뀔 내용·장수·'손대지 않음' 목록만 돌려준다 — 먼저 dry_run으로 확인할 것. " +
     "광고 image는 이미 올린 url(/uploads/…)이다(설치판은 upload_media로 먼저 올린다). " +
+    "part: 1 | 2를 주면 2027 순서로 **그 부 예배 하나**를 만든다(base_service_id = 그 부의 Base, 필수). 찬송·주제찬양은 PPT 라이브러리 " +
+    "그림으로 넣고(없으면 가사), 주보에 없는 찬양 곡·찬양대 가사는 자리만 비워 결과의 missing·slots로 알려 준다. 그 날짜·그 부 예배가 " +
+    "이미 있으면 만들지 않고 status:\"exists\"로 그 예배를 알려 준다(사람이 고친 것을 건드리지 않는다). " +
     "주보 해석은 호출자가 한다 — 이 도구는 조립만 한다. 같은 날짜 예배가 이미 있는지는 list_services로 먼저 확인.",
   input_schema: {
     type: "object",
@@ -275,38 +349,58 @@ register({
           date: { type: "string", description: "YYYY-MM-DD" },
           hymn1: HYMN,
           hymn2: HYMN,
-          reading: { type: "object", properties: { number: { type: "integer" }, title: { type: "string" } }, required: ["number", "title"] },
+          reading: { type: "object", properties: { number: { type: "integer" }, title: { type: "string" } } },
           prayer: PAIR,
           offering: PAIR,
           scripture: {
             type: "object",
-            properties: {
-              book: { type: "string" }, chapter: { type: "integer" }, verse_start: { type: "integer" }, verse_end: { type: "integer" },
-              ref_text: { type: "string", description: "예: 요한복음 6:41-59" }, page_text: { type: "string", description: "예: (신약 154쪽)" },
-              layout: { type: "string", enum: ["auto", "one-per-verse", "all-in-one"], description: "생략 시 one-per-verse" },
-            },
-            required: ["book", "chapter", "verse_start", "verse_end", "ref_text", "page_text"],
+            properties: SCRIPTURE,
+            required: ["book", "chapter", "verse_start", "verse_end"],
           },
           choir: { type: "object", properties: { part1: CHOIR, part2: CHOIR } },
-          sermon: { type: "object", properties: { title: { type: "string" }, preacher: { type: "string" } }, required: ["title", "preacher"] },
+          sermon: { type: "object", properties: SERMON },
+          theme_hymn: {
+            type: "object", description: "(part 2) 주제찬송 — 주보 2부 찬양의 세 번째 줄 \"N장 M절 “제목”\"",
+            properties: { number: { type: "integer" }, title: { type: "string" }, verses: { type: "array", items: { type: "integer" }, description: "적힌 절만(없으면 생략 = 전부)" } },
+          },
+          theme_praise: {
+            type: "object", description: "(part 2) 회개기도 다음 주제찬양 — PPT 라이브러리 항목의 모든 장",
+            properties: { title: { type: "string" }, pages: { type: "integer", description: "있어야 할 장 수(다르면 알린다)" } },
+          },
+          part1: {
+            type: "object", description: "(part 1) 1부만 다른 것 — 성경·말씀이 2부와 같으면 생략. praise = 찬양 두 곳의 부제(주보에 적힌 글)",
+            properties: {
+              scripture: { type: "object", properties: SCRIPTURE }, sermon: { type: "object", properties: SERMON },
+              praise: { type: "array", items: { type: "string" } },
+            },
+          },
           announcements: {
             type: "array",
             description: "교회소식 번호 순서 그대로. { text } / { image } / { text, image }",
             items: { type: "object", properties: { text: { type: "string" }, image: { type: "string", description: "이미 올린 url(/uploads/…)" } } },
           },
         },
-        required: ["date", "hymn1", "hymn2", "reading", "scripture", "sermon"],
+        required: ["date"],
       },
       base_service_id: { type: "string", description: "본뜰 Base 예배 id. 생략하면 설정 weekly_base_service_id" },
       title: { type: "string", description: "새 예배 제목(생략 시 '<날짜> 주일오전예배')" },
-      worship_part: { type: "string", default: "1부" },
+      worship_part: { type: "string", default: "1부", description: "part를 주면 그 부로 정해진다" },
+      part: { type: "integer", enum: [1, 2], description: "2027 순서 — 1부 또는 2부 예배 하나. 생략하면 예전 통합 순서" },
+      cover: {
+        type: "object", description: "(part) 이 기간의 표지 영상 · 마지막 그림 — 이미 올린 url. 없거나 저장소에 없으면 Base의 것을 그대로 쓴다(결과의 cover가 false)",
+        properties: { video: { type: "string", description: "/uploads/….mp4 — 첫 장의 배경(전체 화면 · 반복 · 음소거 · 어둡게 없음 · 요소 없음)" },
+          closing: { type: "string", description: "/uploads/….png 등 — 축도 뒤 마지막 장" } },
+      },
       dry_run: { type: "boolean", default: false, description: "true면 쓰지 않고 계획만 돌려준다" },
     },
     required: ["spec"],
   },
-  handler: async ({ spec, base_service_id, title, worship_part, dry_run }, ctx) => {
+  handler: async ({ spec, base_service_id, title, worship_part, part, dry_run, cover }, ctx) => {
     const { db, storage, actor } = ctx;
     assertServiceDate(spec?.date);
+    if (part) return buildPart({ spec, base_service_id, title, part, dry_run, cover }, ctx);
+    const { valid, errors } = validate(WHOLE_SPEC, { spec });
+    if (!valid) throw Object.assign(new Error(`invalid input for build_weekly_service: ${errors.join("; ")}`), { code: "INVALID_INPUT", errors });
     const baseId = base_service_id || db.query("SELECT value FROM settings WHERE key = 'weekly_base_service_id'").get()?.value;
     if (!baseId) throw new Error("base_service_id가 필요합니다(또는 설정 weekly_base_service_id)");
     const svc = db.query("SELECT * FROM services WHERE id = ?").get(baseId);
@@ -317,15 +411,7 @@ register({
     const p = plan(db, base, spec);
 
     // 광고 이미지는 저장소에 있어야 한다(로컬 경로를 그대로 넣으면 발표 화면에서 깨진다).
-    const warnings = [];
-    for (const [i, a] of (spec.announcements || []).entries()) {
-      if (!a.image) continue;
-      const key = assetKey(a.image);
-      if (key && await storage.head(key)) continue;
-      const msg = `광고 ${i + 1}의 이미지가 저장소에 없습니다: ${a.image} — upload_media로 먼저 올리고 그 url을 넣으세요`;
-      if (!dry_run) throw new Error(msg);
-      warnings.push(msg);
-    }
+    const warnings = await checkImages(spec, storage, dry_run);
     const same = db.query("SELECT id FROM services WHERE title = ?").all(name).map((r) => r.id);
     if (same.length) warnings.push(`같은 제목의 예배가 이미 있습니다: ${same.join(", ")}`);
 
@@ -348,10 +434,7 @@ register({
     if (dry_run) return report;
 
     // 사운드 트랙 구간: Base 슬라이드에 걸려 있던 것을 새 자리로. 그 장이 지워졌으면 처음/끝으로.
-    const posOf = new Map(p.fromBase.map((id, i) => [id, i]).filter(([id]) => id));
-    const tracks = parseTracks(svc.tracks).map(({ id, start_slide_id, end_slide_id, ...rest }) => ({
-      ...rest, start: posOf.get(start_slide_id) ?? null, end: posOf.get(end_slide_id) ?? null,
-    }));
+    const tracks = movedTracks(svc, p.fromBase);
     // 스냅샷 payload는 export_service(첨부 제외) — 비동기라 트랜잭션 **앞**에서 만든다(읽기만 한다).
     const payload = await execute("export_service", { service_id: baseId, assets: false }, ctx);
     const meta = {

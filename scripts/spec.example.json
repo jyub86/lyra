@@ -1,25 +1,11 @@
 {
-  "date": "2026-09-06",
-  "hymn1": {
-    "number": 35,
-    "title": "큰 영화로신 주"
-  },
-  "hymn2": {
-    "number": 545,
-    "title": "이 눈에 아무 증거 아니 뵈어도"
-  },
-  "reading": {
-    "number": 69,
-    "title": "이사야 40장"
-  },
-  "prayer": {
-    "part1": "홍길동 집사",
-    "part2": "김철수 장로"
-  },
-  "offering": {
-    "part1": "이영희 집사",
-    "part2": "박영수 집사"
-  },
+  "date": "2027-02-07",
+  "hymn1": { "number": 35, "title": "큰 영화로신 주" },
+  "hymn2": { "number": 545, "title": "이 눈에 아무 증거 아니 뵈어도" },
+  "theme_hymn": { "number": 289, "title": "주 예수 내 맘에 들어와", "verses": [1] },
+  "reading": { "number": 69, "title": "이사야 40장" },
+  "prayer": { "part1": "홍길동 집사", "part2": "김철수 장로" },
+  "offering": { "part2": "박영수 집사" },
   "scripture": {
     "book": "요",
     "chapter": 7,
@@ -29,26 +15,12 @@
     "page_text": "(신약 156쪽)",
     "layout": "one-per-verse"
   },
-  "choir": {
-    "part1": {
-      "team": "시온 찬양대",
-      "song": "나 주의 도움 받고자"
-    },
-    "part2": {
-      "team": "할렐루야 찬양대 & 셀라 챔버",
-      "song": "만복의 근원 하나님"
-    }
-  },
-  "sermon": {
-    "title": "견강부회(牽强附會)",
-    "preacher": "최민지 목사"
-  },
+  "choir": { "part2": { "team": "가나다 찬양대", "song": "만복의 근원 하나님" } },
+  "sermon": { "title": "예시 설교 제목", "preacher": "이영희 목사" },
+  "part1": { "praise": ["첫째 찬양의 부제", "둘째 찬양의 부제"] },
   "announcements": [
-    {
-      "text": "제3차 20일 은혜路 기도회가 9월 7일(월)-11일(금)까지\n있습니다. (주제 : Turning point)"
-    },
-    {
-      "image": "/Users/jisubpark/code/lyra/data/bulletins/2026-09-06/schedule.png"
-    }
-  ]
+    { "text": "예시 기도회가 2월 8일(월)-12일(금)까지\n있습니다. (주제 : 예시)" },
+    { "image": "table.png" }
+  ],
+  "notes": ["확실하지 않은 것을 한 줄씩(보고 파일에 그대로 나온다 — 없으면 생략)"]
 }

@@ -148,3 +148,87 @@ export async function buildSyntheticDataDir(dir) {
   const paths = specs.map((s, i) => { const p = join(specDir, `spec-${i + 1}.json`); writeFileSync(p, JSON.stringify(s, null, 2)); return p; });
   return { base: BASE_ID, specs: paths };
 }
+
+// ── 2027 순서(1부·2부 따로) ── 실제 예배를 그대로 복제한 Base를 흉내 낸다: 지난주 곡 그림·찬양대 가사·숨긴 옛 순서가 **일부러** 남아 있다.
+// 새 예배에 "지난"이 든 글이나 stale 주소가 하나라도 나오면 새는 것이다.
+export const PART_BASE = { 1: "01J0SYNTHETICPART1BASE0000", 2: "01J0SYNTHETICPART2BASE0000" };
+const COLOR = { type: "color", value: "#262626" }, BLACK = { type: "color", value: "#000000" }, GREEN = { type: "color", value: "#00c800" };
+const COVER = { type: "video", url: "/uploads/synthetic-cover.mp4", loop: true, muted: true, overlay_dim: 0 };
+const pic = (name) => ({ background: BLACK, elements: [{ type: "image", x: 0, y: 0, w: 1, h: 1, fit: "contain", url: `/uploads/${name}.webp` }] });
+const stale = (n) => pic(`stale-${n}`);
+const psec = (title, caps = [], more = {}) => ({ background: COLOR, elements: [{ type: "shape", shape: "line", x: 0.28, y: 0.13, w: 0.44, h: 0.002, stroke: "#6f6f6f" }, big(title), ...caps.map(cap)], ...more });
+const creed = (t) => ({ background: COLOR, elements: [{ type: "text", text: t, size: 5, align: "center", ...at(0.1, 0.18, 0.8, 0.65) }] });
+const annText = { background: null, elements: [{ type: "shape", shape: "line", x: 0.06, y: 0.11, w: 0.87, h: 0.03 }, { type: "text", bind: "title", text: "지난 광고", html: "<b>지난 광고</b>", size: 3.5, align: "left", ...at(0.08, 0.17, 0.84, 0.66) }] };
+const annImage = { background: null, elements: [{ type: "shape", shape: "line", x: 0.06, y: 0.11, w: 0.87, h: 0.03 }, { type: "image", url: "/uploads/stale-ad.png", fit: "contain", ...at(0.06, 0.09, 0.88, 0.82) }] };
+const newcomers = [psec("새 가 족", ["합성 축하"], { hidden: 1 }), { ...creed("합성 새가족 이름"), hidden: 1 }];
+const sermonSec = () => psec("말씀선포", ["\"지난 설교\"", "지난 본문\n지난 설교자", "2030年 1月 1日"]);
+const bibleOld = { background: COLOR, elements: [{ type: "bible", field: "text", size: 4.3, ...at(0.1, 0.2, 0.8, 0.6), params: {}, content: { ref: "지난 본문", verses: [] } }] };
+
+export function partBaseSlides(part) {
+  if (part === 1) return [
+    { background: COVER, elements: [] },
+    psec("입례찬양", ["다 같 이", "합성 부제 입례"]), stale(1), stale(2),
+    psec("신앙고백", ["다같이"]), creed("합성 고백 1"), creed("합성 고백 2"), stale(3),
+    psec("찬 양", ["다 같 이", "합성 부제 가"]), stale(4), stale(5),
+    psec("기 도", ["지난 기도자"]),
+    psec("교회소식", ["인도자"]), annText, annImage,
+    ...newcomers,
+    psec("성경봉독", ["지난 본문"]), bibleOld,
+    psec("봉헌기도", ["합성 설교자"]), psec("기 도", ["지난 기도자"], { hidden: 1 }),
+    sermonSec(), psec("기 도", [], { hidden: 1 }),
+    psec("찬 양", ["다 같 이", "합성 부제 나"]), stale(6),
+    psec("합심기도", ["다 같 이"]), psec("축 도", ["합성 설교자"]), pic("synthetic-closing"),
+  ];
+  return [
+    { background: COVER, elements: [] }, stale(1), stale(2),
+    psec("회개기도", ["다 같 이"]), stale(3), psec("묵 도", ["다 같 이"]),
+    psec("찬송 1장", ["다 같 이", "\"지난 곡 하나\""]), stale(4), { background: VIDEO, elements: [hymnLyrics(1, 1)], hidden: 1 },
+    psec("교 독 문", ["인도자와 회중", "1. 지난 교독"]), creed("지난 교독 본문"),
+    psec("신앙고백", ["다같이"]), creed("합성 고백 1"), creed("합성 고백 2"),
+    psec("찬송 2장", ["다 같 이", "\"지난 곡 둘\""]), stale(5),
+    psec("기 도", ["지난 기도자"]), psec("헌금봉헌", ["지난 봉헌자"]), psec("헌금기도", ["다 같 이"]),
+    psec("교회소식", ["인도자"]), annText, annImage,
+    ...newcomers,
+    psec("성경봉독", ["지난 본문"]), bibleOld,
+    psec("찬 양", ["지난 찬양대", "\"지난 찬양\""]), { background: GREEN, elements: [] },
+    { background: GREEN, elements: [{ type: "text", bind: "lyrics", text: "지난 찬양대 가사", size: 5, align: "left", ...at(0.05, 0.75, 0.9, 0.2) }] },
+    { background: GREEN, elements: [] },
+    psec("기 도"), sermonSec(), psec("기 도"), psec("성도의 교제", ["합성 인사"]),
+    psec("주제찬송", ["다 같 이", "9장 9절 “지난 주제찬송”"]), stale(6), { background: VIDEO, elements: [hymnLyrics(9, 9)], hidden: 1 },
+    psec("축 도", ["합성 설교자"]), pic("synthetic-closing"),
+  ];
+}
+
+export function insertPartBase(db, part, { id = PART_BASE[part], title = `합성 ${part}부예배 Base`, slides = partBaseSlides(part), tracks = null } = {}) {
+  const ts = "2030-01-01T00:00:00.000Z", sid = (i) => `${id.slice(0, 20)}P${String(i).padStart(5, "0")}`;
+  db.transaction(() => {
+    db.run("DELETE FROM services WHERE id = ?", id);
+    db.run("INSERT INTO services (id, title, date, worship_part, theme_id, theme_overrides, transition, tracks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      id, title, "2030-01-01", `${part}부`, "black", JSON.stringify({ font: "Gowun Dodum" }), "none", tracks ? JSON.stringify(tracks(sid)) : null, ts, ts);
+    slides.forEach((s, i) => db.run("INSERT INTO slides (id, service_id, position, background, elements, transition, hidden) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      sid(i), id, i, s.background ? JSON.stringify(s.background) : null, JSON.stringify(s.elements), "fade", s.hidden ? 1 : 0));
+  })();
+  return id;
+}
+
+// 합성 라이브러리 항목 — 진짜처럼 세 자리 제목. pages = 장 수(그림 주소는 lib-<이름>-<n>.webp)
+export function insertLibraryItem(db, title, category, pages, key = title) {
+  const list = Array.from({ length: pages }, (_, i) => ({ key: `lib-${key}-${i + 1}.webp`, bytes: 1 }));
+  db.run("INSERT INTO library_items (id, title, category, pages, page_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    `lib-${key}`, title, category, JSON.stringify(list), pages, "2030-01-01", "2030-01-01");
+}
+
+export const THEME_TITLE = "합성 주제곡";
+export const partSpec = (date = "2030-03-03") => ({
+  date,
+  hymn1: { number: 901, title: "합성 찬송 901" }, hymn2: { number: 902, title: "합성 찬송 902" },
+  theme_hymn: { number: 904, title: "합성 찬송 904", verses: [1] },
+  theme_praise: { title: THEME_TITLE, pages: 12 },
+  reading: { number: 901, title: "합성 교독 901" },
+  prayer: { part1: "합성 기도 일", part2: "합성 기도 이" }, offering: { part2: "합성 봉헌 이" },
+  scripture: { book: "합", chapter: 1, verse_start: 3, verse_end: 4, ref_text: "합성서 1:3-4", page_text: "(신약 1쪽)" },
+  choir: { part2: { team: "합성 찬양대", song: "합성 새 찬양" } },
+  sermon: { title: "합성 설교 제목", preacher: "합성 설교자" },
+  part1: { praise: ["합성 새 부제 가", "합성 새 부제 나"] },
+  announcements: [{ text: "합성 광고 하나\n둘째 줄" }, { text: "합성 광고 둘", image: "/uploads/synthetic-table.png" }],
+});

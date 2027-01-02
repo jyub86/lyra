@@ -5,7 +5,7 @@
 // 이 스크립트가 직접: 합성 데이터(tests/fixtures/weekly-fixture.js — Base 예배·찬송·교독문·성경)를 이전 도구로 싣고,
 // 멤버(test/dev-members.json)를 넣고, 같은 스펙으로 설치판 dry_run(in-process)과 원격 MCP 결과를 비교한다.
 // 배포판에는 절대 돌리지 않는다 — 주소가 localhost가 아니면 바로 멈춘다. 실데이터 없음.
-import { mkdtempSync, readFileSync, cpSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, cpSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -146,6 +146,61 @@ const svcRow = sid ? (await api(AD, "get_service", { service_id: sid })).body : 
 check("봇이 만든 예배(created_by) · 장마다 updated_by = 봇 (lyra-e2e)", svcRow?.created_by === "bot:weekly-bulletin"
   && svcRow.slides.every((s) => s.updated_by === "bot:weekly-bulletin (lyra-e2e)"));
 check("광고 이미지가 새 예배에 들어갔다", JSON.stringify(svcRow?.slides ?? []).includes(adUrl));
+
+// ── 4-2. 2027 순서: 1부·2부를 따로(scripts/weekly-services.js 그대로 · 봇) ───────────────────────
+{
+  const { PART_BASE, partBaseSlides, partSpec, THEME_TITLE } = await import("../../tests/fixtures/weekly-fixture.js");
+  const bases = {};
+  for (const part of [1, 2]) {
+    bases[part] = (await api(ED, "import_service", { title: `e2e ${part}부예배 Base`, payload: { format: "worship-service/v2", title: "x", date: "2030-01-01", worship_part: `${part}부`,
+      theme_id: "black", transition: "none", slides: partBaseSlides(part), assets: [] } })).body.service_id;
+  }
+  const png = async (i) => { const b = new TextEncoder().encode(`합성 장 그림 ${i}`); return { b, sha256: await sha(b), bytes: b.length, ext: "webp" }; };
+  const addItem = async (title, category, from, n) => {
+    const list = await Promise.all(Array.from({ length: n }, (_, i) => png(`${from}-${i}`)));
+    const prep = (await api(ED, "prepare_library_upload", { pages: list.map(({ b, ...p }) => p) })).body;
+    await Promise.all(prep.pages.map((p, i) => (p.already ? null : fetch(new URL(p.put_url, BASE), { method: "PUT", headers: { "content-type": "image/webp", ...as(ED) }, body: list[i].b }))));
+    return (await api(ED, "create_library_item", { title, category, pages: prep.pages.map((p) => ({ key: p.key, bytes: p.bytes })) })).status;
+  };
+  const items = await Promise.all([addItem("901장", "찬송가", "h901", 2), addItem("904장", "찬송가", "h904", 3), addItem(`합성 첫 줄 (${THEME_TITLE})`, "찬양", "theme", 12)]);
+  check("2027: 합성 Base 둘 · 라이브러리 항목 셋", !!bases[1] && !!bases[2] && items.every((x) => x === 200), items.join(" "));
+  const { build } = await import("../../scripts/weekly-services.js");
+  const date = "2030-03-10", sp = partSpec(date);
+  sp.announcements = [{ text: "합성 광고 글" }, { image: imgPath }];
+  delete sp.choir;   // 찬양대가 안 적힌 주
+  const botc = { call: async (name, args) => { const r = await tool(BOT, name, args); if (r.isError) throw new Error(r.text); return r.value; }, origin: BASE, putHeaders: () => as(BOT), fetchImpl: fetch };
+  // 기간 표지: 합성 영상(있으면 ffmpeg으로 진짜 H.264) · 마지막 그림
+  const coverMp4 = join(work, "synthetic-period.mp4"), coverPng = join(work, "synthetic-still.png");
+  const ff = Bun.which("ffmpeg") && Bun.which("ffprobe");
+  if (ff) Bun.spawnSync(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", `testsrc=s=320x180:d=2:r=${10 + (Date.now() % 15)}`, "-pix_fmt", "yuv420p", "-metadata", `comment=${Date.now()}`, coverMp4]);
+  else writeFileSync(coverMp4, `합성 영상 ${Date.now()}`);
+  writeFileSync(coverPng, `합성 마지막 그림 ${Date.now()}`);
+  const covers = [{ from: "2030-01-06", to: "2030-03-10", video: { file: coverMp4 }, still: { file: coverPng } }, { from: "2030-03-17", to: "2030-06-30", video: { file: join(work, "gone.mp4"), sha256: "0".repeat(64) } }];
+  const go = (more) => build({ spec: sp, specDir: work, config: { bases, theme_praise: { title: THEME_TITLE, pages: 12 }, covers }, c: botc, dir: join(work, "reports"), ...more });
+  const dry = await go({ dryRun: true });
+  check("2027 dry-run: 두 부 계획 · 만든 예배 없음", dry.status === "dry-run" && dry.parts.every((p) => p.status === "planned" && !p.existing), dry.error || dry.parts.map((p) => p.error || `${p.part}부 ${p.total}장`).join(" · "));
+  let t2 = performance.now();
+  const one = await go();
+  check("2027 실제: 1부·2부 예배 하나씩, 장수 = 미리 보기", one.status === "ok" && one.parts.every((p, i) => p.status === "created" && p.total === dry.parts[i].total), `${ms(t2)}ms · ${one.parts.map((p) => p.error || p.total).join("/")}장`);
+  check("없는 찬송(902)은 가사로 · 찬양대 없음은 보고에", JSON.stringify(one.parts[1]?.not_in_library?.map((x) => [x.number, x.used])) === '[[902,"lyrics"]]' && one.parts[1].missing.some((m) => m.key === "choir_song"));
+  const again = await go();
+  const list2 = (await api(AD, "list_services", {})).body.filter((x) => x.date === date);
+  check("다시 돌려도 그 날짜 예배는 둘", again.status === "ok" && list2.length === 2 && again.parts.every((p, i) => p.service_id === one.parts[i].service_id), `${list2.length}개`);
+  const both = await Promise.all(one.parts.map((p) => api(AD, "get_service", { service_id: p.service_id })));
+  check("지난 곡·가사·이름이 하나도 없다", both.every((b) => b.body.slides?.length && !/지난|stale/.test(JSON.stringify(b.body.slides))));
+  check("보고 파일이 남는다", existsSync(join(work, "reports", "latest-report.md")) && readFileSync(join(work, "reports", "latest-report.md"), "utf8").includes("902장"));
+  const bg = both.map((b) => b.body.slides[0]), end = both.map((b) => b.body.slides.at(-1));
+  const coverSha = await sha(new Uint8Array(readFileSync(coverMp4))), stillSha = await sha(new Uint8Array(readFileSync(coverPng)));
+  check("기간 표지: 미리 보기는 올리지 않고, 실제는 두 부 모두 그 영상(어둡게 0 · 요소 없음)과 그 그림", dry.parts.every((p) => p.cover.video.includes("실제로 돌릴 때")) &&
+    bg.every((s) => s.background.url === `/uploads/${coverSha}.mp4` && s.background.overlay_dim === 0 && s.background.loop && s.background.muted && !s.elements.length) && end.every((s) => s.elements.length === 1 && s.elements[0].url === `/uploads/${stillSha}.png`));
+  const served = await fetch(`${BASE}/uploads/${coverSha}.mp4`, { headers: as(BOT) });
+  check("올린 영상이 그대로 내려온다", served.status === 200 && (await sha(new Uint8Array(await served.arrayBuffer()))) === coverSha);
+  if (ff) check("대표 프레임도 올라간다", (await fetch(`${BASE}/uploads/posters/${coverSha}.jpg`, { headers: as(BOT) })).status === 200, one.parts[0].warnings.join());
+  sp.date = "2030-03-17";
+  const fb = await go({ parts: [1] });
+  check("표지 파일도 클라우드에도 없으면 Base 표지로 만들고 알린다 · 마지막 그림이 안 정해진 것도", fb.parts[0]?.status === "created" && ["파일이 없습니다", "그림이 설정에 없어"].every((t) => fb.parts[0].checks.join().includes(t)), fb.error || fb.parts[0]?.error || "");
+  if (process.env.E2E_KEEP_IDS) console.log("IDS", JSON.stringify({ bases, services: one.parts.map((p) => p.service_id) }));
+}
 
 // ── 5. 내려받기 링크(미디어만 — 예배 .lyra는 클라우드에 없다) · 보기 링크 ─────────────────────────
 const svcLink = await tool(BOT, "get_download_link", { service_id: sid });

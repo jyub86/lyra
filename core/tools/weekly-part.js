@@ -119,7 +119,8 @@ export function libraryGaps(slides) {
 }
 
 // ── 조립 ────────────────────────────────────────────────────────────────────────
-export function planPart(db, base, spec, part) {
+/** @param media { video, closing } 이 기간의 표지 영상 · 마지막 그림(저장소에 있는 것만 — 없으면 Base의 것) */
+export function planPart(db, base, spec, part, media = {}) {
   const groups = groupsOf(base.slides);
   const dropped = [];
   const missing = [], not_in_library = [], warnings = [], edits = [], checks = [];
@@ -215,7 +216,7 @@ export function planPart(db, base, spec, part) {
   let announcements = [];
 
   cur = row("표지");
-  keep(cover);
+  keep(cover, media.video ? { background: { type: "video", url: media.video, fit: "cover", loop: true, muted: true, overlay_dim: 0 }, elements: [] } : {});
   dropped.push(...groups[0].body.slice(1));
   for (const g of live) {
     const n = (nth[g.label] = (nth[g.label] ?? -1) + 1);
@@ -302,7 +303,7 @@ export function planPart(db, base, spec, part) {
         if (closing.length > 1) warnings.push(`Base의 축도 뒤에 장이 ${closing.length}개라 맨 끝 한 장만 넣었습니다`);
         used = [closing[closing.length - 1]];
         cur = row("마지막 그림");
-        keep(used[0]);
+        keep(used[0], media.closing ? { background: { type: "color", value: "#000000" }, elements: [{ type: "image", x: 0, y: 0, w: 1, h: 1, fit: "contain", url: media.closing }] } : {});
       }
     }
     dropped.push(...g.body.filter((s) => !used.includes(s)));

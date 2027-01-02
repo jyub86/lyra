@@ -85,17 +85,18 @@ export function client({ server = loadConfig(), fetchImpl = fetch } = {}) {
   return { rpc, call, origin, putHeaders, fetchImpl };
 }
 
-async function sha256File(path) {
+export async function sha256File(path) {
   const h = new Bun.CryptoHasher("sha256");
   const reader = Bun.file(path).stream().getReader();
   for (;;) { const { done, value } = await reader.read(); if (done) break; h.update(value); }
   return h.digest("hex");
 }
 
-export async function uploadFile(c, path) {
+/** @param extra create_upload에 더 줄 것(예: { poster_for: "/uploads/<영상>.mp4" }) */
+export async function uploadFile(c, path, extra = {}) {
   const bytes = statSync(path).size;
   const sha256 = await sha256File(path);
-  const up = await c.call("create_upload", { filename: basename(path), bytes, sha256 });
+  const up = await c.call("create_upload", { filename: basename(path), bytes, sha256, ...extra });
   if (up.already) return { file: path, url: up.url, already: true };
   try {
     const parts = [];

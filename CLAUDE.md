@@ -30,11 +30,12 @@
 
 > ⚠️ **v4.52 (토요일 주보 자동화 — 2027 순서: 1부·2부 예배 따로)** — 구현 기준(현행). 2027-01-02 오너 결정. 순서 표·보고·설정·켜기·되돌리기 = **`docs/weekly-bulletin-2027.md`**
 > - `build_weekly_service(…, part: 1|2)` = 그 부의 예배 하나(한 트랜잭션). `part`가 없으면 예전 그대로(회귀 시험). 새 도구·표·설정 행 없음.
->   조립은 `core/tools/weekly-part.js` — **허용 목록**: Base에서는 표지 · 순서 제목 · 사도신경 · 새가족(늘 숨김) · 찬양대 빈 장 · 마지막 그림만 온다(지난 곡·가사·광고가 남아 있어도 안 넘어간다).
+>   조립은 `core/tools/weekly-part.js` — **허용 목록**: Base에서는 표지(대신 쓸 것) · 순서 제목 · 사도신경 · 새가족(늘 숨김) · 찬양대 빈 장 · 마지막 그림(대신 쓸 것)만 온다(지난 곡·가사·광고가 남아 있어도 안 넘어간다).
 >   찬송·주제찬양·주제찬송 = PPT 라이브러리 장 그림(`core/lib/library-pages.js`, 분류 찬송가 "N장"), 없으면 가사 장 + `not_in_library`. 절 지정은 장수 = 절 수일 때만 그 장, 아니면 전체 + `checks`.
 >   같은 날짜·같은 부가 있으면 만들지 않는다(`status: "exists"`, 트랜잭션 안에서 다시 확인).
 > - 주보에 없는 곡·가사는 **장에 아무 글도 쓰지 않고** `missing`·`slots`(넣을 자리 = `before_slide_id`)로만 알린다.
 > - 나누기: Claude(스킬)는 `spec.json`만 쓴다 · Lyra 호출과 보고는 전부 `scripts/weekly-services.js`. 보고 = `data/bulletins/latest-report.{md,json}`(늘 같은 자리 — Lyra 봇이 09:45에 읽는다).
+>   **기간 표지**(설정 `covers` — 예배 날짜로 고름, 도구 인자 `cover: {video, closing}`): `scripts/weekly-cover.js`가 만들 때마다 클라우드에 없으면 파일에서 올린다(자동 정리 28일) · 대표 프레임도. 표지 때문에 실패하지 않는다 — Base의 것 + 보고 `checks`. 이미 있는 예배는 안 바꾼다.
 >   Base id·그해 주제찬양은 맥의 `~/.config/lyra/weekly.json`(해마다 한 칸, 없으면 실패). Base 제목엔 "Base"(자동 정리 보호).
 > - 시험: `tests/weekly-part.test.js` · `tests/weekly-services.test.js`(가짜 클라우드 + 진짜 zsh cron) · `cloud/test/library.test.js`(DO 어댑터) · `cloud/test/e2e-mcp.js` 4-2.
 

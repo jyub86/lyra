@@ -4,6 +4,7 @@ import { test, expect, describe, beforeEach, afterAll } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pickCover } from "../scripts/weekly-cover.js";
 import { build, comingSunday, loadWeeklyConfig, toMarkdown } from "../scripts/weekly-services.js";
 import { client } from "../scripts/lyra-remote.js";
 import { pickBulletin, dateOf } from "../scripts/fetch-bulletin.js";
@@ -14,15 +15,19 @@ const dirs = [];
 let dir;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(dir); });
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
-const config = { bases: { 1: "B1", 2: "B2" }, theme_praise: { title: "합성 주제곡", pages: 12 } };
+const V = "a".repeat(64), S = "b".repeat(64);
+// 파일은 없고 클라우드에는 있는 표지 — 표지와 상관없는 시험이 올리기를 부르지 않게
+const config = { bases: { 1: "B1", 2: "B2" }, theme_praise: { title: "합성 주제곡", pages: 12 },
+  covers: [{ from: "2000-01-02", to: "2999-12-31", video: { file: "없음.mp4", sha256: V }, still: { file: "없음.png", sha256: S } }] };
 const json = (p) => JSON.parse(readFileSync(p, "utf8"));
 const fail = (msg, exit) => Object.assign(new Error(msg), { exit });
 
 // 가짜 클라우드: 도구와 같은 약속(part마다 하나, 있으면 exists). hook(args)이 던지면 그 호출은 실패.
-function cloud(hook = () => {}, { byTool = true } = {}) {
+function cloud(hook = () => {}, { byTool = true, absent = [] } = {}) {
   const made = {}, calls = [];
   const answer = (args) => {
-    const head = { part: args.part, title: `합성 ${args.part}부`, total: 10 };
+    const has = (u) => !!u && !absent.some((x) => u.includes(x));
+    const head = { part: args.part, title: `합성 ${args.part}부`, total: 10, ...(args.cover ? { cover: { video: has(args.cover.video), closing: has(args.cover.closing) } } : {}) };
     const found = { missing: [{ key: "prayer", label: "기도 맡은 분", kind: "bulletin" }], not_in_library: [{ where: "찬송 2", number: 902, title: "합성", used: "lyrics" }], checks: ["합성 확인"], warnings: [] };
     if (args.dry_run) return { ...head, status: "planned", ...found, existing: made[args.part] ? { service_id: made[args.part], title: head.title } : null };
     const slots = [{ key: "praise_main", label: "찬양 곡", filled: false, before_slide_id: "s9", position_now: 9 }];
@@ -33,7 +38,7 @@ function cloud(hook = () => {}, { byTool = true } = {}) {
       not_in_library: [{ where: "찬송 2", number: 902, title: "합성", used: "lyrics" }], checks: ["합성 확인"], warnings: [] };
   };
   return { made, calls, answer, call: async (name, args) => {
-    calls.push({ name, part: args.part, dry: !!args.dry_run, spec: args.spec });
+    calls.push({ name, part: args.part, dry: !!args.dry_run, spec: args.spec, cover: args.cover });
     const after = await hook(args, calls.length);
     const r = answer(args);
     if (after === "lost") throw fail("응답을 못 받음", 4);   // 서버는 만들었는데 답을 못 받은 경우
@@ -135,6 +140,147 @@ describe("만들기와 보고", () => {
     // 마지막 시도에서는 그림만 빼고 만들고 적는다
     const last = await run(c, { spec: { ...partSpec(), announcements: [{ text: "글", image: "없음.png" }] }, specDir: dir, partial: true });
     expect([last.status, last.notes.join().includes("없음.png"), c.calls[0].spec.announcements]).toEqual(["ok", true, [{ text: "글" }]]);
+  });
+});
+
+describe("기간 표지", () => {
+  const sha = (b) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
+  // 올리기까지 흉내 낸 클라우드: store = 저장소에 있는 파일, puts = 올린 이름
+  function store({ failUpload = null, posters = [], ...opt } = {}) {
+    const has = new Set(), puts = [], sessions = {}, build = cloud(opt.hook, opt);
+    const c = {
+      ...build, has, puts, origin: "https://synthetic.invalid", putHeaders: () => ({}),
+      call: async (name, a) => {
+        if (name === "build_weekly_service") {
+          const r = await build.call(name, a);
+          return a.cover ? { ...r, cover: { video: has.has(a.cover.video), closing: has.has(a.cover.closing) } } : { ...r, cover: { video: false, closing: false } };
+        }
+        if (name === "create_upload") {
+          if (failUpload) { const e = failUpload(a); if (e) throw e; }
+          const url = a.poster_for ? `/uploads/posters/${a.poster_for.slice(9, 73)}.jpg` : `/uploads/${a.sha256}${a.filename.slice(a.filename.lastIndexOf("."))}`;
+          if (has.has(url)) return { already: true, url };
+          sessions[a.sha256] = url;
+          return { upload_id: a.sha256, urls: [`https://synthetic.invalid/put/${a.sha256}`], content_type: "x/y", url };
+        }
+        if (name === "finish_upload") { has.add(sessions[a.upload_id]); puts.push(sessions[a.upload_id]); return { url: sessions[a.upload_id] }; }
+        return {};
+      },
+      fetchImpl: async (u, init) => new Response(null, { status: init.method === "HEAD" && !posters.includes(u) && !has.has(new URL(u).pathname) ? 404 : 200 }),
+    };
+    return c;
+  }
+  const period = (more = {}) => {
+    writeFileSync(join(dir, "v.mp4"), "합성 영상"); writeFileSync(join(dir, "s.png"), "합성 그림");
+    return { ...config, covers: [{ from: "2030-03-03", to: "2030-03-03", video: { file: join(dir, "v.mp4"), sha256: sha("합성 영상") }, still: { file: join(dir, "s.png") }, ...more }] };
+  };
+  const urls = { video: `/uploads/${sha("합성 영상")}.mp4`, closing: `/uploads/${sha("합성 그림")}.png` };
+  const real = (c) => c.calls.filter((x) => !x.dry).map((x) => x.cover);
+
+  test("날짜로 고른다 — 시작·끝 날 포함, 빈 기간·마지막 뒤는 없음", () => {
+    const covers = [{ from: "2030-01-06", to: "2030-03-31", video: "a", still: "a" }, { from: "2030-04-07", to: "2030-06-30", video: "b", still: "b" }];
+    const at = (d) => pickCover(covers, d).period?.video ?? null;
+    expect(["2029-12-30", "2030-01-06", "2030-03-31", "2030-04-06", "2030-04-07", "2030-06-30", "2030-07-07"].map(at)).toEqual([null, "a", "a", null, "b", "b", null]);
+    expect(pickCover(covers, "2030-03-31").problems).toEqual([]);
+    expect(pickCover(covers, "2030-07-07").problems.join()).toContain("정해지지 않아 Base의 표지");
+  });
+
+  test("잘못 적은 설정도 던지지 않고 알린다 · 겹치면 먼저 것", () => {
+    const p = (covers) => pickCover(covers, "2030-03-03");
+    for (const bad of ["x", null, {}, 3]) expect(p(bad).problems[0]).toContain("목록이 아니라");
+    expect(p([null, { from: "2030-3-3", to: "2030-04-01" }]).problems.filter((x) => x.includes("번째 칸")).length).toBe(2);
+    const two = p([{ from: "2030-03-01", to: "2030-03-31", video: "a", still: "a" }, { from: "2030-03-03", to: "2030-04-30", video: "b", still: "b" }]);
+    expect([two.period.video, two.problems[0].includes("2개")]).toEqual(["a", true]);
+  });
+
+  test("없으면 올리고 두 부에 같은 주소를 준다 · 다시 돌리면 올리지 않고 첫 보고가 남는다", async () => {
+    const c = store(), cfg = period();
+    const r = await run(c, { config: cfg });
+    expect([r.status, c.puts.filter((u) => !u.includes("posters")).sort()]).toEqual(["ok", Object.values(urls).sort()]);
+    expect(real(c)).toEqual([urls, urls]);
+    expect(r.parts.map((p) => [p.cover, p.checks])).toEqual([1, 2].map(() => [{ video: "이 기간의 것", closing: "이 기간의 것" }, ["합성 확인"]]));
+    expect(readFileSync(join(dir, "latest-report.md"), "utf8")).toContain("표지 영상: 이 기간의 것 · 마지막 그림: 이 기간의 것");
+    c.has.clear();
+    const n = c.puts.length, again = await run(c, { config: cfg });
+    expect([again.status, c.puts.length, again.parts[0].cover, again.parts[0].checks]).toEqual(["ok", n, r.parts[0].cover, ["합성 확인"]]);
+  });
+
+  test("이미 있으면 올리지 않는다", async () => {
+    const c = store({ posters: [`https://synthetic.invalid/uploads/posters/${sha("합성 영상")}.jpg`] });
+    for (const u of Object.values(urls)) c.has.add(u);
+    expect([(await run(c, { config: period() })).parts[0].cover.video, c.puts]).toEqual(["이 기간의 것", []]);
+  });
+
+  test("파일이 없어도 클라우드에 있으면 쓴다 · 둘 다 없으면 Base로 만들고 알린다", async () => {
+    const cfg = period({ video: { file: join(dir, "gone.mp4"), sha256: sha("합성 영상") } });
+    const there = store(); there.has.add(urls.video);
+    const a = await run(there, { config: cfg });
+    expect([a.parts[0].cover.video, a.parts[0].warnings.join().includes("파일이 없습니다"), a.parts[0].checks]).toEqual(["이 기간의 것", true, ["합성 확인"]]);
+    dir = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(dir);
+    const b = await run(store(), { config: period({ video: cfg.covers[0].video }) });
+    expect([b.status, b.parts[0].cover]).toEqual(["ok", { video: "Base의 것", closing: "이 기간의 것" }]);
+    expect(b.parts[1].checks.join()).toContain("파일이 없습니다");
+  });
+
+  test("내용이 다른 파일 · 형식 · 올리기 실패 · 인증 실패 — 예배는 만들고 이유를 적는다", async () => {
+    const cases = [
+      [{}, { video: { file: join(dir, "v.mp4"), sha256: V } }, "sha256과 다릅니다"],
+      [{}, { video: { file: join(dir, "v.mov") } }, "쓸 수 없는 형식"],
+      [{}, { video: 7 }, "파일 경로"],
+      [{ failUpload: () => fail("합성 끊김", 4) }, {}, "합성 끊김"],
+      [{ failUpload: () => fail("합성 인증", 3) }, {}, "합성 인증"],
+    ];
+    for (const [opt, more, why] of cases) {
+      const d = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(d);
+      const r = await run(store(opt), { config: period(more), dir: d });
+      expect([r.status, r.parts[0].status, r.parts[0].cover.video]).toEqual(["ok", "created", "Base의 것"]);
+      expect(r.parts[0].checks.join()).toContain(why);
+    }
+  });
+
+  test("한 번 끊긴 올리기는 다시 한다", async () => {
+    let n = 0;
+    const r = await run(store({ failUpload: (a) => (a.filename === "v.mp4" && !n++ ? fail("끊김", 4) : null) }), { config: period() });
+    expect(r.parts[0].cover).toEqual({ video: "이 기간의 것", closing: "이 기간의 것" });
+  });
+
+  test("표지만 있고 마지막 그림이 없는 기간 · 정하지 않은 날짜는 확인해 주세요에 뜬다", async () => {
+    const c = store(), r = await run(c, { config: period({ still: undefined }) });
+    expect([r.status, r.parts[0].cover, real(c)[0]]).toEqual(["ok", { video: "이 기간의 것", closing: "Base의 것" }, { video: urls.video }]);
+    expect(r.parts[0].checks.join()).toContain("마지막 그림: 이 기간(2030-03-03 ~ 2030-03-03)의 그림이 설정에 없어");
+    for (const covers of [undefined, []]) {
+      const d = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(d);
+      const none = await run(cloud(), { config: { ...config, covers }, dir: d });
+      expect([none.status, none.parts[1].checks.join().includes("정해지지 않아")]).toEqual(["ok", true]);
+    }
+  });
+
+  test("미리 보기는 올리지 않고 무엇을 쓸지만 보여 준다 · 스펙이 틀려 안 만들 때도 올리지 않는다", async () => {
+    const c = store(), r = await run(c, { config: period(), dryRun: true });
+    expect([r.status, c.puts, r.parts[0].cover.video, r.parts[0].checks]).toEqual(["dry-run", [], "이 기간의 것(실제로 돌릴 때 올립니다)", ["합성 확인"]]);
+    const bad = store({ hook: (a) => { if (a.part === 2) throw fail("합성 오류", 6); } });
+    expect([(await run(bad, { config: period() })).status, bad.puts]).toEqual(["failed", []]);
+  });
+
+  test("만든 답을 못 받아도 표지가 보고에 남는다 · 사람이 바꾼 표지는 그대로 두고 물어본다", async () => {
+    let lost = 0;
+    const c = store({ hook: (a) => (!a.dry_run && a.part === 1 && !lost++ ? "lost" : null) });
+    expect((await run(c, { config: period() })).parts[0].cover).toEqual({ video: "이 기간의 것", closing: "이 기간의 것" });
+    rmSync(join(dir, "2030-03-03"), { recursive: true });   // 만든 때의 보고가 없다
+    c.has.clear();                                          // 지금 들어 있는 것이 다르다
+    const n = c.puts.length, r = await run(c, { config: period() });
+    expect([c.puts.length, r.parts[0].cover.video, r.parts[0].checks.join().includes("사람이 바꾼 것이 아니면")]).toEqual([n, "이 기간의 것이 아님", true]);
+  });
+
+  test.skipIf(!Bun.which("ffmpeg"))("진짜 영상이면 대표 프레임도 올린다 · 있던 영상에 대표 프레임만 없으면 채운다", async () => {
+    Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x36:d=1", "-pix_fmt", "yuv420p", join(dir, "real.mp4")]);
+    const cfg = { ...period(), covers: [{ ...period().covers[0], video: join(dir, "real.mp4") }] };
+    const c = store(), r = await run(c, { config: cfg });
+    const url = c.puts.find((u) => u.endsWith(".mp4")), jpg = url.replace("/uploads/", "/uploads/posters/").replace(".mp4", ".jpg");
+    expect([c.puts.includes(jpg), r.parts[0].warnings]).toEqual([true, []]);
+    const d = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(d);
+    const two = store(); two.has.add(url);
+    await run(two, { config: cfg, dir: d });
+    expect(two.puts.filter((u) => u.endsWith(".jpg"))).toEqual([jpg]);
   });
 });
 

@@ -291,6 +291,46 @@ describe("다시 돌리기 · 안전", () => {
     expect(r.checks.join()).toContain("합성 소리");
   });
 
+  describe("기간 표지", () => {
+    const cover = { video: "/uploads/period-cover.mp4", closing: "/uploads/period-still.png" };
+    beforeEach(async () => { for (const u of Object.values(cover)) await rt.storage.put(u.slice(1), new Uint8Array([1])); });
+
+    test("첫 장은 그 영상만(전체 화면 · 반복 · 음소거 · 어둡게 0 · 요소 없음), 마지막 장은 그 그림 — 두 부 모두", async () => {
+      for (const part of [1, 2]) {
+        const r = await build(part, partSpec(), { cover }), s = await slidesOf(r.service_id);
+        expect(s[0]).toMatchObject({ background: { type: "video", url: cover.video, fit: "cover", loop: true, muted: true, overlay_dim: 0 }, elements: [], hidden: 0 });
+        expect(s.at(-1).elements).toEqual([{ type: "image", x: 0, y: 0, w: 1, h: 1, fit: "contain", url: cover.closing }]);
+        expect([r.cover, JSON.stringify(s).includes("synthetic-cover")]).toEqual([{ video: true, closing: true }, false]);
+        // Base는 그대로
+        expect((await slidesOf(PART_BASE[part]))[0].background.url).toBe("/uploads/synthetic-cover.mp4");
+      }
+    });
+
+    test("저장소에 없거나 · 주소가 이상하거나 · 저장소가 실패하거나 · 하나만 주면 그것만 Base의 것", async () => {
+      const head = rt.storage.head;
+      const cases = [[{ ...cover, video: "/uploads/gone.mp4" }, [false, true]], [{ video: cover.closing, closing: cover.video }, [false, false]],
+        [{ video: "https://example.org/a.mp4" }, [false, false]], [{ video: cover.video }, [true, false]], [{}, [false, false]]];
+      for (const [c, want] of cases) {
+        const r = await build(1, partSpec(), { cover: c }), s = await slidesOf(r.service_id);
+        expect([r.status, r.cover.video, r.cover.closing]).toEqual(["created", ...want]);
+        expect([s[0].background.url === cover.video, s.at(-1).elements[0].url === cover.closing]).toEqual(want);
+        await call("delete_service", { service_id: r.service_id });
+      }
+      rt.storage.head = async (k) => { if (k.includes("period")) throw new Error("합성 저장소 오류"); return head.call(rt.storage, k); };
+      try { expect(await build(1, partSpec(), { cover })).toMatchObject({ status: "created", cover: { video: false, closing: false } }); } finally { rt.storage.head = head; }
+    });
+
+    test("이미 있는 예배의 표지는 바꾸지 않고, 정한 것과 같은지만 알려 준다", async () => {
+      const first = await build(1, partSpec(), { cover });
+      expect((await build(1, partSpec(), { cover })).cover).toEqual({ video: true, closing: true });
+      const s = await slidesOf(first.service_id);
+      await call("set_slide_background", { slide_id: s[0].id, background: { type: "color", value: "#123456" } });
+      const again = await build(1, partSpec(), { cover });
+      expect(again).toMatchObject({ status: "exists", service_id: first.service_id, cover: { video: false, closing: true } });
+      expect((await slidesOf(first.service_id))[0].background).toEqual({ type: "color", value: "#123456" });
+    });
+  });
+
   test("사람이 지은 제목: 어순이 달라도 알아보고, 다른 모임의 1부는 아니다", async () => {
     const other = (await call("create_service", { title: "어린이부 1부예배", date: "2030-03-03", worship_part: "1부" })).service_id;
     const mine = (await call("create_service", { title: "주일예배 1부", date: "2030-03-03", worship_part: "1부" })).service_id;

@@ -15,7 +15,8 @@
 // (도구 build_weekly_service가 그 날짜·그 부의 예배가 있으면 만들지 않는다) → 시간 초과 뒤 다시 불러도 안전하다.
 //
 // 설정 ~/.config/lyra/weekly.json (LYRA_WEEKLY_CONFIG) — 해마다 한 칸. 없는 해면 만들지 않고 크게 실패한다:
-//   { "2027": { "bases": { "1": "<1부 Base id>", "2": "<2부 Base id>" }, "theme_praise": { "title": "<곡 이름>", "pages": 12 } } }
+//   { "2027": { "bases": { "1": "<1부 Base id>", "2": "<2부 Base id>" }, "theme_praise": { "title": "<곡 이름>", "pages": 12 },
+//               "covers": [ 기간마다 표지 영상 · 마지막 그림 — scripts/weekly-cover.js ] } }
 //
 // 종료코드: 0 둘 다 됨 · 7 하나만 됨 · 2 사용법/설정/스펙 · 3 인증 · 4 연결 · 6 도구 오류
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -23,6 +24,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { client, target, uploadFile } from "./lyra-remote.js";
+import { resolveCover, reportCover } from "./weekly-cover.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const reportDir = () => process.env.LYRA_LOG_DIR || join(ROOT, "data/bulletins");
@@ -90,6 +92,7 @@ export function toMarkdown(r) {
     else if (p.total) out.push("", `${p.title} · ${p.total}장`);
     if (p.error) out.push("", `**오류:** ${p.error}`);
     if (p.existing) out.push("", `이미 있는 예배: ${p.existing.title} (\`${p.existing.service_id}\`) — 실제로 돌리면 새로 만들지 않습니다.`);
+    if (p.cover) out.push("", `표지 영상: ${p.cover.video} · 마지막 그림: ${p.cover.closing}`);
     list("아직 빈 것", (p.missing || []).map((m) => m.label));
     list("라이브러리에 없는 찬송·찬양", (p.not_in_library || []).map((h) =>
       `${h.where ? `${h.where} ` : ""}${h.number ? `${h.number}장 ` : ""}${h.title ? `"${h.title}"` : ""} — ${h.used === "lyrics" ? "가사 장으로 대신 넣음" : "넣지 못함"}`));
@@ -113,12 +116,13 @@ function carry(now, before, plan) {
     status: before.status === "created" ? "created" : now.status,
     missing: [...(before.missing || []).filter((m) => !slotKeys.has(m.key)), ...(now.missing || [])],
     not_in_library: before.not_in_library ?? now.not_in_library,
-    checks: before.checks, warnings: before.warnings, order: before.order,
+    checks: before.checks, warnings: before.warnings, order: before.order, ...(before.cover ? { cover: before.cover } : {}),
   };
 }
 
 // ── 만들기 ──────────────────────────────────────────────────────────────────────
-const timedFetch = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(CALL_TIMEOUT) });
+// 파일을 올릴 때는 크기만큼 더 기다린다(초당 100KB로 잡는다)
+const timedFetch = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(Math.round(CALL_TIMEOUT + (init.body?.byteLength ?? 0) / 100)) });
 const connect = () => client({ fetchImpl: timedFetch });
 
 // 연결이 끊기거나 늦으면 한 번 더 — 앞 호출이 실제로는 성공했어도 도구가 "이미 있음"으로 답한다.
@@ -158,7 +162,10 @@ export async function build({ spec, specDir = ".", config, c, dryRun = false, pa
       if (dryRun) local.push(a.image);   // 미리 보기는 올리지 않는다
       else a.image = (await uploadFile(c, file)).url;
     }
-    const args = (part) => ({ spec: clean, part, base_service_id: config.bases[String(part)] });
+    // 표지는 미리 보기에서만 계획과 함께 묻는다 — 실제 실행은 계획이 맞고 새로 만들 예배가 있을 때 올린다
+    const coverOf = (upload) => resolveCover(c, config.covers, spec.date, { dir: dirname(configPath()), upload });
+    let cover = dryRun ? await coverOf(false) : null;
+    const args = (part) => ({ spec: clean, part, base_service_id: config.bases[String(part)], ...(cover?.args ? { cover: cover.args } : {}) });
     const plans = [];
     for (const part of parts) {
       try {
@@ -167,7 +174,7 @@ export async function build({ spec, specDir = ".", config, c, dryRun = false, pa
         if (plan?.part !== part) throw new Stop(6, "클라우드 Lyra가 아직 예전 버전이라 1부·2부를 따로 만들 수 없습니다 — 배포가 필요합니다");
         // 파일이 이 컴퓨터에 있는 것은 확인했다 — 도구의 "저장소에 없습니다"는 여기선 문제가 아니다
         if (local.length) plan.warnings = [...(plan.warnings || []).filter((w) => !local.some((f) => w.includes(`저장소에 없습니다: ${f} `))), `광고 이미지 ${local.length}개는 실제로 돌릴 때 올립니다`];
-        plans.push(plan);
+        plans.push(dryRun ? reportCover(plan, cover, plan) : plan);
       } catch (e) {
         if (e instanceof Stop || e.exit === 3 || e.exit === 4) throw e;
         plans.push({ part, status: "failed", error: e.message, exit: e.exit ?? 6 });
@@ -175,13 +182,20 @@ export async function build({ spec, specDir = ".", config, c, dryRun = false, pa
     }
     if (dryRun) { report.parts = plans; return finish(); }
     const hold = !partial && plans.some((p) => p.status === "failed");
+    cover = await coverOf(!hold && plans.some((p) => !p.existing));
     for (const plan of plans) {
       if (hold && plan.status !== "failed" && !plan.existing) {
         report.parts.push({ part: plan.part, status: "failed", error: "다른 부의 스펙이 틀려 아직 만들지 않았습니다 — 고쳐서 다시 돌리면 함께 만듭니다" });
         continue;
       }
       // 계획이 실패한 부도 한 번 부른다: 이미 만들어 둔 예배면 도구가 스펙을 보지 않고 "이미 있음"으로 답하고, 아니면 같은 오류가 난다
-      try { report.parts.push(carry(await callTwice(c, args(plan.part)), before?.parts?.find((p) => p.part === plan.part), plan)); }
+      try {
+        const old = before?.parts?.find((p) => p.part === plan.part);
+        const { cover: used, ...now } = await callTwice(c, args(plan.part)), p = carry(now, old, plan);
+        // 표지 이야기는 만든 때의 보고에 한 번 — 그 보고가 없으면(만든 뒤 끊겼다) 지금 들어 있는 것을 보고 적는다
+        const tell = now.status === "created" || (now.by_tool && old?.service_id !== now.service_id);
+        report.parts.push(tell ? reportCover(p, cover, { status: now.status, cover: used }) : p);
+      }
       catch (e) { report.parts.push({ part: plan.part, status: "failed", error: e.message, exit: e.exit ?? 6 }); }
     }
     if (unverified) for (const p of report.parts) if (p.service_id && !(p.checks || []).includes(unverified)) p.checks = [unverified, ...(p.checks || [])];

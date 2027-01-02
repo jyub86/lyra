@@ -262,7 +262,16 @@ function keptTracks(svc, baseSlides, p) {
   });
 }
 
-async function buildPart({ spec, base_service_id, title, part, dry_run }, { db, storage, actor }) {
+// 기간 표지 — 저장소에 있는 것만 쓴다. 없거나 못 읽으면 null(Base의 것을 그대로 쓰고 결과의 cover로 알린다). 표지 때문에 실패하지 않는다.
+async function coverMedia(cover, storage) {
+  const usable = async (url, ext) => {
+    try { const key = ext.test(url || "") && assetKey(url); return key && await storage.head(key) ? url : null; } catch { return null; }
+  };
+  const [video, closing] = await Promise.all([usable(cover?.video, /\.mp4$/i), usable(cover?.closing, /\.(png|jpe?g|webp)$/i)]);
+  return { video, closing };
+}
+
+async function buildPart({ spec, base_service_id, title, part, dry_run, cover }, { db, storage, actor }) {
   if (!base_service_id) throw new Error(`base_service_id가 필요합니다 — ${part}부 Base 예배의 id(통합 순서의 설정 weekly_base_service_id는 쓰지 않습니다)`);
   const { date } = spec;
   const report = (row, more) => {
@@ -270,7 +279,10 @@ async function buildPart({ spec, base_service_id, title, part, dry_run }, { db, 
     return { part, dry_run: !!dry_run, service_id: row.id, title: row.title, date: row.date, total: slides.length, slots, ...more(slides, slots) };
   };
   // by_tool: 이 도구가 만든 예배인가(사람이 만든 것이면 부르는 쪽이 이번 스펙의 확인할 것을 붙이지 않는다)
-  const existsReport = (row) => report(row, (slides, slots) => ({ status: "exists", by_tool: !!row.by_tool, missing: emptySlots(slots), not_in_library: libraryGaps(slides) }));
+  const existsReport = (row) => report(row, (slides, slots) => ({ status: "exists", by_tool: !!row.by_tool, missing: emptySlots(slots), not_in_library: libraryGaps(slides),
+    // 지금 들어 있는 것이 부른 쪽이 정한 것과 같은가(고치지는 않는다)
+    ...(cover ? { cover: { video: !!cover.video && slides[0]?.background?.url === cover.video,
+      closing: !!cover.closing && !!slides[slides.length - 1]?.elements?.some((e) => e.type === "image" && e.url === cover.closing) } } : {}) }));
 
   const found = findExisting(db, date, part, base_service_id);
   if (found && !dry_run) return existsReport(found);
@@ -278,7 +290,8 @@ async function buildPart({ spec, base_service_id, title, part, dry_run }, { db, 
   const svc = db.query("SELECT * FROM services WHERE id = ?").get(base_service_id);
   if (!svc) throw new Error(`unknown service: ${base_service_id}`);
   const baseSlides = slidesOf(db, base_service_id);
-  const p = planPart(db, { service: svc, slides: baseSlides }, spec, part);
+  const media = await coverMedia(cover, storage);
+  const p = planPart(db, { service: svc, slides: baseSlides }, spec, part, media);
   const warnings = [...p.warnings, ...await checkImages(spec, storage, dry_run)];
   // 제목에 Base가 없으면 첫 실행 전까지 자동 정리(v4.51)가 표지 영상을 Base 것으로 알아보지 못한다
   if (!/base/i.test(svc.title)) warnings.push(`Base 예배 제목에 "Base"가 없습니다("${svc.title}") — 표지 영상이 자동 정리에서 지켜지게 제목에 Base를 넣어 주세요`);
@@ -291,6 +304,7 @@ async function buildPart({ spec, base_service_id, title, part, dry_run }, { db, 
   const plan = {
     base: { service_id: svc.id, title: svc.title }, order: p.order, edits: p.edits, announcements: p.announcements,
     not_in_library: p.not_in_library, checks: p.checks, warnings, removed: p.removed,
+    cover: { video: !!media.video, closing: !!media.closing },
   };
   if (dry_run) {
     const slots = slotsOf(p.slides.map((s, i) => ({ ...s, id: `#${i}` })), part)
@@ -372,14 +386,19 @@ register({
       title: { type: "string", description: "새 예배 제목(생략 시 '<날짜> 주일오전예배')" },
       worship_part: { type: "string", default: "1부", description: "part를 주면 그 부로 정해진다" },
       part: { type: "integer", enum: [1, 2], description: "2027 순서 — 1부 또는 2부 예배 하나. 생략하면 예전 통합 순서" },
+      cover: {
+        type: "object", description: "(part) 이 기간의 표지 영상 · 마지막 그림 — 이미 올린 url. 없거나 저장소에 없으면 Base의 것을 그대로 쓴다(결과의 cover가 false)",
+        properties: { video: { type: "string", description: "/uploads/….mp4 — 첫 장의 배경(전체 화면 · 반복 · 음소거 · 어둡게 없음 · 요소 없음)" },
+          closing: { type: "string", description: "/uploads/….png 등 — 축도 뒤 마지막 장" } },
+      },
       dry_run: { type: "boolean", default: false, description: "true면 쓰지 않고 계획만 돌려준다" },
     },
     required: ["spec"],
   },
-  handler: async ({ spec, base_service_id, title, worship_part, part, dry_run }, ctx) => {
+  handler: async ({ spec, base_service_id, title, worship_part, part, dry_run, cover }, ctx) => {
     const { db, storage, actor } = ctx;
     assertServiceDate(spec?.date);
-    if (part) return buildPart({ spec, base_service_id, title, part, dry_run }, ctx);
+    if (part) return buildPart({ spec, base_service_id, title, part, dry_run, cover }, ctx);
     const { valid, errors } = validate(WHOLE_SPEC, { spec });
     if (!valid) throw Object.assign(new Error(`invalid input for build_weekly_service: ${errors.join("; ")}`), { code: "INVALID_INPUT", errors });
     const baseId = base_service_id || db.query("SELECT value FROM settings WHERE key = 'weekly_base_service_id'").get()?.value;

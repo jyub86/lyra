@@ -81,6 +81,7 @@ _(입력 없음)_
 | `title` | string |  |  | 새 예배 제목(생략 시 '<날짜> 주일오전예배') |
 | `worship_part` | string |  | `"1부"` | part를 주면 그 부로 정해진다 |
 | `part` | integer (1\|2) |  |  | 2027 순서 — 1부 또는 2부 예배 하나. 생략하면 예전 통합 순서 |
+| `cover` | object |  |  | (part) 이 기간의 표지 영상 · 마지막 그림 — 이미 올린 url. 없거나 저장소에 없으면 Base의 것을 그대로 쓴다(결과의 cover가 false) |
 | `dry_run` | boolean |  | `false` | true면 쓰지 않고 계획만 돌려준다 |
 
 ### `get_service_snapshots` — 예배 스냅샷 보기  _(읽기)_

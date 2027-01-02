@@ -144,6 +144,14 @@ describe("만들기와 보고", () => {
 });
 
 describe("기간 표지", () => {
+  // ffmpeg이 있으면 진짜 H.264(스크립트가 코덱을 본다), 없으면 아무 글자(코덱을 못 본다고 알린다)
+  const video = (codec = "libx264", color = "red") => {
+    const d = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(d);
+    Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", `color=${color}:s=64x36:d=1`, "-pix_fmt", "yuv420p", "-c:v", codec, join(d, "v.mp4")]);
+    return readFileSync(join(d, "v.mp4"));
+  };
+  const ff = !!Bun.which("ffmpeg") && !!Bun.which("ffprobe");
+  const MP4 = ff ? video() : Buffer.from("합성 영상");
   const sha = (b) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
   // 올리기까지 흉내 낸 클라우드: store = 저장소에 있는 파일, puts = 올린 이름
   function store({ failUpload = null, posters = [], ...opt } = {}) {
@@ -170,10 +178,10 @@ describe("기간 표지", () => {
     return c;
   }
   const period = (more = {}) => {
-    writeFileSync(join(dir, "v.mp4"), "합성 영상"); writeFileSync(join(dir, "s.png"), "합성 그림");
-    return { ...config, covers: [{ from: "2030-03-03", to: "2030-03-03", video: { file: join(dir, "v.mp4"), sha256: sha("합성 영상") }, still: { file: join(dir, "s.png") }, ...more }] };
+    writeFileSync(join(dir, "v.mp4"), MP4); writeFileSync(join(dir, "s.png"), "합성 그림");
+    return { ...config, covers: [{ from: "2030-03-03", to: "2030-03-03", video: { file: join(dir, "v.mp4"), sha256: sha(MP4) }, still: { file: join(dir, "s.png") }, ...more }] };
   };
-  const urls = { video: `/uploads/${sha("합성 영상")}.mp4`, closing: `/uploads/${sha("합성 그림")}.png` };
+  const urls = { video: `/uploads/${sha(MP4)}.mp4`, closing: `/uploads/${sha("합성 그림")}.png` };
   const real = (c) => c.calls.filter((x) => !x.dry).map((x) => x.cover);
 
   test("날짜로 고른다 — 시작·끝 날 포함, 빈 기간·마지막 뒤는 없음", () => {
@@ -198,20 +206,20 @@ describe("기간 표지", () => {
     expect([r.status, c.puts.filter((u) => !u.includes("posters")).sort()]).toEqual(["ok", Object.values(urls).sort()]);
     expect(real(c)).toEqual([urls, urls]);
     expect(r.parts.map((p) => [p.cover, p.checks])).toEqual([1, 2].map(() => [{ video: "이 기간의 것", closing: "이 기간의 것" }, ["합성 확인"]]));
-    expect(readFileSync(join(dir, "latest-report.md"), "utf8")).toContain("표지 영상: 이 기간의 것 · 마지막 그림: 이 기간의 것");
+    expect(readFileSync(join(dir, "latest-report.md"), "utf8")).toContain("만들 때 쓴 표지 영상: 이 기간의 것 · 마지막 그림: 이 기간의 것");
     c.has.clear();
     const n = c.puts.length, again = await run(c, { config: cfg });
     expect([again.status, c.puts.length, again.parts[0].cover, again.parts[0].checks]).toEqual(["ok", n, r.parts[0].cover, ["합성 확인"]]);
   });
 
   test("이미 있으면 올리지 않는다", async () => {
-    const c = store({ posters: [`https://synthetic.invalid/uploads/posters/${sha("합성 영상")}.jpg`] });
+    const c = store({ posters: [`https://synthetic.invalid/uploads/posters/${sha(MP4)}.jpg`] });
     for (const u of Object.values(urls)) c.has.add(u);
     expect([(await run(c, { config: period() })).parts[0].cover.video, c.puts]).toEqual(["이 기간의 것", []]);
   });
 
   test("파일이 없어도 클라우드에 있으면 쓴다 · 둘 다 없으면 Base로 만들고 알린다", async () => {
-    const cfg = period({ video: { file: join(dir, "gone.mp4"), sha256: sha("합성 영상") } });
+    const cfg = period({ video: { file: join(dir, "gone.mp4"), sha256: sha(MP4) } });
     const there = store(); there.has.add(urls.video);
     const a = await run(there, { config: cfg });
     expect([a.parts[0].cover.video, a.parts[0].warnings.join().includes("파일이 없습니다"), a.parts[0].checks]).toEqual(["이 기간의 것", true, ["합성 확인"]]);
@@ -271,16 +279,49 @@ describe("기간 표지", () => {
     expect([c.puts.length, r.parts[0].cover.video, r.parts[0].checks.join().includes("사람이 바꾼 것이 아니면")]).toEqual([n, "이 기간의 것이 아님", true]);
   });
 
-  test.skipIf(!Bun.which("ffmpeg"))("진짜 영상이면 대표 프레임도 올린다 · 있던 영상에 대표 프레임만 없으면 채운다", async () => {
-    Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x36:d=1", "-pix_fmt", "yuv420p", join(dir, "real.mp4")]);
-    const cfg = { ...period(), covers: [{ ...period().covers[0], video: join(dir, "real.mp4") }] };
-    const c = store(), r = await run(c, { config: cfg });
-    const url = c.puts.find((u) => u.endsWith(".mp4")), jpg = url.replace("/uploads/", "/uploads/posters/").replace(".mp4", ".jpg");
+  test.skipIf(!ff)("대표 프레임도 올린다 · 있던 영상에 대표 프레임만 없으면 채운다(로그인 머리를 붙여 묻는다)", async () => {
+    const c = store(), r = await run(c, { config: period() }), jpg = `/uploads/posters/${sha(MP4)}.jpg`;
     expect([c.puts.includes(jpg), r.parts[0].warnings]).toEqual([true, []]);
     const d = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(d);
-    const two = store(); two.has.add(url);
-    await run(two, { config: cfg, dir: d });
-    expect(two.puts.filter((u) => u.endsWith(".jpg"))).toEqual([jpg]);
+    const two = store(), heads = [], inner = two.fetchImpl; two.has.add(urls.video);
+    two.putHeaders = () => ({ "x-synthetic": "1" });
+    two.fetchImpl = (u, init) => { if (init.method === "HEAD") heads.push(init.headers["x-synthetic"]); return inner(u, init); };
+    await run(two, { config: period(), dir: d });
+    expect([two.puts.filter((u) => u.endsWith(".jpg")), heads]).toEqual([[jpg], ["1"]]);
+  });
+
+  test.skipIf(!ff)("H.264가 아니거나 영상이 아닌 .mp4는 쓰지 않는다 — 미리 보기에서도 알린다", async () => {
+    for (const [name, body, why] of [["old.mp4", video("mpeg4"), "H.264 영상이 아닙니다"], ["text.mp4", "글자", "읽을 수 없는 파일"]]) {
+      const cfg = period({ video: join(dir, name) }); writeFileSync(join(dir, name), body);
+      const c = store(), r = await run(c, { config: cfg, dryRun: true });
+      expect([r.parts[0].cover.video, r.parts[0].checks.join().includes(why)]).toEqual(["Base의 것", true]);
+    }
+  });
+
+  test("읽을 수 없는 파일이어도 클라우드에 있으면 쓴다 · 잘못 적은 sha256은 알린다", async () => {
+    const c = store(), cfg = period(); c.has.add(urls.video); chmodSync(join(dir, "v.mp4"), 0);
+    const r = await run(c, { config: cfg });
+    expect([r.parts[0].cover.video, r.parts[0].warnings.join().includes("읽지 못했습니다")]).toEqual(["이 기간의 것", true]);
+    chmodSync(join(dir, "v.mp4"), 0o600);
+    const d = mkdtempSync(join(tmpdir(), "lyra-weekly-run-")); dirs.push(d);
+    const t = await run(store(), { config: period({ video: { file: join(dir, "v.mp4"), sha256: "abc" } }), dir: d });
+    expect([t.parts[0].cover.video, t.parts[0].warnings.join().includes("64자리")]).toEqual(["이 기간의 것", true]);
+  });
+
+  test("올리기가 멈추면 정한 시간만 기다리고 Base 표지로 만든다", async () => {
+    process.env.LYRA_COVER_TIMEOUT_MS = "300";
+    try {
+      const c = store(), inner = c.fetchImpl; c.fetchImpl = (u, init) => (init.method === "PUT" ? new Promise(() => {}) : inner(u, init));
+      const t = Date.now(), r = await run(c, { config: period() });
+      expect([r.status, r.parts[0].cover, Date.now() - t < 3000]).toEqual(["ok", { video: "Base의 것", closing: "Base의 것" }, true]);
+      expect(r.parts[0].checks.join()).toContain("정한 시간 안에");
+    } finally { delete process.env.LYRA_COVER_TIMEOUT_MS; }
+  });
+
+  test("part는 알지만 cover를 모르는 Worker면 미리 보기부터 알린다", async () => {
+    const c = store(), inner = c.call; c.call = async (n, a) => { const { cover, ...r } = await inner(n, a); return n === "build_weekly_service" ? r : { ...r, ...(cover ? { cover } : {}) }; };
+    const r = await run(c, { config: period(), dryRun: true });
+    expect([r.parts[0].cover.video, r.parts[0].checks.join().includes("예전 버전")]).toEqual(["Base의 것", true]);
   });
 });
 

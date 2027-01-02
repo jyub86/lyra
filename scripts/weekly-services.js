@@ -92,7 +92,7 @@ export function toMarkdown(r) {
     else if (p.total) out.push("", `${p.title} · ${p.total}장`);
     if (p.error) out.push("", `**오류:** ${p.error}`);
     if (p.existing) out.push("", `이미 있는 예배: ${p.existing.title} (\`${p.existing.service_id}\`) — 실제로 돌리면 새로 만들지 않습니다.`);
-    if (p.cover) out.push("", `표지 영상: ${p.cover.video} · 마지막 그림: ${p.cover.closing}`);
+    if (p.cover) out.push("", `${r.status === "dry-run" ? "" : "만들 때 쓴 "}표지 영상: ${p.cover.video} · 마지막 그림: ${p.cover.closing}`);
     list("아직 빈 것", (p.missing || []).map((m) => m.label));
     list("라이브러리에 없는 찬송·찬양", (p.not_in_library || []).map((h) =>
       `${h.where ? `${h.where} ` : ""}${h.number ? `${h.number}장 ` : ""}${h.title ? `"${h.title}"` : ""} — ${h.used === "lyrics" ? "가사 장으로 대신 넣음" : "넣지 못함"}`));

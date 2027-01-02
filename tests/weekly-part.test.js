@@ -297,6 +297,8 @@ describe("다시 돌리기 · 안전", () => {
 
     test("첫 장은 그 영상만(전체 화면 · 반복 · 음소거 · 어둡게 0 · 요소 없음), 마지막 장은 그 그림 — 두 부 모두", async () => {
       for (const part of [1, 2]) {
+        // Base 표지 위에 글자가 있어도 기간 표지에는 따라오지 않는다
+        insertPartBase(db, part, { slides: partBaseSlides(part).map((x, i) => (i ? x : { ...x, elements: [{ type: "text", x: 0.1, y: 0.1, w: 0.5, h: 0.1, size: 3, text: "합성 표지 글" }] })) });
         const r = await build(part, partSpec(), { cover }), s = await slidesOf(r.service_id);
         expect(s[0]).toMatchObject({ background: { type: "video", url: cover.video, fit: "cover", loop: true, muted: true, overlay_dim: 0 }, elements: [], hidden: 0 });
         expect(s.at(-1).elements).toEqual([{ type: "image", x: 0, y: 0, w: 1, h: 1, fit: "contain", url: cover.closing }]);
